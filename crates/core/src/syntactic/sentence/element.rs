@@ -2,7 +2,6 @@
 //! and operators.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fmt::Display;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -129,35 +128,43 @@ impl<'de> Deserialize<'de> for InternedSym {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         use serde::de::Error;
         let id = u64::deserialize(d)?;
-        THAW_POOL.with(|p| match p.borrow().as_ref() {
+        // Clone the handle out so the symbol lookup runs with the pool free.
+        let pool = THAW_POOL.with(|p| p.borrow().clone());
+        match pool {
             None => Err(D::Error::custom(
                 "InternedSym deserialized outside a seeded THAW_POOL scope",
             )),
-            Some(map) => map.get(&id).cloned().map(InternedSym).ok_or_else(|| {
+            Some(symbols) => symbols.get(&id).map(InternedSym).ok_or_else(|| {
                 D::Error::custom(format!("symbol id {id:#x} absent from THAW_POOL"))
             }),
-        })
+        }
     }
 }
 
+/// The symbol table a thaw scope resolves ids against.
+pub(crate) type SymbolPool = Arc<crate::cache::EntryCache<SymbolId, Symbol>>;
+
 thread_local! {
-    /// Deserialize-time `SymbolId -> Symbol` pool, seeded from the restored
-    /// `syntactic::symbols` table just before the sentence store is thawed and
-    /// cleared right after.  `None` outside a thaw scope.  The seam that
-    /// brackets sentence-store deserialization owns the lifetime (see
-    /// `SyntacticLayer::restore_caches_from`).
-    static THAW_POOL: RefCell<Option<HashMap<SymbolId, Symbol>>> = const { RefCell::new(None) };
+    /// Deserialize-time `SymbolId -> Symbol` pool: the live `syntactic::symbols`
+    /// table, installed for the span of a sentence deserialization and
+    /// removed after.  `None` outside a thaw scope.  Whoever brackets the
+    /// deserialization owns the lifetime: the whole-store thaw (see
+    /// `SyntacticLayer::load_symbols_first`) or a single on-demand record
+    /// decode.
+    static THAW_POOL: RefCell<Option<SymbolPool>> = const { RefCell::new(None) };
 }
 
-/// Seed the thaw pool with the restored symbol table.  Call after the symbols
-/// table is thawed and before the sentence store is thawed.
-pub(crate) fn seed_thaw_pool(symbols: HashMap<SymbolId, Symbol>) {
-    THAW_POOL.with(|p| *p.borrow_mut() = Some(symbols));
-}
-
-/// Tear down the thaw pool once the sentence store is restored.
-pub(crate) fn clear_thaw_pool() {
-    THAW_POOL.with(|p| *p.borrow_mut() = None);
+/// Run `f` with `symbols` as the thaw pool, restoring the previous pool after
+/// (also on unwind).
+pub(crate) fn with_thaw_pool<R>(symbols: &SymbolPool, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<SymbolPool>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            THAW_POOL.with(|p| *p.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(THAW_POOL.with(|p| p.borrow_mut().replace(Arc::clone(symbols))));
+    f()
 }
 
 /// One element in a sentence's term list.
@@ -269,6 +276,27 @@ impl Element {
 #[cfg(test)]
 mod tests {
     use super::{is_scoped_variable_name, scoped_variable_name};
+    use super::{with_thaw_pool, InternedSym, Symbol, SymbolPool};
+    use std::sync::Arc;
+
+    #[test]
+    fn interned_symbols_resolve_only_inside_a_thaw_pool_scope() {
+        let dog = Symbol::from("Dog");
+        let symbols: SymbolPool = Arc::default();
+        symbols.update(dog.id(), dog.clone());
+        let json = serde_json::to_string(&InternedSym(dog.clone())).unwrap();
+        let decode = || serde_json::from_str::<InternedSym>(&json);
+
+        assert!(decode().is_err(), "no pool installed");
+        let back = with_thaw_pool(&symbols, || {
+            let empty: SymbolPool = Arc::default();
+            assert!(with_thaw_pool(&empty, decode).is_err(), "unknown id");
+            decode()
+        })
+        .expect("the outer pool is back after the nested scope");
+        assert!(Arc::ptr_eq(&back.name(), &dog.name()), "shares the name");
+        assert!(decode().is_err(), "pool removed when the scope ends");
+    }
 
     #[test]
     fn scoped_variable_name_round_trips_through_detection() {

@@ -126,14 +126,56 @@ fn decode_record_key<K: DeserializeOwned>(bytes: &[u8]) -> DiagResult<K> {
 #[cfg(feature = "snapshot")]
 fn record_codec<K, V>() -> RecordCodec<K, V>
 where
-    K: Serialize + DeserializeOwned,
-    V: Serialize + DeserializeOwned,
+    K: Serialize + DeserializeOwned + 'static,
+    V: Serialize + DeserializeOwned + 'static,
 {
     RecordCodec {
         key: record_key::<K>,
         encode: encode_record::<K, V>,
-        decode: decode_record::<K, V>,
+        decode: Arc::new(decode_record::<K, V>),
         decode_key: decode_record_key::<K>,
+    }
+}
+
+/// Runs a record decode inside whatever context a cache's values need.
+#[cfg(feature = "snapshot")]
+pub(crate) type DecodeScope = dyn Fn(&mut dyn FnMut()) + Send + Sync;
+
+#[cfg(feature = "snapshot")]
+impl<B> EagerMap<B>
+where
+    B: EagerMapBehavior,
+    B::Key: Serialize + DeserializeOwned + Eq + Hash + 'static,
+    B::Value: Serialize + DeserializeOwned + 'static,
+{
+    /// Attach this cache to `records` and load its side state from `backend`.
+    /// With a `scope`, every on-demand record decode runs inside it.
+    pub(crate) fn attach_records(
+        &self,
+        backend: &dyn PersistenceBackend,
+        records: &Arc<dyn RecordSource>,
+        scope: Option<Arc<DecodeScope>>,
+    ) -> DiagResult<()> {
+        let mut codec = record_codec::<B::Key, B::Value>();
+        if let Some(scope) = scope {
+            codec.decode = Arc::new(move |bytes| {
+                let mut decoded = None;
+                scope(&mut || decoded = Some(decode_record(bytes)));
+                decoded.unwrap_or_else(|| {
+                    Err(Box::new(Diagnostic::new_error(
+                        "persist",
+                        "record",
+                        format!("{}: decode scope did not run", B::NAME),
+                    )))
+                })
+            });
+        }
+        self.entries()
+            .attach_cold(ColdTier::new(Arc::clone(records), B::NAME, codec));
+        if let Some(side) = thaw_value::<B::SideSnapshot>(backend, &side_key(B::NAME))? {
+            self.restore_side(side);
+        }
+        Ok(())
     }
 }
 
@@ -199,8 +241,8 @@ where
 impl<B> PersistableCache for EagerMap<B>
 where
     B: EagerMapBehavior,
-    B::Key: Serialize + DeserializeOwned + Eq + Hash,
-    B::Value: Serialize + DeserializeOwned,
+    B::Key: Serialize + DeserializeOwned + Eq + Hash + 'static,
+    B::Value: Serialize + DeserializeOwned + 'static,
 {
     fn cache_key(&self) -> &'static str {
         B::NAME
@@ -226,12 +268,7 @@ where
         if !B::PAGED {
             return self.thaw(backend);
         }
-        self.entries()
-            .attach_cold(ColdTier::new(Arc::clone(records), B::NAME, record_codec()));
-        if let Some(side) = thaw_value::<B::SideSnapshot>(backend, &side_key(B::NAME))? {
-            self.restore_side(side);
-        }
-        Ok(())
+        self.attach_records(backend, records, None)
     }
     #[cfg(feature = "snapshot")]
     fn flush(&self, backend: &mut dyn PersistenceBackend) -> DiagResult<()> {

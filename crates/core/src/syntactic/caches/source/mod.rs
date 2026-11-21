@@ -173,8 +173,9 @@ fn apply_source(
         };
         if now_empty {
             side.references.remove(&hash);
+            let ast = store.get(&hash).map(Arc::new);
             store.evict_keys(&[hash]);
-            evs.push(Event::FormulaRemoved { node: hash });
+            evs.push(Event::FormulaRemoved { node: hash, ast });
         }
     }
     // Deferred (recycled) formulas stay part of the file's membership so a later

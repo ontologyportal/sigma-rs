@@ -289,7 +289,9 @@ where
 /// optional non-keyed companion `side` state.
 pub(crate) struct EagerMap<B: EagerMapBehavior> {
     behavior: B,
-    store: EntryCache<B::Key, B::Value>,
+    /// Shared so a sibling cache whose records need this one to decode can
+    /// hold on to it (see [`Self::shared_entries`]).
+    store: std::sync::Arc<EntryCache<B::Key, B::Value>>,
     side: B::Side,
 }
 
@@ -298,7 +300,7 @@ impl<B: EagerMapBehavior> EagerMap<B> {
     /// Create an index sharing `config`, named by `B::NAME`.
     pub(crate) fn new(config: &CacheConfig, behavior: B) -> Self {
         Self {
-            store: EntryCache::new(config, B::NAME),
+            store: std::sync::Arc::new(EntryCache::new(config, B::NAME)),
             side: B::Side::default(),
             behavior,
         }
@@ -308,6 +310,12 @@ impl<B: EagerMapBehavior> EagerMap<B> {
     /// typed API (e.g. the symbol store's `intern`) over the raw map.
     pub(crate) fn entries(&self) -> &EntryCache<B::Key, B::Value> {
         &self.store
+    }
+
+    /// A shared handle to the keyed store, for code that must reach it
+    /// without borrowing the owning layer.
+    pub(crate) fn shared_entries(&self) -> std::sync::Arc<EntryCache<B::Key, B::Value>> {
+        std::sync::Arc::clone(&self.store)
     }
 
     /// The non-keyed companion state (interior-mutable).

@@ -52,7 +52,7 @@ fn removed(evs: &[Event]) -> Vec<u64> {
     let mut v: Vec<u64> = evs
         .iter()
         .filter_map(|e| match e {
-            Event::FormulaRemoved { node } => Some(*node),
+            Event::FormulaRemoved { node, .. } => Some(*node),
             _ => None,
         })
         .collect();

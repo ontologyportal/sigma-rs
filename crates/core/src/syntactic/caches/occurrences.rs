@@ -32,6 +32,7 @@ impl EagerMapBehavior for OccurrenceIndex {
     type SideSnapshot = ();
 
     const NAME: &'static str = "syntactic::occurrences";
+    const PAGED: bool = true;
 
     fn consumes(&self) -> &'static [EventKind] {
         &[EventKind::FormulaAdded, EventKind::FormulaRemoved]
@@ -62,8 +63,27 @@ impl EagerMapBehavior for OccurrenceIndex {
                         });
                     }
                 }
-                Event::FormulaRemoved { node } => {
-                    // Drop this formula's occurrences, and any name whose set empties.
+                Event::FormulaRemoved {
+                    node,
+                    ast: Some(ast),
+                } => {
+                    // Drop this formula's occurrences from the names it
+                    // mentions, and any of those names whose set empties.
+                    let mut entries: Vec<(String, Occurrence)> = Vec::new();
+                    index_ast(*node, ast, &mut entries);
+                    let names: HashSet<String> =
+                        entries.into_iter().map(|(name, _)| name).collect();
+                    for name in names {
+                        store.modify_entry(name.clone(), |v| {
+                            Arc::make_mut(v).retain(|o| o.node != *node);
+                        });
+                        if store.get(&name).is_some_and(|occs| occs.is_empty()) {
+                            store.evict_keys(&[name]);
+                        }
+                    }
+                }
+                Event::FormulaRemoved { node, ast: None } => {
+                    // The formula body is unknown: sweep every name.
                     store.retain(|_, occs| {
                         let set = Arc::make_mut(occs);
                         set.retain(|o| o.node != *node);
@@ -307,6 +327,22 @@ mod tests {
 
     #[test]
     fn formula_removed_purges_only_that_node() {
+        removing_formula_one_leaves_formula_two(None);
+    }
+
+    /// With the removed body on the event, only the names it mentions are
+    /// visited; the outcome must match the whole-store sweep.
+    #[test]
+    fn formula_removed_with_its_body_purges_only_that_node() {
+        let removed = list(vec![
+            sym("subclass", "a", 1),
+            sym("Human", "a", 2),
+            sym("Animal", "a", 3),
+        ]);
+        removing_formula_one_leaves_formula_two(Some(Arc::new(removed)));
+    }
+
+    fn removing_formula_one_leaves_formula_two(ast: Option<Arc<AstNode>>) {
         // Two formulas both mention `Human`.
         let layer = layer_with(&[
             (
@@ -349,7 +385,12 @@ mod tests {
         );
 
         // Drop formula 1.
-        OccurrenceIndex.react(&layer, &[&Event::FormulaRemoved { node: 1 }], &store, &());
+        OccurrenceIndex.react(
+            &layer,
+            &[&Event::FormulaRemoved { node: 1, ast }],
+            &store,
+            &(),
+        );
 
         let human = store
             .get(&"Human".to_string())

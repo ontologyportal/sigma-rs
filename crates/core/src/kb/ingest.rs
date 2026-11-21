@@ -142,13 +142,10 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
                 self.layer.semantic().syntactic.sessions.demote(path, sid);
             }
             if self.layer.semantic().syntactic.drop_source_ref(path, fp) {
-                self.layer
-                    .semantic()
-                    .syntactic
-                    .source
-                    .entries()
-                    .evict_keys(&[fp]);
-                events.push(Event::FormulaRemoved { node: fp });
+                let source = self.layer.semantic().syntactic.source.entries();
+                let ast = source.get(&fp).map(std::sync::Arc::new);
+                source.evict_keys(&[fp]);
+                events.push(Event::FormulaRemoved { node: fp, ast });
             }
         }
         self.layer.semantic().syntactic.clear_source_recycle(path);

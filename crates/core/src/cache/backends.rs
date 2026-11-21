@@ -273,19 +273,15 @@ pub(crate) struct RecordCodec<K, V> {
     pub(crate) key: fn(&K) -> DiagResult<Vec<u8>>,
     /// The record's value bytes; carries the key so a scan can recover it.
     pub(crate) encode: fn(&K, &V) -> DiagResult<Vec<u8>>,
-    /// The entry a record value holds.
-    pub(crate) decode: fn(&[u8]) -> DiagResult<(K, V)>,
+    /// The entry a record value holds.  A closure, so a cache whose values
+    /// need outside context to decode can supply it.
+    pub(crate) decode: Arc<RecordDecoder<K, V>>,
     /// Just the key a record value holds.
     pub(crate) decode_key: fn(&[u8]) -> DiagResult<K>,
 }
 
-impl<K, V> Clone for RecordCodec<K, V> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<K, V> Copy for RecordCodec<K, V> {}
+/// Decodes one record value into its entry.
+pub(crate) type RecordDecoder<K, V> = dyn Fn(&[u8]) -> DiagResult<(K, V)> + Send + Sync;
 
 /// The persisted tier under an [`EntryCache`]: one record per entry in
 /// `table`, fetched into the in-memory map on first use.
@@ -542,25 +538,33 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
         table: &str,
         codec: &RecordCodec<K, V>,
     ) -> DiagResult<()> {
-        let put = |backend: &mut dyn PersistenceBackend, k: &K, v: &V| {
-            backend.put_record(table, &(codec.key)(k)?, &(codec.encode)(k, v)?)
-        };
-        let Some(cold) = self.cold.get() else {
-            backend.clear_records(table)?;
-            for r in self.map.iter() {
-                put(backend, r.key(), r.value())?;
+        // Records go in ascending key order: a B-tree store fills its pages
+        // and stays compact under ordered inserts, unlike hash-ordered ones.
+        let mut pending: Vec<(Vec<u8>, K)> = match self.cold.get() {
+            None => {
+                backend.clear_records(table)?;
+                self.map
+                    .iter()
+                    .map(|r| Ok(((codec.key)(r.key())?, r.key().clone())))
+                    .collect::<DiagResult<_>>()?
             }
-            return Ok(());
+            Some(cold) => {
+                if cold.cleared() {
+                    backend.clear_records(table)?;
+                }
+                for key in cold.dead.iter() {
+                    backend.delete_record(table, &(codec.key)(key.key())?)?;
+                }
+                cold.dirty
+                    .iter()
+                    .map(|key| Ok(((codec.key)(key.key())?, key.key().clone())))
+                    .collect::<DiagResult<_>>()?
+            }
         };
-        if cold.cleared() {
-            backend.clear_records(table)?;
-        }
-        for key in cold.dead.iter() {
-            backend.delete_record(table, &(codec.key)(key.key())?)?;
-        }
-        for key in cold.dirty.iter() {
-            if let Some(r) = self.map.get(key.key()) {
-                put(backend, r.key(), r.value())?;
+        pending.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (row_key, key) in &pending {
+            if let Some(r) = self.map.get(key) {
+                backend.put_record(table, row_key, &(codec.encode)(key, r.value())?)?;
             }
         }
         Ok(())
@@ -1468,11 +1472,11 @@ mod tests {
                 bytes.extend_from_slice(v.as_bytes());
                 Ok(bytes)
             },
-            decode: |bytes| {
+            decode: Arc::new(|bytes| {
                 let (k, v) = bytes.split_at(4);
                 let k = u32::from_be_bytes(k.try_into().expect("4-byte key"));
                 Ok((k, String::from_utf8_lossy(v).into_owned()))
-            },
+            }),
             decode_key: |bytes| Ok(u32::from_be_bytes(bytes[..4].try_into().expect("key"))),
         }
     }

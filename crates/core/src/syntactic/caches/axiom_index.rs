@@ -28,6 +28,7 @@ impl EagerMapBehavior for AxiomIndex {
     type SideSnapshot = ();
 
     const NAME: &'static str = "syntactic::axiom_index";
+    const PAGED: bool = true;
 
     fn consumes(&self) -> &'static [EventKind] {
         &[EventKind::AxiomsPromoted, EventKind::RootRemoved]

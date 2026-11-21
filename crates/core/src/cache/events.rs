@@ -25,7 +25,14 @@ pub(crate) enum Event {
     /// New formulas parsed in a file/session context. All start as assertions.
     FormulaAdded { node: u64, session: Arc<String> },
     /// Formulas retracted (the API resolves file/session → sids first).
-    FormulaRemoved { node: u64 },
+    ///
+    /// Carries the removed formula when the emitter still held it, so
+    /// consumers can update by key instead of scanning their whole store for
+    /// `node`.
+    FormulaRemoved {
+        node: u64,
+        ast: Option<Arc<crate::AstNode>>,
+    },
     /// `session` newly references an *already-present* formula `node`.  The
     /// sentence-store reactor resolves the fingerprint to its root sids, records
     /// the new session membership, and surfaces `SessionReferenced` so

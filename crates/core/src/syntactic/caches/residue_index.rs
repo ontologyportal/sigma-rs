@@ -46,7 +46,7 @@ const MAX_SEATS: usize = 60;
 const COIN_SEED: u64 = 0x51DE_C0DE_51DE_C0DE;
 
 /// What a coin encodes — the decode phone book's payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum CoinMeaning {
     /// A ground symbol.
     Sym(SymbolId),
@@ -106,7 +106,7 @@ fn coin_lit(seat: u8, lit: &Literal) -> u64 {
 }
 
 /// Everything the index remembers about one root.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RootInfo {
     arity: u8,
     /// Bit i set ⇔ seat i is non-ground (a variable, or contains one).
@@ -122,7 +122,7 @@ pub(crate) struct RootInfo {
 type Bucket = SmallVec<[SentenceId; 2]>;
 
 /// The whole index state, mutated under the `Eager` cache's lock.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ResidueIndex {
     /// Base tables: (arity, base-mask) → { s1 fingerprint → roots }.
     groups: HashMap<(u8, u64), HashMap<u64, Bucket>>,
@@ -581,8 +581,11 @@ impl EagerBehavior for ResidueCache {
     /// than left as-is.
     fn initialize(&self, parent: &SyntacticLayer, store: &EagerIndex<ResidueIndex>) {
         store.update_with(|idx| {
+            // Over-wide roots live only in `oversize`, not in `roots`.
+            let oversize: std::collections::HashSet<SentenceId> =
+                idx.oversize.values().flatten().copied().collect();
             for sid in parent.root_sids() {
-                if !idx.roots.contains_key(&sid) {
+                if !idx.roots.contains_key(&sid) && !oversize.contains(&sid) {
                     if let Some(s) = parent.sentence(sid) {
                         idx.add_root(parent, sid, &s);
                     }

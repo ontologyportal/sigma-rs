@@ -315,9 +315,8 @@ impl Layer for SyntacticLayer {
     }
 
     fn initialize_own_caches(&self) {
-        // The residue index is a derived view not in `own_persistable`; the
-        // persist-open thaw leaves it empty, so it must be rebuilt from the
-        // restored sentence store here.
+        // The residue index is persisted with the store; this completes it
+        // from the sentence store for whatever a snapshot did not carry.
         self.residue.initialize(self);
     }
 
@@ -352,6 +351,7 @@ impl Layer for SyntacticLayer {
             &self.sentences,
             &self.sessions,
             &self.occurrences,
+            &self.residue,
             &self.axiom_index,
             &self.sine,
         ]
@@ -378,7 +378,22 @@ impl Layer for SyntacticLayer {
         backend: &dyn crate::persist::PersistenceBackend,
         records: &std::sync::Arc<dyn crate::persist::RecordSource>,
     ) -> DiagResult<()> {
-        self.load_symbols_first(|cache| cache.attach(backend, records))
+        self.load_symbols_first(|cache| {
+            #[cfg(feature = "snapshot")]
+            if cache.cache_key() == <SentenceCache as crate::cache::EagerMapBehavior>::NAME {
+                // A sentence record names its symbols by id; each on-demand
+                // decode resolves them against the live symbol table.
+                let symbols = self.symbols.shared_entries();
+                return self.sentences.attach_records(
+                    backend,
+                    records,
+                    Some(std::sync::Arc::new(move |decode: &mut dyn FnMut()| {
+                        crate::syntactic::sentence::with_thaw_pool(&symbols, decode)
+                    })),
+                );
+            }
+            cache.attach(backend, records)
+        })
     }
 }
 
@@ -390,13 +405,11 @@ impl SyntacticLayer {
         load: impl Fn(&dyn crate::cache::persistence::PersistableCache) -> DiagResult<()>,
     ) -> DiagResult<()> {
         use crate::cache::persistence::PersistableCache;
-        use crate::syntactic::sentence::{clear_thaw_pool, seed_thaw_pool};
 
         load(&self.symbols)?;
-        seed_thaw_pool(self.symbols.snapshot());
 
         let symbols_key = self.symbols.cache_key();
-        let result = (|| -> DiagResult<()> {
+        crate::syntactic::sentence::with_thaw_pool(&self.symbols.shared_entries(), || {
             for cache in self.own_persistable() {
                 if cache.cache_key() == symbols_key {
                     continue;
@@ -404,9 +417,6 @@ impl SyntacticLayer {
                 load(cache)?;
             }
             Ok(())
-        })();
-
-        clear_thaw_pool();
-        result
+        })
     }
 }

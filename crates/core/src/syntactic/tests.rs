@@ -540,3 +540,29 @@ fn symbols_with_prefix_matches_case_insensitively_and_stays_fresh() {
         "no symbol starts with an unmatched prefix"
     );
 }
+
+/// A thawed residue index already holds every root, including the over-wide
+/// ones it files outside its per-root table; the open-time top-up must not
+/// index those a second time.
+#[cfg(feature = "snapshot")]
+#[test]
+fn residue_top_up_after_thaw_does_not_duplicate_over_wide_roots() {
+    use crate::persist::MemoryBackend;
+
+    let wide_args: Vec<String> = (0..70).map(|i| format!("Arg{i}")).collect();
+    let mut layer = SyntacticLayer::default();
+    layer.load_kif(
+        &format!("(wide {})\n(subclass Dog Animal)", wide_args.join(" ")),
+        "w.kif",
+    );
+    assert_eq!(layer.by_head("wide").len(), 1);
+
+    let mut backend = MemoryBackend::default();
+    layer.snapshot_caches(&mut backend).expect("snapshot");
+
+    let restored = SyntacticLayer::default();
+    restored.restore_caches_from(&backend).expect("restore");
+    restored.initialize_caches();
+    assert_eq!(restored.by_head("wide").len(), 1);
+    assert_eq!(restored.by_head("subclass").len(), 1);
+}

@@ -458,9 +458,35 @@ mod round_trip_tests {
         }
         {
             let mut kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("reopen");
-            let source = kb.layer.semantic.syntactic.source.entries();
+            let syn = &kb.layer.semantic.syntactic;
+            let source = syn.source.entries();
             assert_eq!(source.loaded_len(), 0, "no source formula loaded at open");
             assert_eq!(source.len(), 3, "all three are reachable in the store");
+            assert_eq!(
+                syn.sentences.entries().loaded_len(),
+                0,
+                "no sentence loaded at open"
+            );
+            assert_eq!(syn.occurrences.entries().loaded_len(), 0);
+            assert_eq!(syn.axiom_index.entries().loaded_len(), 0);
+
+            // The persisted residue index answers a pattern lookup, which
+            // then loads only the sentences it has to check.
+            assert_eq!(kb.lookup("(instance ?X Dog)").len(), 2);
+            assert!(syn.sentences.entries().loaded_len() <= 2);
+            let fido = syn.sym_id("Fido").expect("Fido interned");
+            assert_eq!(kb.occurrences_of(fido).len(), 1);
+            assert_eq!(syn.occurrences.entries().loaded_len(), 1);
+
+            // A sentence decoded on demand shares the symbol table's names.
+            let sid = kb.lookup("(subclass Dog Animal)")[0];
+            let sentence = syn.sentence(sid).expect("sentence body");
+            let crate::types::Element::Symbol(head) = &sentence.elements[0] else {
+                panic!("symbol-headed sentence");
+            };
+            let interned = syn.sym_name(head.id()).expect("head symbol interned");
+            assert_eq!(head.as_str(), "subclass");
+            assert!(std::sync::Arc::ptr_eq(&head.name(), &interned.name()));
 
             let roots = kb.file_roots("p.kif");
             assert_eq!(roots.len(), 3);
@@ -494,6 +520,41 @@ mod round_trip_tests {
             assert_eq!(kb.file_roots("p.kif").len(), 3);
             assert!(syn.sym_id("Spot").is_some());
             assert!(syn.sym_id("Rex").is_none(), "the dropped formula is gone");
+            let mut dogs: Vec<String> = kb
+                .lookup("(instance ?X Dog)")
+                .into_iter()
+                .map(|sid| crate::syntactic::display::sentence_to_plain_kif(sid, syn))
+                .collect();
+            dogs.sort();
+            assert_eq!(dogs, ["(instance Fido Dog)", "(instance Spot Dog)"]);
+            let dog = syn.sym_id("Dog").expect("Dog interned");
+            assert_eq!(kb.occurrences_of(dog).len(), 3);
+
+            // The axiom index must match a KB that never left memory.
+            let mut mem = KnowledgeBase::<TranslationLayer>::new();
+            let r = mem.reload_kif(
+                "(subclass Dog Animal)\n(instance Fido Dog)\n(instance Rex Dog)",
+                &file,
+                "p.kif",
+            );
+            assert!(r.ok);
+            kb_promote(&mut mem, "p.kif");
+            let r = mem.reload_kif(
+                "(subclass Dog Animal)\n(instance Fido Dog)\n(instance Spot Dog)",
+                &file,
+                "p.kif",
+            );
+            assert!(r.ok);
+            mem.commit("p.kif");
+            assert_eq!(
+                syn.axiom_sentences_of(dog),
+                mem.layer.semantic.syntactic.axiom_sentences_of(dog)
+            );
+            assert_eq!(
+                syn.sentences.referenced_symbols().len(),
+                6,
+                "subclass, instance, Dog, Animal, Fido, Spot"
+            );
             for sid in kb.file_roots("p.kif") {
                 assert!(
                     syn.source_span(sid).is_some(),

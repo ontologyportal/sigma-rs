@@ -51,6 +51,10 @@ pub(crate) struct SentenceSide {
     subs: DashSet<SentenceId>,
     /// Per-root recorded sub-sentence ids.  Read via `subs_of`.
     sentence_subs: DashMap<SentenceId, Vec<SentenceId>>,
+    /// How many element slots across the stored sentences name each symbol
+    /// (variables by their scoped id).  A symbol absent here is referenced by
+    /// no stored sentence.  Read via `referenced_symbols`.
+    sym_refs: DashMap<SymbolId, u32>,
 }
 
 /// Serializable snapshot of [`SentenceSide`] for whole-cache persistence.
@@ -63,6 +67,7 @@ pub(crate) struct SentenceSideSnapshot {
     roots: Vec<SentenceId>,
     subs: Vec<SentenceId>,
     sentence_subs: Vec<(SentenceId, Vec<SentenceId>)>,
+    sym_refs: Vec<(SymbolId, u32)>,
 }
 
 /// Behavior for the `syntactic::sentences` store.
@@ -77,6 +82,7 @@ impl EagerMapBehavior for SentenceCache {
     type SideSnapshot = SentenceSideSnapshot;
 
     const NAME: &'static str = "syntactic::sentences";
+    const PAGED: bool = true;
 
     fn snapshot_side(&self, side: &SentenceSide) -> SentenceSideSnapshot {
         SentenceSideSnapshot {
@@ -102,6 +108,11 @@ impl EagerMapBehavior for SentenceCache {
                 .sentence_subs
                 .iter()
                 .map(|e| (*e.key(), e.value().clone()))
+                .collect(),
+            sym_refs: side
+                .sym_refs
+                .iter()
+                .map(|e| (*e.key(), *e.value()))
                 .collect(),
         }
     }
@@ -129,6 +140,9 @@ impl EagerMapBehavior for SentenceCache {
         }
         for (sid, n) in snap.sentence_subs {
             side.sentence_subs.insert(sid, n);
+        }
+        for (sym, n) in snap.sym_refs {
+            side.sym_refs.insert(sym, n);
         }
     }
 
@@ -204,7 +218,7 @@ impl EagerMapBehavior for SentenceCache {
                         sids: scope_sids,
                     });
                 }
-            } else if let Event::FormulaRemoved { node: hash } = event {
+            } else if let Event::FormulaRemoved { node: hash, .. } = event {
                 // Symbol pruning spans two caches: collect the still-referenced
                 // symbols from the sentence store, then evict the rest from the
                 // separate symbol store.
@@ -512,8 +526,29 @@ impl EagerMap<SentenceCache> {
             );
             (id, false)
         } else {
+            for sym in own_symbol_ids(&sentence) {
+                *self.side().sym_refs.entry(sym).or_insert(0) += 1;
+            }
             self.entries().update(id, Arc::new(sentence));
             (id, true)
+        }
+    }
+
+    /// Release the symbol references of a sentence leaving the store.
+    fn release_symbols(&self, sentence: &Sentence) {
+        for sym in own_symbol_ids(sentence) {
+            // Decide under the entry guard, then drop it before `remove`:
+            // holding a guard across a same-key DashMap op would deadlock.
+            let last = match self.side().sym_refs.get_mut(&sym) {
+                Some(mut n) => {
+                    *n = n.saturating_sub(1);
+                    *n == 0
+                }
+                None => false,
+            };
+            if last {
+                self.side().sym_refs.remove(&sym);
+            }
         }
     }
 
@@ -549,53 +584,11 @@ impl EagerMap<SentenceCache> {
         }
     }
 
-    /// Add the direct (non-recursive) `Element::Symbol` ids of the single
-    /// sentence `sid` to `out`.
-    fn collect_own_symbols(&self, sid: SentenceId, out: &mut HashSet<SymbolId>) {
-        let Some(sentence) = self.get(&sid) else {
-            return;
-        };
-        for el in &sentence.elements {
-            match el {
-                Element::Symbol(sym) => {
-                    out.insert(sym.id());
-                }
-                // Variables are interned into the symbol table under their
-                // scope-qualified name (`X__<scope>`) but stored as
-                // `Element::Variable`, not `Element::Symbol`. Count their id
-                // here too, or a removal batch's orphan prune (which keeps only
-                // ids this walk returns) evicts every live variable symbol —
-                // thousands of them across a rule-heavy KB like SUMO.
-                Element::Variable { id, .. } => {
-                    out.insert(*id);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// The set of symbol ids still referenced by some live root sentence — the
-    /// symbol store uses it to evict orphans after a removal batch.  A root
-    /// contributes its own symbols plus those of every recorded descendent.
+    /// The set of symbol ids still referenced by some stored sentence — the
+    /// symbol store uses it to evict orphans after a removal batch.  Read off
+    /// the maintained reference counts, so it never walks the sentences.
     pub(crate) fn referenced_symbols(&self) -> HashSet<SymbolId> {
-        let mut referenced = HashSet::new();
-        // Snapshot the root ids so no `DashSet` guard is held across the walks.
-        let roots: Vec<SentenceId> = self.side().roots.iter().map(|r| *r).collect();
-        for sid in roots {
-            self.collect_own_symbols(sid, &mut referenced);
-            // Clone the descendent list out so no `DashMap` guard is held across
-            // the per-sentence lookups below.
-            let subs: Vec<SentenceId> = self
-                .side()
-                .sentence_subs
-                .get(&sid)
-                .map(|r| r.clone())
-                .unwrap_or_default();
-            for sub in subs {
-                self.collect_own_symbols(sub, &mut referenced);
-            }
-        }
-        referenced
+        self.side().sym_refs.iter().map(|e| *e.key()).collect()
     }
 
     /// Drop a source formula's contribution, by content fingerprint.
@@ -670,6 +663,7 @@ impl EagerMap<SentenceCache> {
             return;
         };
         self.entries().evict_keys(&[sid]);
+        self.release_symbols(&sentence);
         crate::log!(
             Trace,
             "sigmakee_rs_core::syntactic",
@@ -710,6 +704,20 @@ impl EagerMap<SentenceCache> {
             }
         }
     }
+}
+
+/// The symbol ids `sentence` names directly, one per element slot.
+///
+/// Variables are interned into the symbol table under their scope-qualified
+/// name (`X__<scope>`) but stored as `Element::Variable`, not
+/// `Element::Symbol`; they count too, or the orphan prune after a removal
+/// batch would evict every live variable symbol.
+fn own_symbol_ids(sentence: &Sentence) -> impl Iterator<Item = SymbolId> + '_ {
+    sentence.elements.iter().filter_map(|el| match el {
+        Element::Symbol(sym) => Some(sym.id()),
+        Element::Variable { id, .. } => Some(*id),
+        _ => None,
+    })
 }
 
 /// A root that ceased to be a root, plus the data its downstream indices need
@@ -763,5 +771,46 @@ mod tests {
             "expected distinct X__<scope> ids, got {:?}",
             xs
         );
+    }
+
+    /// Every symbol id named by a stored sentence, by walking them all.
+    fn symbols_by_walk(store: &SyntacticLayer) -> HashSet<SymbolId> {
+        let mut out = HashSet::new();
+        store.sentences.entries().for_each(|(_, sentence)| {
+            out.extend(own_symbol_ids(sentence));
+        });
+        out
+    }
+
+    #[test]
+    fn referenced_symbols_tracks_the_stored_sentences_through_add_and_remove() {
+        let mut store = SyntacticLayer::default();
+        assert!(store.sentences.referenced_symbols().is_empty());
+
+        store.load_kif(
+            "(subclass Dog Animal)\n(=> (instance ?X Dog) (exists (?Y) (parent ?X ?Y)))",
+            "a.kif",
+        );
+        store.load_kif("(subclass Cat Animal)\n(subclass Dog Animal)", "b.kif");
+        assert_eq!(
+            store.sentences.referenced_symbols(),
+            symbols_by_walk(&store)
+        );
+        let dog = store.sym_id("Dog").expect("Dog interned");
+        assert!(store.sentences.referenced_symbols().contains(&dog));
+
+        // Dropping a.kif removes the rule and its variables, but `Dog` and
+        // `Animal` are still named by b.kif.
+        store.load_kif("", "a.kif");
+        assert_eq!(
+            store.sentences.referenced_symbols(),
+            symbols_by_walk(&store)
+        );
+        assert!(store.sym_id("Dog").is_some());
+        assert!(store.sym_id("parent").is_none(), "orphaned symbol pruned");
+
+        store.load_kif("", "b.kif");
+        assert!(store.sentences.referenced_symbols().is_empty());
+        assert!(store.sym_id("Dog").is_none());
     }
 }
