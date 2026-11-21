@@ -26,20 +26,26 @@ use super::{
     WholeCacheBehavior,
 };
 
-/// Serialize `value` and stage it under `key`.  No-op without `persist`.
+/// Serialize `value` straight into the backend's storage under `key`: one
+/// pass to size it, one to write it, no intermediate buffer.  No-op without
+/// `snapshot`.
 #[cfg(feature = "snapshot")]
-fn freeze_value<T: Serialize>(
+fn freeze_value<T: Serialize + ?Sized>(
     backend: &mut dyn PersistenceBackend,
     key: &'static str,
     value: &T,
 ) -> DiagResult<()> {
-    let bytes = bincode::serialize(value)
+    let len = bincode::serialized_size(value)
         .map_err(|e| Diagnostic::new_error("persist", "serialize", format!("{key}: {e}")))?;
-    backend.put(key, &bytes)
+    let len = usize::try_from(len)
+        .map_err(|e| Diagnostic::new_error("persist", "serialize", format!("{key}: {e}")))?;
+    backend.put_with(key, len, &mut |sink| {
+        bincode::serialize_into(sink, value).map_err(std::io::Error::other)
+    })
 }
 
 #[cfg(not(feature = "snapshot"))]
-fn freeze_value<T: Serialize>(
+fn freeze_value<T: Serialize + ?Sized>(
     _backend: &mut dyn PersistenceBackend,
     _key: &'static str,
     _value: &T,
@@ -93,7 +99,7 @@ where
         B::NAME
     }
     fn freeze(&self, backend: &mut dyn PersistenceBackend) -> DiagResult<()> {
-        freeze_value(backend, B::NAME, &(self.snapshot(), self.snapshot_side()))
+        freeze_value(backend, B::NAME, &(self.store(), &self.snapshot_side()))
     }
     fn thaw(&self, backend: &dyn PersistenceBackend) -> DiagResult<()> {
         if let Some((map, side)) =
@@ -116,7 +122,7 @@ where
         B::NAME
     }
     fn freeze(&self, backend: &mut dyn PersistenceBackend) -> DiagResult<()> {
-        freeze_value(backend, B::NAME, &(self.snapshot(), self.snapshot_side()))
+        freeze_value(backend, B::NAME, &(self.entries(), &self.snapshot_side()))
     }
     fn thaw(&self, backend: &dyn PersistenceBackend) -> DiagResult<()> {
         if let Some((map, side)) =
@@ -138,7 +144,7 @@ where
         B::NAME
     }
     fn freeze(&self, backend: &mut dyn PersistenceBackend) -> DiagResult<()> {
-        freeze_value(backend, B::NAME, &self.snapshot())
+        self.with_ref(|value| freeze_value(backend, B::NAME, &value))
     }
     fn thaw(&self, backend: &dyn PersistenceBackend) -> DiagResult<()> {
         if let Some(Some(value)) = thaw_value::<Option<B::Value>>(backend, B::NAME)? {
@@ -157,7 +163,7 @@ where
         B::NAME
     }
     fn freeze(&self, backend: &mut dyn PersistenceBackend) -> DiagResult<()> {
-        freeze_value(backend, B::NAME, &self.snapshot())
+        self.with_ref(|value| freeze_value(backend, B::NAME, value))
     }
     fn thaw(&self, backend: &dyn PersistenceBackend) -> DiagResult<()> {
         if let Some(value) = thaw_value::<B::Value>(backend, B::NAME)? {

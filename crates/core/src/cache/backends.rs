@@ -622,6 +622,24 @@ impl<K: Eq + Hash + Clone, V: Default, T: Eq + Hash + Clone> EntryCache<K, V, T>
     }
 }
 
+/// Serializes as the map of its current entries -- the same encoding as the
+/// `HashMap` [`EntryCache::snapshot`] returns, without cloning them first.
+impl<K, V, T> serde::Serialize for EntryCache<K, V, T>
+where
+    K: Eq + Hash + serde::Serialize,
+    V: serde::Serialize,
+    T: Eq + Hash + Clone,
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.map.len()))?;
+        for entry in self.map.iter() {
+            map.serialize_entry(entry.key(), entry.value())?;
+        }
+        map.end()
+    }
+}
+
 /// Per-cache monotonic invalidation clock for the epoch-guarded lazy fill.
 ///
 /// Bumped on every store mutation that marks the cache stale — `clear` /
@@ -1090,6 +1108,22 @@ mod tests {
         cache.retain(|k, _| k % 2 == 0); // keep only even keys
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.get(&2), Some(20));
+    }
+
+    #[test]
+    fn entry_cache_serializes_as_its_snapshot_map() {
+        let cfg = CacheConfig::default();
+        let cache: EntryCache<u32, String> = EntryCache::new(&cfg, "test");
+        let empty: HashMap<u32, String> =
+            serde_json::from_str(&serde_json::to_string(&cache).unwrap()).unwrap();
+        assert!(empty.is_empty());
+
+        for i in 0..200 {
+            cache.update(i, format!("v{i}"));
+        }
+        let back: HashMap<u32, String> =
+            serde_json::from_str(&serde_json::to_string(&cache).unwrap()).unwrap();
+        assert_eq!(back, cache.snapshot());
     }
 
     #[test]
