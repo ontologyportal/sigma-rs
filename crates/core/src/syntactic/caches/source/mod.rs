@@ -214,6 +214,7 @@ impl EagerMapBehavior for SourceCache {
     type SideSnapshot = SourceSideSnapshot;
 
     const NAME: &'static str = "syntactic::source";
+    const PAGED: bool = true;
 
     fn consumes(&self) -> &'static [EventKind] {
         &[EventKind::SourceAdded]
@@ -462,20 +463,15 @@ impl SyntacticLayer {
     /// occurrence: correct for a singly-loaded file, but a formula duplicated
     /// across files is located only at its canonical site.
     pub(crate) fn source_node_at(&self, file: &str, offset: usize) -> Option<AstNode> {
-        let mut found = None;
-        self.source.entries().for_each(|(_, n)| {
-            if found.is_none() {
-                let sp = n.span();
-                if !sp.is_synthetic()
-                    && &*sp.file == file
-                    && offset >= sp.offset
-                    && offset < sp.end_offset
-                {
-                    found = Some(n.clone());
-                }
-            }
-        });
-        found
+        self.file_fingerprints(file).into_iter().find_map(|fp| {
+            let node = self.source.get(&fp)?;
+            let sp = node.span();
+            (!sp.is_synthetic()
+                && &*sp.file == file
+                && offset >= sp.offset
+                && offset < sp.end_offset)
+                .then_some(node)
+        })
     }
 
     /// Every file tag currently loaded (the source store's per-file membership).

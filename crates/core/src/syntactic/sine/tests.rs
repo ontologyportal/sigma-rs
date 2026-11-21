@@ -1254,3 +1254,41 @@ fn higher_order_marks_follow_removal_and_rebuild() {
     store.sine_remove_axiom(axioms[0]);
     assert!(!select(&store, &[rex], None, true).contains(&axioms[0]));
 }
+
+/// The bulk rebuild orders each trigger list once at the end; the result must
+/// be the list a sorted insert per trigger, in caller order, would have built.
+#[test]
+fn bulk_rebuild_orders_triggers_like_per_trigger_sorted_inserts() {
+    const HUB: SymbolId = 1;
+    const PAIR: SymbolId = 2;
+    // Every axiom mentions HUB.  Odd sids add a unique symbol (g_min 1), sids
+    // divisible by 4 add PAIR (g_min = occ(PAIR)), the rest only HUB.
+    let pairs: Vec<(SentenceId, HashSet<SymbolId>)> = (1..=40u64)
+        .map(|sid| {
+            let mut syms = HashSet::from([HUB]);
+            if sid % 2 == 1 {
+                syms.insert(1000 + sid);
+            } else if sid % 4 == 0 {
+                syms.insert(PAIR);
+            }
+            (sid, syms)
+        })
+        .collect();
+
+    let mut idx = SineIndex::default();
+    idx.rebuild_from(pairs.clone());
+
+    let mut expected: Vec<(usize, SentenceId)> = Vec::new();
+    for (sid, _) in &pairs {
+        let g_min = idx.axiom_g_min[sid];
+        let pos = expected.partition_point(|&(gm, _)| gm > g_min);
+        expected.insert(pos, (g_min, *sid));
+    }
+    assert_eq!(idx.sym_to_axioms[&HUB], expected);
+    assert!(expected.windows(2).all(|w| w[0].0 >= w[1].0));
+    assert_eq!(
+        expected.iter().map(|e| e.0).collect::<HashSet<_>>().len(),
+        3,
+        "the fixture exercises three distinct g_min values"
+    );
+}

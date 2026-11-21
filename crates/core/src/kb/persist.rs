@@ -1,10 +1,13 @@
 //! KB persistence — the unified cache-snapshot path.
 //!
-//! Persistence is wholesale: `open` thaws every persisted cache from the LMDB
-//! blob store (`restore_caches_from`), and `persist` freezes them all back
-//! (`snapshot_caches`).  The whole KB state — source AST, sentences +
-//! provenance, symbols, sessions/axiom status, and the eager indices/taxonomy —
-//! round-trips through the one backend-agnostic seam.
+//! `open` brings every persisted cache up over the LMDB store
+//! (`attach_caches`) and `persist` writes them back (`flush_caches`).  Paged
+//! caches keep one record per entry and read entries on demand; the rest
+//! round-trip as whole blobs.  The byte-snapshot and clone paths stay
+//! wholesale (`snapshot_caches` / `restore_caches_from`).  Either way the whole
+//! KB state — source AST, sentences + provenance, symbols, sessions/axiom
+//! status, and the eager indices/taxonomy — goes through the one
+//! backend-agnostic seam.
 
 use crate::layer::TopLayer;
 #[cfg(feature = "persist")]
@@ -29,9 +32,18 @@ impl<L: TopLayer> KnowledgeBase<L> {
     /// and each cache's `initialize` skips the thawed ones.
     #[cfg(feature = "snapshot")]
     fn thawed_layer(template: Option<&L>, backend: &PersistenceEngine) -> DiagResult<L> {
+        let layer = Self::empty_layer(template);
+        layer.restore_caches_from(backend)?;
+        layer.initialize_caches();
+        Ok(layer)
+    }
+
+    /// A fresh, empty stack carrying `template`'s configuration, or defaults.
+    #[cfg(feature = "snapshot")]
+    fn empty_layer(template: Option<&L>) -> L {
         use crate::syntactic::SyntacticLayer;
 
-        let layer = match template {
+        match template {
             Some(t) => {
                 let cfg = t.cache_config().clone();
                 t.fresh_config_clone(SemanticLayer::with_config(
@@ -40,10 +52,7 @@ impl<L: TopLayer> KnowledgeBase<L> {
                 ))
             }
             None => L::from_semantic(SemanticLayer::new(SyntacticLayer::default())),
-        };
-        layer.restore_caches_from(backend)?;
-        layer.initialize_caches();
-        Ok(layer)
+        }
     }
 
     /// Open the LMDB store at `path` into a KB with default settings. Use
@@ -69,8 +78,11 @@ impl<L: TopLayer> KnowledgeBase<L> {
         sink: Option<DynSink>,
     ) -> DiagResult<Self> {
         let _sink_guard = SinkGuard::install(sink.clone());
-        let env = LmdbEnv::open(path)?;
-        let layer = Self::thawed_layer(template, &PersistenceEngine::lmdb(&env))?;
+        let env = std::sync::Arc::new(LmdbEnv::open(path)?);
+        let layer = Self::empty_layer(template);
+        let records: std::sync::Arc<dyn crate::persist::RecordSource> = env.clone();
+        layer.attach_caches(&PersistenceEngine::lmdb(&env), &records)?;
+        layer.initialize_caches();
         let mut kb = Self::from_layer(layer);
         kb.db = Some(env);
         kb.progress = sink;
@@ -149,11 +161,11 @@ impl<L: TopLayer> KnowledgeBase<L> {
         Ok(PersistenceEngine::Memory(MemoryBackend::from_map(map)))
     }
 
-    /// Freeze the entire KB to the LMDB store (wholesale snapshot of every
-    /// persistable cache).
+    /// Write the entire KB back to the LMDB store: paged caches write the
+    /// records that changed since the last persist, the rest their whole blob.
     ///
-    /// The snapshot is atomic (one backend `commit`), so all blobs are mutually
-    /// consistent on disk.
+    /// The write is atomic (one backend `commit`), so everything on disk is
+    /// mutually consistent.
     ///
     /// # Errors
     ///
@@ -170,9 +182,12 @@ impl<L: TopLayer> KnowledgeBase<L> {
                 "cannot persist: no database is attached to this knowledge base",
             )));
         };
+        // Fold deferred promotions into the SInE index so the store holds it
+        // built; otherwise every open would redo that work on first use.
+        self.layer.semantic().syntactic.sine_current(|_| ());
         let mut backend = PersistenceEngine::lmdb(env);
         profile_span!(self, "persist: snapshot caches to LMDB");
-        self.layer.snapshot_caches(&mut backend)
+        self.layer.flush_caches(&mut backend)
     }
 }
 
@@ -422,6 +437,70 @@ mod round_trip_tests {
             "the reopened KB stays attached to its store"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopened_kb_reads_source_formulas_on_demand_and_persists_edits() {
+        let dir = tmp_dir("paged-source");
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = std::path::PathBuf::from("p.kif");
+        {
+            let mut kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("open new DB");
+            let r = kb.reload_kif(
+                "(subclass Dog Animal)\n(instance Fido Dog)\n(instance Rex Dog)",
+                &file,
+                "p.kif",
+            );
+            assert!(r.ok, "ingest failed: {:?}", r.diagnostics);
+            kb_promote(&mut kb, "p.kif");
+            kb.persist().expect("persist");
+        }
+        {
+            let mut kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("reopen");
+            let source = kb.layer.semantic.syntactic.source.entries();
+            assert_eq!(source.loaded_len(), 0, "no source formula loaded at open");
+            assert_eq!(source.len(), 3, "all three are reachable in the store");
+
+            let roots = kb.file_roots("p.kif");
+            assert_eq!(roots.len(), 3);
+            let span = kb
+                .layer
+                .semantic
+                .syntactic
+                .source_span(roots[0])
+                .expect("root has a source span");
+            assert_eq!(&*span.file, "p.kif");
+            assert_eq!(
+                kb.layer.semantic.syntactic.source.entries().loaded_len(),
+                1,
+                "one lookup loads one formula"
+            );
+
+            // Drop Rex, add Spot; only that delta should need writing back.
+            let r = kb.reload_kif(
+                "(subclass Dog Animal)\n(instance Fido Dog)\n(instance Spot Dog)",
+                &file,
+                "p.kif",
+            );
+            assert!(r.ok, "re-ingest failed: {:?}", r.diagnostics);
+            kb.commit("p.kif");
+            kb.persist().expect("persist edit");
+        }
+        {
+            let kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("reopen edited");
+            let syn = &kb.layer.semantic.syntactic;
+            assert_eq!(syn.source.entries().len(), 3);
+            assert_eq!(kb.file_roots("p.kif").len(), 3);
+            assert!(syn.sym_id("Spot").is_some());
+            assert!(syn.sym_id("Rex").is_none(), "the dropped formula is gone");
+            for sid in kb.file_roots("p.kif") {
+                assert!(
+                    syn.source_span(sid).is_some(),
+                    "every root still has its source"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

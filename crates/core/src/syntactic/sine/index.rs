@@ -508,9 +508,17 @@ impl SineIndex {
         }
 
         // Pass 2: compute g_min and populate sym_to_axioms / sym_to_owned.
+        // Triggers are appended and each list ordered once at the end: a
+        // sorted insert per trigger is quadratic in a common symbol's list.
         for a in axiom_sids {
             let syms = self.axiom_syms[&a].clone();
-            self.insert_entry(a, &syms);
+            self.place_entry(a, &syms, false);
+        }
+        // `sta_insert` puts a trigger ahead of its g_min ties, so ties end up
+        // latest-first; reversing before the stable sort reproduces that.
+        for triggers in self.sym_to_axioms.values_mut() {
+            triggers.reverse();
+            triggers.sort_by_key(|&(g_min, _)| std::cmp::Reverse(g_min));
         }
 
         // Pins are independent of generality and survive a rebuild, but only
@@ -557,6 +565,12 @@ impl SineIndex {
     // -- Internal helpers ----------------------------------------------------
 
     fn insert_entry(&mut self, sid: SentenceId, syms: &HashSet<SymbolId>) {
+        self.place_entry(sid, syms, true);
+    }
+
+    /// Register `sid` under each of its symbols.  With `sorted` unset the
+    /// trigger is appended and the caller orders each trigger list afterwards.
+    fn place_entry(&mut self, sid: SentenceId, syms: &HashSet<SymbolId>, sorted: bool) {
         if syms.is_empty() {
             return;
         }
@@ -573,7 +587,11 @@ impl SineIndex {
         self.axiom_g_min.insert(sid, g_min);
 
         for &s in syms {
-            self.sta_insert(s, g_min, sid);
+            if sorted {
+                self.sta_insert(s, g_min, sid);
+            } else {
+                self.sym_to_axioms.entry(s).or_default().push((g_min, sid));
+            }
             let occ_s = self.sym_occ.get(&s).copied().unwrap_or(0);
             if occ_s == g_min {
                 self.sym_to_owned.entry(s).or_default().insert(sid);

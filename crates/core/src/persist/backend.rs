@@ -10,13 +10,16 @@
 //                            transaction; `commit` commits it.
 //   - `PersistenceEngine`  — the closed enum of the above, chosen at the call
 //                            site.
+//   - `RecordSource`       — shared read access to a backend's per-table
+//                            records, for caches that fetch entries on demand.
 //
 // The trait, the engine, and the in-memory / no-op backends are always
 // compiled so the snapshot API exists without the `persist` feature; only the
 // heed-touching `LmdbBackend` is feature-gated.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
+use std::sync::{Arc, RwLock};
 
 use crate::{DiagResult, Diagnostic};
 
@@ -56,9 +59,66 @@ pub(crate) trait PersistenceBackend {
     /// Stage a removal of `key`.  May be buffered until `commit`.
     #[allow(dead_code)]
     fn remove(&mut self, key: &str) -> DiagResult<()>;
+    /// Stage a write of one record under `key` in `table`.
+    #[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
+    fn put_record(&mut self, table: &str, key: &[u8], value: &[u8]) -> DiagResult<()>;
+    /// Stage the removal of one record (absent keys are ignored).
+    #[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
+    fn delete_record(&mut self, table: &str, key: &[u8]) -> DiagResult<()>;
+    /// Stage the removal of every record in `table`.
+    #[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
+    fn clear_records(&mut self, table: &str) -> DiagResult<()>;
     /// Make all staged writes durable atomically.  No-op for backends that
     /// write eagerly (e.g. the in-memory one).
     fn commit(&mut self) -> DiagResult<()>;
+}
+
+/// Shared, read-only access to the committed records of a keyed store.  A
+/// cache attached to one fetches single entries from it on demand instead of
+/// holding them all in memory.
+pub(crate) trait RecordSource: Send + Sync {
+    /// The record under `key` in `table`, or `None` if absent.
+    fn get_record(&self, table: &str, key: &[u8]) -> DiagResult<Option<Vec<u8>>>;
+    /// Visit every record value in `table` until `visit` returns `false`.
+    fn scan_records(&self, table: &str, visit: &mut dyn FnMut(&[u8]) -> bool) -> DiagResult<()>;
+}
+
+/// Record tables by name, each ordered by record key.
+type RecordTables = HashMap<String, BTreeMap<Vec<u8>, Vec<u8>>>;
+
+/// The record tables of a [`MemoryBackend`], shareable as a [`RecordSource`].
+#[derive(Debug, Default)]
+pub(crate) struct MemoryRecords {
+    tables: RwLock<RecordTables>,
+}
+
+impl MemoryRecords {
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, RecordTables> {
+        self.tables.write().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl RecordSource for MemoryRecords {
+    fn get_record(&self, table: &str, key: &[u8]) -> DiagResult<Option<Vec<u8>>> {
+        let tables = self.tables.read().unwrap_or_else(|e| e.into_inner());
+        Ok(tables.get(table).and_then(|t| t.get(key)).cloned())
+    }
+    fn scan_records(&self, table: &str, visit: &mut dyn FnMut(&[u8]) -> bool) -> DiagResult<()> {
+        // Copy the values out so `visit` runs without the lock held.
+        let values: Vec<Vec<u8>> = {
+            let tables = self.tables.read().unwrap_or_else(|e| e.into_inner());
+            tables
+                .get(table)
+                .map(|t| t.values().cloned().collect())
+                .unwrap_or_default()
+        };
+        for value in &values {
+            if !visit(value) {
+                break;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// In-memory blob store — tests and ephemeral use.  Writes are eager; `commit`
@@ -66,18 +126,27 @@ pub(crate) trait PersistenceBackend {
 #[derive(Debug, Default)]
 pub(crate) struct MemoryBackend {
     map: HashMap<String, Vec<u8>>,
+    records: Arc<MemoryRecords>,
 }
 
 impl MemoryBackend {
     /// Build a backend pre-seeded with a blob map (thaw a byte snapshot).
     #[cfg(feature = "snapshot")]
     pub(crate) fn from_map(map: HashMap<String, Vec<u8>>) -> Self {
-        Self { map }
+        Self {
+            map,
+            records: Arc::default(),
+        }
     }
     /// Consume the backend, yielding its blob map (freeze to a byte snapshot).
     #[cfg(feature = "snapshot")]
     pub(crate) fn into_map(self) -> HashMap<String, Vec<u8>> {
         self.map
+    }
+    /// This backend's record tables, for attaching caches to it.
+    #[allow(dead_code)]
+    pub(crate) fn records(&self) -> Arc<MemoryRecords> {
+        Arc::clone(&self.records)
     }
 }
 
@@ -99,6 +168,24 @@ impl PersistenceBackend for MemoryBackend {
     }
     fn remove(&mut self, key: &str) -> DiagResult<()> {
         self.map.remove(key);
+        Ok(())
+    }
+    fn put_record(&mut self, table: &str, key: &[u8], value: &[u8]) -> DiagResult<()> {
+        self.records
+            .write()
+            .entry(table.to_owned())
+            .or_default()
+            .insert(key.to_vec(), value.to_vec());
+        Ok(())
+    }
+    fn delete_record(&mut self, table: &str, key: &[u8]) -> DiagResult<()> {
+        if let Some(t) = self.records.write().get_mut(table) {
+            t.remove(key);
+        }
+        Ok(())
+    }
+    fn clear_records(&mut self, table: &str) -> DiagResult<()> {
+        self.records.write().remove(table);
         Ok(())
     }
     fn commit(&mut self) -> DiagResult<()> {
@@ -170,6 +257,21 @@ impl PersistenceBackend for LmdbBackend<'_> {
         caches.delete(self.wtxn()?, key).map_err(Diagnostic::from)?;
         Ok(())
     }
+    fn put_record(&mut self, table: &str, key: &[u8], value: &[u8]) -> DiagResult<()> {
+        let db = self.env.table(table)?;
+        db.put(self.wtxn()?, key, value).map_err(Diagnostic::from)?;
+        Ok(())
+    }
+    fn delete_record(&mut self, table: &str, key: &[u8]) -> DiagResult<()> {
+        let db = self.env.table(table)?;
+        db.delete(self.wtxn()?, key).map_err(Diagnostic::from)?;
+        Ok(())
+    }
+    fn clear_records(&mut self, table: &str) -> DiagResult<()> {
+        let db = self.env.table(table)?;
+        db.clear(self.wtxn()?).map_err(Diagnostic::from)?;
+        Ok(())
+    }
     fn commit(&mut self) -> DiagResult<()> {
         match self.wtxn.take() {
             Some(wtxn) => Ok(wtxn.commit().map_err(Diagnostic::from)?),
@@ -230,6 +332,30 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.remove(key),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.remove(key),
+        }
+    }
+    fn put_record(&mut self, table: &str, key: &[u8], value: &[u8]) -> DiagResult<()> {
+        match self {
+            Self::Noop(_) => Ok(()),
+            Self::Memory(m) => m.put_record(table, key, value),
+            #[cfg(feature = "persist")]
+            Self::Lmdb(l) => l.put_record(table, key, value),
+        }
+    }
+    fn delete_record(&mut self, table: &str, key: &[u8]) -> DiagResult<()> {
+        match self {
+            Self::Noop(_) => Ok(()),
+            Self::Memory(m) => m.delete_record(table, key),
+            #[cfg(feature = "persist")]
+            Self::Lmdb(l) => l.delete_record(table, key),
+        }
+    }
+    fn clear_records(&mut self, table: &str) -> DiagResult<()> {
+        match self {
+            Self::Noop(_) => Ok(()),
+            Self::Memory(m) => m.clear_records(table),
+            #[cfg(feature = "persist")]
+            Self::Lmdb(l) => l.clear_records(table),
         }
     }
     fn commit(&mut self) -> DiagResult<()> {

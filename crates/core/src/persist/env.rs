@@ -7,6 +7,10 @@
 // `persist::backend`).  LMDB backs that with ONE keyed table (`caches`); a tiny
 // `meta` table holds a format-version stamp.
 //
+// Caches that page their entries (`EagerMapBehavior::PAGED`) additionally get
+// one record table each, named after the cache and created on first use: one
+// row per entry, read on demand through `RecordSource`.
+//
 // The legacy per-sentence `Stored*` tables + `write_axioms`/`load_from_db` are
 // gone — the wholesale cache snapshot IS the on-disk format.  Because every
 // cache is snapshotted together, the blobs are mutually consistent by
@@ -14,9 +18,11 @@
 // `FORMAT_VERSION` guards the serialized shape, and a mismatch just clears the
 // table for a cold rebuild.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::RwLock;
 
-use heed::types::{Bytes, Str};
+use heed::types::{Bytes, DecodeIgnore, Str};
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn};
 
 use crate::{DiagResult, Diagnostic};
@@ -29,13 +35,13 @@ impl From<heed::Error> for Diagnostic {
     }
 }
 
-const MAX_DBS: u32 = 4;
+const MAX_DBS: u32 = 64;
 const MAP_SIZE: usize = 10 * 1024 * 1024 * 1024; // 10 GiB virtual
 
 /// On-disk format revision for the cache-snapshot store.  Bump on an
 /// incompatible change to any persisted cache's serialized shape; a mismatched
 /// stamp means "ignore the persisted blobs and rebuild from a cold load".
-const FORMAT_VERSION: u64 = 3;
+const FORMAT_VERSION: u64 = 4;
 
 const DB_CACHES: &str = "caches"; // cache NAME -> bincode blob
 const DB_META: &str = "meta"; // "format_version" -> 8-byte LE u64
@@ -50,6 +56,8 @@ pub(crate) struct LmdbEnv {
     #[allow(dead_code)]
     /// Tiny side table for the format-version stamp.
     pub meta: Database<Str, Bytes>,
+    /// Record tables opened so far, by name (see [`Self::table`]).
+    tables: RwLock<HashMap<String, Database<Bytes, Bytes>>>,
 }
 
 impl LmdbEnv {
@@ -108,6 +116,26 @@ impl LmdbEnv {
                     "persisted cache format is stale; clearing for a cold rebuild".to_string()
                 );
                 caches.clear(&mut wtxn).map_err(Diagnostic::from)?;
+                let names: Database<Str, DecodeIgnore> = env
+                    .open_database(&wtxn, None)
+                    .map_err(Diagnostic::from)?
+                    .ok_or_else(|| {
+                        Diagnostic::new_error("db", "error", "LMDB has no main database")
+                    })?;
+                let record_tables: Vec<String> = names
+                    .iter(&wtxn)
+                    .map_err(Diagnostic::from)?
+                    .filter_map(|row| row.ok().map(|(name, ())| name.to_owned()))
+                    .filter(|name| name != DB_CACHES && name != DB_META)
+                    .collect();
+                for name in record_tables {
+                    let table: Option<Database<Bytes, Bytes>> = env
+                        .open_database(&wtxn, Some(&name))
+                        .map_err(Diagnostic::from)?;
+                    if let Some(table) = table {
+                        table.clear(&mut wtxn).map_err(Diagnostic::from)?;
+                    }
+                }
                 meta.put(&mut wtxn, META_KEY_FORMAT, &FORMAT_VERSION.to_le_bytes())
                     .map_err(Diagnostic::from)?;
             }
@@ -118,7 +146,38 @@ impl LmdbEnv {
         }
         wtxn.commit().map_err(Diagnostic::from)?;
 
-        Ok(Self { env, caches, meta })
+        Ok(Self {
+            env,
+            caches,
+            meta,
+            tables: RwLock::new(HashMap::new()),
+        })
+    }
+
+    /// The record table `name`, created on first use.  Creation commits its
+    /// own short write transaction, so a table must first be requested while
+    /// no other write transaction is open (caches do so when they attach).
+    pub(crate) fn table(&self, name: &str) -> DiagResult<Database<Bytes, Bytes>> {
+        if let Some(db) = self
+            .tables
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+        {
+            return Ok(*db);
+        }
+        let mut tables = self.tables.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(db) = tables.get(name) {
+            return Ok(*db);
+        }
+        let mut wtxn = self.env.write_txn().map_err(Diagnostic::from)?;
+        let db: Database<Bytes, Bytes> = self
+            .env
+            .create_database(&mut wtxn, Some(name))
+            .map_err(Diagnostic::from)?;
+        wtxn.commit().map_err(Diagnostic::from)?;
+        tables.insert(name.to_owned(), db);
+        Ok(db)
     }
 
     pub(crate) fn read_txn(&self) -> DiagResult<RoTxn<'_>> {
@@ -127,6 +186,29 @@ impl LmdbEnv {
 
     pub(crate) fn write_txn(&self) -> DiagResult<RwTxn<'_>> {
         Ok(self.env.write_txn().map_err(Diagnostic::from)?)
+    }
+}
+
+impl super::backend::RecordSource for LmdbEnv {
+    fn get_record(&self, table: &str, key: &[u8]) -> DiagResult<Option<Vec<u8>>> {
+        let db = self.table(table)?;
+        let rtxn = self.read_txn()?;
+        Ok(db
+            .get(&rtxn, key)
+            .map_err(Diagnostic::from)?
+            .map(|b| b.to_vec()))
+    }
+
+    fn scan_records(&self, table: &str, visit: &mut dyn FnMut(&[u8]) -> bool) -> DiagResult<()> {
+        let db = self.table(table)?;
+        let rtxn = self.read_txn()?;
+        for row in db.iter(&rtxn).map_err(Diagnostic::from)? {
+            let (_, value) = row.map_err(Diagnostic::from)?;
+            if !visit(value) {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -151,6 +233,56 @@ mod tests {
             .and_then(read_u64);
         assert_eq!(stamp, Some(FORMAT_VERSION));
         drop(rtxn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_tables_round_trip_and_a_stale_format_clears_them() {
+        use crate::persist::backend::{LmdbBackend, PersistenceBackend, RecordSource};
+
+        let dir = std::env::temp_dir().join(format!("sigma_env_records_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            let env = LmdbEnv::open(&dir).expect("open");
+            assert_eq!(env.get_record("t", b"k").unwrap(), None, "empty table");
+            let mut backend = LmdbBackend::new(&env);
+            backend.put_record("t", b"k", b"v").unwrap();
+            backend.put_record("t", b"k2", b"v2").unwrap();
+            backend.delete_record("t", b"absent").unwrap();
+            backend.commit().unwrap();
+            assert_eq!(
+                env.get_record("t", b"k").unwrap().as_deref(),
+                Some(&b"v"[..])
+            );
+            let mut seen = Vec::new();
+            env.scan_records("t", &mut |value| {
+                seen.push(value.to_vec());
+                true
+            })
+            .unwrap();
+            assert_eq!(seen, vec![b"v".to_vec(), b"v2".to_vec()]);
+
+            let mut backend = LmdbBackend::new(&env);
+            backend.put_record("t", b"k3", b"v3").unwrap();
+            drop(backend);
+            assert_eq!(env.get_record("t", b"k3").unwrap(), None, "uncommitted");
+
+            let mut wtxn = env.write_txn().unwrap();
+            env.meta
+                .put(
+                    &mut wtxn,
+                    META_KEY_FORMAT,
+                    &(FORMAT_VERSION - 1).to_le_bytes(),
+                )
+                .unwrap();
+            wtxn.commit().unwrap();
+        }
+        let env = LmdbEnv::open(&dir).expect("reopen stale");
+        assert_eq!(
+            env.get_record("t", b"k").unwrap(),
+            None,
+            "stale records cleared"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

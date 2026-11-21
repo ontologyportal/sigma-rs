@@ -57,7 +57,7 @@ pub struct KnowledgeBase<L = TranslationLayer> {
 
     /// LMDB handle. None = purely in-memory.
     #[cfg(feature = "persist")]
-    pub(in crate::kb) db: Option<LmdbEnv>,
+    pub(in crate::kb) db: Option<std::sync::Arc<LmdbEnv>>,
 
     /// Optional progress sink. When set, the KB's internal instrumentation
     /// emits `ProgressEvent`s through it, including phase-timing events

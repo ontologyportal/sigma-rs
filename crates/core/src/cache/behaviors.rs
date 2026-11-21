@@ -278,6 +278,14 @@ pub(crate) trait EagerMapBehavior: Send + Sync + Sized {
     /// Cache name for [`CacheConfig`].
     const NAME: &'static str;
 
+    /// Whether a KB attached to a record store keeps this cache's entries as
+    /// one persisted record each, read on demand, instead of loading them all
+    /// when the store is opened.  Whole-store operations (`for_each`,
+    /// `retain`, `len`, ...) on such a cache scan the persisted records, so
+    /// enable it only for a cache whose hot paths are keyed lookups.
+    #[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
+    const PAGED: bool = false;
+
     /// Event kinds this cache reacts to (reactive graph; default: none).
     fn consumes(&self) -> &'static [crate::cache::events::EventKind] {
         &[]

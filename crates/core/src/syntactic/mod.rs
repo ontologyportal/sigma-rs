@@ -369,10 +369,30 @@ impl Layer for SyntacticLayer {
         &self,
         backend: &dyn crate::persist::PersistenceBackend,
     ) -> DiagResult<()> {
+        self.load_symbols_first(|cache| cache.thaw(backend))
+    }
+
+    /// As [`Self::restore_caches_from`], symbol table first.
+    fn attach_caches(
+        &self,
+        backend: &dyn crate::persist::PersistenceBackend,
+        records: &std::sync::Arc<dyn crate::persist::RecordSource>,
+    ) -> DiagResult<()> {
+        self.load_symbols_first(|cache| cache.attach(backend, records))
+    }
+}
+
+impl SyntacticLayer {
+    /// Run `load` over every persistable cache, the symbol table first and
+    /// the rest inside a thaw pool seeded from it.
+    fn load_symbols_first(
+        &self,
+        load: impl Fn(&dyn crate::cache::persistence::PersistableCache) -> DiagResult<()>,
+    ) -> DiagResult<()> {
         use crate::cache::persistence::PersistableCache;
         use crate::syntactic::sentence::{clear_thaw_pool, seed_thaw_pool};
 
-        self.symbols.thaw(backend)?;
+        load(&self.symbols)?;
         seed_thaw_pool(self.symbols.snapshot());
 
         let symbols_key = self.symbols.cache_key();
@@ -381,7 +401,7 @@ impl Layer for SyntacticLayer {
                 if cache.cache_key() == symbols_key {
                     continue;
                 }
-                cache.thaw(backend)?;
+                load(cache)?;
             }
             Ok(())
         })();

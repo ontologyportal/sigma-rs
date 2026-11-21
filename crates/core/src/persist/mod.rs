@@ -18,7 +18,7 @@ pub(crate) mod backend;
 mod env;
 
 // -- backend abstraction (always available) ---------------------------------
-pub(crate) use backend::PersistenceBackend;
+pub(crate) use backend::{PersistenceBackend, RecordSource};
 // The engine enum + in-memory backend are compiled unconditionally (see
 // above), but only feature-gated code imports them through this module.
 #[cfg(any(feature = "snapshot", all(test, feature = "persist")))]
