@@ -119,7 +119,7 @@ fn apply_source(
         if prev.contains(&hash) {
             // Retained (unchanged or moved within this file): refresh this
             // file's span; the reference set stays non-empty, so no KB event.
-            refs.retain(|sp| sp.file.as_str() != file_key);
+            refs.retain(|sp| &*sp.file != file_key);
             refs.insert(span.clone());
             // Present in the new content, so clear any stale "pending deletion"
             // mark a prior staged reload left in the recycle bin.
@@ -165,7 +165,7 @@ fn apply_source(
         // holding a guard across a same-key DashMap op would deadlock.
         let now_empty = match side.references.get_mut(&hash) {
             Some(mut refs) => {
-                refs.retain(|sp| sp.file.as_str() != file_key);
+                refs.retain(|sp| &*sp.file != file_key);
                 references_changed = true;
                 refs.is_empty()
             }
@@ -467,7 +467,7 @@ impl SyntacticLayer {
             if found.is_none() {
                 let sp = n.span();
                 if !sp.is_synthetic()
-                    && sp.file == file
+                    && &*sp.file == file
                     && offset >= sp.offset
                     && offset < sp.end_offset
                 {

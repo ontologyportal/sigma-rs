@@ -434,8 +434,8 @@ mod tests {
         findings.sort_by(|a, b| a.range.file.cmp(&b.range.file));
 
         assert_eq!(findings.len(), 2);
-        assert_eq!(findings[0].range.file, "one.kif");
-        assert_eq!(findings[1].range.file, "two.kif");
+        assert_eq!(&*findings[0].range.file, "one.kif");
+        assert_eq!(&*findings[1].range.file, "two.kif");
     }
 
     #[test]

@@ -16,7 +16,7 @@ pub struct KifParseOptions {
 pub struct KifParser {
     tokens: Vec<Token>,
     pos: usize,
-    file: String,
+    file: std::sync::Arc<str>,
 }
 
 impl KifParser {
@@ -31,7 +31,7 @@ impl KifParser {
         Self {
             tokens,
             pos: 0,
-            file: file.to_owned(),
+            file: file.into(),
         }
     }
 

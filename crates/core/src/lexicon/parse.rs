@@ -358,7 +358,7 @@ oxen ox
                 offset: 2083346,
             }]
         );
-        assert_eq!(s.synset.span.file, "WordNetMappings30-noun.txt");
+        assert_eq!(&*s.synset.span.file, "WordNetMappings30-noun.txt");
         assert_eq!(s.synset.span.line, 2, "dog is NOUN's second fixture line");
     }
 
@@ -497,7 +497,7 @@ oxen ox
         let s = wn.senses("stop sign");
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].synset.sumo[0].term, "StopSign");
-        assert_eq!(s[0].synset.span.file, "local.txt");
+        assert_eq!(&*s[0].synset.span.file, "local.txt");
         assert_eq!(s[0].synset.span.line, 1);
         assert_eq!(
             wn.senses("octagonal")[0].synset.pos,

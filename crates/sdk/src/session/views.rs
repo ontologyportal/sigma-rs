@@ -51,7 +51,7 @@ impl From<&Diagnostic> for DiagnosticView {
             kind: d.kind.to_string(),
             code: d.code.to_string(),
             message: d.message.clone(),
-            file: d.range.file.clone(),
+            file: d.range.file.to_string(),
             line: d.range.line,
             col: d.range.col,
             end_line: d.range.end_line,
@@ -215,7 +215,7 @@ impl WordNetSenseView {
                     suffix: a.kind.suffix().to_string(),
                 })
                 .collect(),
-            file: synset.span.file.clone(),
+            file: synset.span.file.to_string(),
             line: synset.span.line,
         }
     }
@@ -403,7 +403,7 @@ impl From<&sigmakee_rs_core::lexicon::diagnostics::UnmappedSynset> for WordNetSy
             pos: s.pos.as_char().to_string(),
             term: String::new(),
             suffix: String::new(),
-            file: s.span.file.clone(),
+            file: s.span.file.to_string(),
             line: s.span.line,
         }
     }
@@ -417,7 +417,7 @@ impl From<&sigmakee_rs_core::lexicon::diagnostics::MissingTerm> for WordNetSynse
             pos: s.pos.as_char().to_string(),
             term: s.term.clone(),
             suffix: s.kind.suffix().to_string(),
-            file: s.span.file.clone(),
+            file: s.span.file.to_string(),
             line: s.span.line,
         }
     }
@@ -468,7 +468,7 @@ impl From<&sigmakee_rs_core::lexicon::diagnostics::TaxonomyMismatch>
             term: m.term.clone(),
             hypernym_word: m.hypernym_word.clone(),
             hypernym_term: m.hypernym_term.clone(),
-            file: m.span.file.clone(),
+            file: m.span.file.to_string(),
             line: m.span.line,
         }
     }
@@ -889,7 +889,7 @@ impl ManPageDetail {
             ManPageRefView {
                 position,
                 kif: kb.render_sentence(sid, sigmakee_rs_core::SentenceForm::Normalized, false, 0),
-                file: span.as_ref().map(|s| s.file.clone()),
+                file: span.as_ref().map(|s| s.file.to_string()),
                 line: span.as_ref().map(|s| s.line),
                 kind,
                 arg_pos,
@@ -1174,7 +1174,7 @@ impl ProofStepView {
                     index: s.index,
                     rule: s.rule.clone(),
                     premises: s.premises.clone(),
-                    file: loc.map(|a| a.file.clone()),
+                    file: loc.map(|a| a.file.to_string()),
                     line: loc.map(|a| a.line),
                     tptp: match tptp.converted.get(i) {
                         Some(ConvertedStmt::Converted(s)) => Some(s.to_owned()),
@@ -1390,7 +1390,7 @@ impl AuditFocusView {
         let span = sigmakee_rs_core::DiagnosticSource::sentence_location(kb, sid);
         Self {
             kif: kb.render_sentence(sid, sigmakee_rs_core::SentenceForm::Normalized, false, 0),
-            file: span.as_ref().map(|s| s.file.clone()),
+            file: span.as_ref().map(|s| s.file.to_string()),
             line: span.as_ref().map(|s| s.line),
         }
     }

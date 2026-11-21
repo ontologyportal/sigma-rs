@@ -146,7 +146,7 @@ impl SourceSide {
         }
         let now_empty = match self.references.get_mut(&fp) {
             Some(mut refs) => {
-                refs.retain(|sp| sp.file.as_str() != source_key);
+                refs.retain(|sp| &*sp.file != source_key);
                 refs.is_empty()
             }
             None => false,

@@ -513,7 +513,7 @@ fn push_tptp(doc: &mut Document, kb: &KnowledgeBase, sid: SentenceId) {
 /// Sort a list of sentence ids by (file, line) for stable output.
 fn sort_sids_by_source(sids: &mut [SentenceId], locations: &Locations) {
     sids.sort_by(|a, b| match (locations.get(a), locations.get(b)) {
-        (Some(x), Some(y)) => (x.file.as_str(), x.line).cmp(&(y.file.as_str(), y.line)),
+        (Some(x), Some(y)) => (&*x.file, x.line).cmp(&(&*y.file, y.line)),
         _ => a.cmp(b),
     });
 }

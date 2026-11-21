@@ -171,7 +171,7 @@ impl Display for Token {
 pub struct Tokenizer<'src> {
     chars: std::str::CharIndices<'src>,
     peeked: Option<(usize, char)>,
-    file: String,
+    file: std::sync::Arc<str>,
     line: u32,
     col: u32,
     src_len: usize,
@@ -189,7 +189,7 @@ impl<'src> Tokenizer<'src> {
         Self {
             chars,
             peeked,
-            file: file.to_owned(),
+            file: file.into(),
             line: 1,
             col: 1,
             src_len: src.len(),
