@@ -52,25 +52,19 @@ fn build_eager(store: &mut SyntacticLayer, axioms: &[SentenceId]) {
 fn assert_matches_from_scratch(store: &mut SyntacticLayer, axioms: &[SentenceId], tol: f32) {
     let pairs: Vec<(SentenceId, HashSet<SymbolId>)> = axioms
         .iter()
-        .filter_map(|&sid| {
-            store
-                .sine
-                .with_ref(|idx| idx.symbols_of_axiom(sid).map(|s| (sid, s.clone())))
-        })
+        .filter_map(|&sid| store.sine.symbols_of_axiom(sid).map(|s| (sid, s)))
         .collect();
-    let mut scratch_idx = SineIndex::default();
+    let scratch_idx = SineIndex::default();
     scratch_idx.rebuild_from(pairs);
 
-    let store_axiom_count = store.sine.with_ref(|idx| idx.axiom_count());
+    let store_axiom_count = store.sine.axiom_count();
     assert_eq!(store_axiom_count, scratch_idx.axiom_count(), "axiom count");
 
     for &sid in axioms {
-        let store_syms = store
-            .sine
-            .with_ref(|idx| idx.symbols_of_axiom(sid).cloned());
+        let store_syms = store.sine.symbols_of_axiom(sid);
         assert_eq!(
             store_syms,
-            scratch_idx.symbols_of_axiom(sid).cloned(),
+            scratch_idx.symbols_of_axiom(sid),
             "symbols of axiom {} differ",
             sid,
         );
@@ -78,7 +72,7 @@ fn assert_matches_from_scratch(store: &mut SyntacticLayer, axioms: &[SentenceId]
     let all_syms: HashSet<SymbolId> = axioms
         .iter()
         .filter_map(|&sid| scratch_idx.symbols_of_axiom(sid))
-        .flat_map(|s| s.iter().copied())
+        .flatten()
         .collect();
     for s in all_syms {
         let idx_triggered = store.select_axioms(&HashSet::from([s]), tol, Some(1), false);
@@ -88,7 +82,7 @@ fn assert_matches_from_scratch(store: &mut SyntacticLayer, axioms: &[SentenceId]
             "triggered axioms mismatch for symbol {} at tol {}",
             s, tol
         );
-        let store_gen = store.sine.with_ref(|idx| idx.generality(s));
+        let store_gen = store.sine.generality(s);
         assert_eq!(
             store_gen,
             scratch_idx.generality(s),
@@ -113,11 +107,11 @@ fn generality_counts_distinct_axiom_occurrences() {
     let mammal = store.sym_id("Mammal").unwrap();
     let dog = store.sym_id("Dog").unwrap();
 
-    assert_eq!(store.sine.with_ref(|idx| idx.generality(sub)), 3);
-    assert_eq!(store.sine.with_ref(|idx| idx.generality(human)), 1);
-    assert_eq!(store.sine.with_ref(|idx| idx.generality(animal)), 2);
-    assert_eq!(store.sine.with_ref(|idx| idx.generality(mammal)), 2);
-    assert_eq!(store.sine.with_ref(|idx| idx.generality(dog)), 1);
+    assert_eq!(store.sine.generality(sub), 3);
+    assert_eq!(store.sine.generality(human), 1);
+    assert_eq!(store.sine.generality(animal), 2);
+    assert_eq!(store.sine.generality(mammal), 2);
+    assert_eq!(store.sine.generality(dog), 1);
 
     assert_eq!(store.axiom_sentences_of(sub).len(), 3);
     assert_eq!(store.axiom_sentences_of(human).len(), 1);
@@ -203,7 +197,7 @@ fn incremental_add_only_touches_affected_axioms() {
         before_animal
     );
 
-    assert!(store.sine.with_ref(|idx| idx.contains(new_sid)));
+    assert!(store.sine.contains(new_sid));
     let pi = store.sym_id("Pi").unwrap();
     assert!(store
         .select_axioms(&HashSet::from([pi]), 1.0, Some(1), false)
@@ -359,7 +353,7 @@ fn add_axiom_tolerates_unknown_sid() {
     let (mut store, axioms) = store_and_axioms("(subclass Human Animal)");
     build_eager(&mut store, &axioms);
     store.sine_add_axiom(99_999_999);
-    assert_eq!(store.sine.with_ref(|idx| idx.axiom_count()), 1);
+    assert_eq!(store.sine.axiom_count(), 1);
 }
 
 #[test]
@@ -367,16 +361,16 @@ fn add_axiom_is_idempotent() {
     let (mut store, axioms) = store_and_axioms("(subclass Human Animal)");
     store.sine_add_axiom(axioms[0]);
     store.sine_add_axiom(axioms[0]);
-    assert_eq!(store.sine.with_ref(|idx| idx.axiom_count()), 1);
+    assert_eq!(store.sine.axiom_count(), 1);
 }
 
 #[test]
 fn remove_unknown_sid_is_noop() {
     let (mut store, axioms) = store_and_axioms("(subclass Human Animal)");
     build_eager(&mut store, &axioms);
-    let before = store.sine.with_ref(|idx| idx.axiom_count());
+    let before = store.sine.axiom_count();
     store.sine_remove_axiom(99_999_999);
-    assert_eq!(store.sine.with_ref(|idx| idx.axiom_count()), before);
+    assert_eq!(store.sine.axiom_count(), before);
 }
 
 #[test]
@@ -397,11 +391,11 @@ fn remove_axiom_decrements_generality() {
     let (mut store, axioms) = store_and_axioms("(subclass Dog Mammal)\n(subclass Cat Mammal)");
     build_eager(&mut store, &axioms);
     let mammal = store.sym_id("Mammal").expect("Mammal interned");
-    assert_eq!(store.sine.with_ref(|idx| idx.generality(mammal)), 2);
+    assert_eq!(store.sine.generality(mammal), 2);
     store.sine_remove_axiom(axioms[0]);
-    assert_eq!(store.sine.with_ref(|idx| idx.generality(mammal)), 1);
-    assert!(!store.sine.with_ref(|idx| idx.contains(axioms[0])));
-    assert!(store.sine.with_ref(|idx| idx.contains(axioms[1])));
+    assert_eq!(store.sine.generality(mammal), 1);
+    assert!(!store.sine.contains(axioms[0]));
+    assert!(store.sine.contains(axioms[1]));
 }
 
 #[test]
@@ -422,9 +416,7 @@ fn remove_axiom_unindexes_its_triggers() {
             .contains(&axioms[0]),
         "Dog must not trigger axiom 0 after removal",
     );
-    assert!(store
-        .sine
-        .with_ref(|idx| idx.symbols_of_axiom(axioms[0]).is_none()));
+    assert!(store.sine.symbols_of_axiom(axioms[0]).is_none());
 }
 
 #[test]
@@ -447,8 +439,8 @@ fn remove_is_idempotent() {
     build_eager(&mut store, &axioms);
     store.sine_remove_axiom(axioms[0]);
     store.sine_remove_axiom(axioms[0]);
-    assert_eq!(store.sine.with_ref(|idx| idx.axiom_count()), 1);
-    assert!(!store.sine.with_ref(|idx| idx.contains(axioms[0])));
+    assert_eq!(store.sine.axiom_count(), 1);
+    assert!(!store.sine.contains(axioms[0]));
 }
 
 #[test]
@@ -472,9 +464,7 @@ fn remove_axioms_batch_equivalent_to_singletons() {
              (subclass Animal Entity)",
     );
     build_eager(&mut store_b, &axioms_b);
-    store_b
-        .sine
-        .modify(|idx| idx.remove_axioms([axioms_b[0], axioms_b[2]]));
+    store_b.sine.remove_axioms([axioms_b[0], axioms_b[2]]);
     assert_matches_from_scratch(&mut store_b, &kept, 1.2);
 }
 
@@ -482,9 +472,9 @@ fn remove_axioms_batch_equivalent_to_singletons() {
 fn remove_axiom_bumps_stats_counter() {
     let (mut store, axioms) = store_and_axioms("(subclass Dog Mammal)");
     build_eager(&mut store, &axioms);
-    let _ = store.sine.update_with(|idx| idx.take_stats());
+    let _ = store.sine.take_stats();
     store.sine_remove_axiom(axioms[0]);
-    let s = store.sine.update_with(|idx| idx.take_stats());
+    let s = store.sine.take_stats();
     assert_eq!(s.removes, 1, "removes counter must tick: {:?}", s);
 }
 
@@ -498,7 +488,7 @@ fn add_axioms_bulk_matches_incremental() {
     store.sine_add_axioms(axioms.iter().copied());
     assert_matches_from_scratch(&mut store, &axioms, 1.0);
 
-    let stats = store.sine.update_with(|idx| idx.take_stats());
+    let stats = store.sine.take_stats();
     assert!(
         stats.bulk_rebuilds >= 1,
         "expected bulk rebuild for 60-axiom batch, got {:?}",
@@ -517,10 +507,10 @@ fn add_axioms_small_batch_takes_incremental_path() {
              (instance Whiskers Cat)",
     );
     store.sine_add_axioms(axioms[..4].iter().copied());
-    let _ = store.sine.update_with(|idx| idx.take_stats());
+    let _ = store.sine.take_stats();
 
     store.sine_add_axioms(axioms[4..].iter().copied());
-    let stats = store.sine.update_with(|idx| idx.take_stats());
+    let stats = store.sine.take_stats();
     assert_eq!(
         stats.bulk_rebuilds, 0,
         "small follow-up batch should NOT trigger a bulk rebuild"
@@ -551,10 +541,10 @@ fn add_axioms_large_followup_batch_triggers_rebuild() {
     let rest: Vec<SentenceId> = rest.into_iter().map(|(_, sid)| *sid).collect();
 
     store.sine_add_axioms(first5.iter().copied());
-    let _ = store.sine.update_with(|idx| idx.take_stats());
+    let _ = store.sine.take_stats();
 
     store.sine_add_axioms(rest.iter().copied());
-    let stats = store.sine.update_with(|idx| idx.take_stats());
+    let stats = store.sine.take_stats();
     assert!(
         stats.bulk_rebuilds >= 1,
         "80-axiom batch over 5 existing should rebuild, got {:?}",
@@ -568,10 +558,10 @@ fn add_axioms_large_followup_batch_triggers_rebuild() {
 fn add_axioms_empty_batch_is_noop() {
     let (mut store, axioms) = store_and_axioms("(subclass Human Animal)");
     store.sine_add_axioms(axioms.iter().copied());
-    let before = store.sine.with_ref(|idx| idx.axiom_count());
+    let before = store.sine.axiom_count();
     let empty: Vec<SentenceId> = Vec::new();
     store.sine_add_axioms(empty);
-    assert_eq!(store.sine.with_ref(|idx| idx.axiom_count()), before);
+    assert_eq!(store.sine.axiom_count(), before);
 }
 
 #[test]
@@ -583,7 +573,7 @@ fn occ_bump_correctly_updates_thresholds() {
              (subclass Bird Animal)",
     );
     store.sine_add_axioms(axioms[..1].iter().copied());
-    let _ = store.sine.update_with(|idx| idx.take_stats());
+    let _ = store.sine.take_stats();
     for &sid in &axioms[1..] {
         store.sine_add_axiom(sid);
     }
@@ -628,18 +618,15 @@ fn g_min_cache_matches_manual_computation_after_bulk() {
     store.sine_add_axioms(axioms.iter().copied());
 
     for &sid in &axioms {
-        let syms = store
-            .sine
-            .with_ref(|idx| idx.symbols_of_axiom(sid).cloned())
-            .unwrap();
+        let syms = store.sine.symbols_of_axiom(sid).unwrap();
         let min_actual = syms
             .iter()
-            .map(|&s| store.sine.with_ref(|idx| idx.generality(s)))
+            .map(|&s| store.sine.generality(s))
             .min()
             .unwrap();
         let threshold = min_actual as f32;
         for s in syms {
-            let g = store.sine.with_ref(|idx| idx.generality(s));
+            let g = store.sine.generality(s);
             let is_trigger = store
                 .select_axioms(&HashSet::from([s]), 1.0, Some(1), false)
                 .contains(&sid);
@@ -669,7 +656,11 @@ fn sym_to_owned_is_empty_for_high_occ_symbol() {
     let sub = store.sym_id("subclass").unwrap();
     let owned_count = store
         .sine
-        .with_ref(|idx| idx.sym_to_owned.get(&sub).map_or(0, |s| s.len()));
+        .cache()
+        .side()
+        .owned
+        .get(&sub)
+        .map_or(0, |s| s.len());
     assert_eq!(
         owned_count, 0,
         "high-occ symbol 'subclass' should not own g_min for any axiom"
@@ -701,7 +692,7 @@ fn tolerance_breakpoints_are_sorted_distinct_and_exact() {
     let seed = HashSet::from([rex]);
     let bps = store
         .sine
-        .with_ref(|idx| idx.tolerance_breakpoints(&seed, None, false, MAX_AUTO_TOLERANCE));
+        .tolerance_breakpoints(&seed, None, false, MAX_AUTO_TOLERANCE);
     assert_eq!(
         bps,
         vec![1.5, 2.0, 3.0],
@@ -720,9 +711,7 @@ fn within_budget_finds_largest_tolerance_under_cap() {
     // Budget 3: the floor set {a1,a2,a3} fills it; a0 enters at t=2.0 and
     // would overrun.  Binary search returns the *largest* tolerance still
     // in budget — anywhere in [1.5, 2.0) — with the 3-axiom set.
-    let (t, set) = store
-        .sine
-        .with_ref(|idx| idx.select_within_budget(&seed, 3, None, false));
+    let (t, set) = store.sine.select_within_budget(&seed, 3, None, false);
     assert_eq!(set.len(), 3);
     assert!((1.5..2.0).contains(&t), "tolerance {} not in [1.5, 2.0)", t);
     let expected: HashSet<SentenceId> = [axioms[1], axioms[2], axioms[3]].into_iter().collect();
@@ -735,9 +724,7 @@ fn within_budget_returns_floor_when_floor_overruns() {
     let seed = HashSet::from([rex]);
     // Budget 2 < floor size 3: nothing smaller exists, so the strict
     // floor (t=1.0) is returned even though it exceeds the budget.
-    let (t, set) = store
-        .sine
-        .with_ref(|idx| idx.select_within_budget(&seed, 2, None, false));
+    let (t, set) = store.sine.select_within_budget(&seed, 2, None, false);
     assert_eq!(t, 1.0);
     assert_eq!(set.len(), 3);
 }
@@ -746,9 +733,7 @@ fn within_budget_returns_floor_when_floor_overruns() {
 fn within_budget_large_reaches_fixed_point() {
     let (store, axioms, rex) = rex_kb();
     let seed = HashSet::from([rex]);
-    let (_t, set) = store
-        .sine
-        .with_ref(|idx| idx.select_within_budget(&seed, 10_000, None, false));
+    let (_t, set) = store.sine.select_within_budget(&seed, 10_000, None, false);
     // All four axioms are reachable from Rex at the fixed point.
     let all: HashSet<SentenceId> = axioms.iter().copied().collect();
     assert_eq!(set, all);
@@ -759,10 +744,8 @@ fn within_budget_result_matches_fixed_select_at_chosen_tolerance() {
     let (store, _axioms, rex) = rex_kb();
     let seed = HashSet::from([rex]);
     for budget in [1usize, 2, 3, 4, 100] {
-        let (t, set) = store
-            .sine
-            .with_ref(|idx| idx.select_within_budget(&seed, budget, None, false));
-        let direct = store.sine.with_ref(|idx| idx.select(&seed, t, None, false));
+        let (t, set) = store.sine.select_within_budget(&seed, budget, None, false);
+        let direct = store.sine.select(&seed, t, None, false);
         assert_eq!(
             set, direct,
             "budget {} -> tolerance {} mismatch vs direct select",
@@ -779,7 +762,7 @@ fn select_capped_aborts_and_flags_over_budget() {
     // over=true and a partial set of at most cap+1.
     let (set, over) = store
         .sine
-        .with_ref(|idx| idx.select_capped(&seed, MAX_AUTO_TOLERANCE, None, false, 2));
+        .select_capped(&seed, MAX_AUTO_TOLERANCE, None, false, 2);
     assert!(over, "cap=2 should be exceeded reaching 4 axioms");
     assert!(
         set.len() <= 3,
@@ -788,9 +771,10 @@ fn select_capped_aborts_and_flags_over_budget() {
     );
     // With a cap at/above the full reachable size, over is false and the
     // set is complete.
-    let (set_full, over_full) = store
-        .sine
-        .with_ref(|idx| idx.select_capped(&seed, MAX_AUTO_TOLERANCE, None, false, 100));
+    let (set_full, over_full) =
+        store
+            .sine
+            .select_capped(&seed, MAX_AUTO_TOLERANCE, None, false, 100);
     assert!(!over_full);
     assert_eq!(set_full.len(), 4);
 }
@@ -801,9 +785,7 @@ fn within_budget_is_monotone_in_budget() {
     let seed = HashSet::from([rex]);
     let mut prev: Option<HashSet<SentenceId>> = None;
     for budget in [1usize, 2, 3, 4, 5, 100] {
-        let (_t, set) = store
-            .sine
-            .with_ref(|idx| idx.select_within_budget(&seed, budget, None, false));
+        let (_t, set) = store.sine.select_within_budget(&seed, budget, None, false);
         if let Some(p) = &prev {
             assert!(
                 p.is_subset(&set),
@@ -867,18 +849,8 @@ fn pinned_instance_fact_is_owned_by_the_instance() {
     build_eager(&mut store, &axioms);
     let rex = sym(&store, "Rex");
     let dog = sym(&store, "Dog");
-    assert_eq!(
-        store
-            .sine
-            .with_ref(|i| i.pinned_of(axioms[1]).map(|p| p.owner)),
-        Some(rex)
-    );
-    assert_ne!(
-        store
-            .sine
-            .with_ref(|i| i.pinned_of(axioms[1]).map(|p| p.owner)),
-        Some(dog)
-    );
+    assert_eq!(store.sine.pinned_of(axioms[1]).map(|p| p.owner), Some(rex));
+    assert_ne!(store.sine.pinned_of(axioms[1]).map(|p| p.owner), Some(dog));
     assert!(select(&store, &[rex], Some(1), true).contains(&axioms[1]));
 }
 
@@ -941,10 +913,7 @@ fn pinned_range_and_subclass_signature_forms_are_pinned() {
     for (&sid, rel) in axioms.iter().zip(["father", "subclassOf", "subclassOf"]) {
         let owner = sym(&store, rel);
         assert_eq!(store.pinned_of(sid).map(|p| p.owner), Some(owner));
-        assert_eq!(
-            store.sine.with_ref(|i| i.pinned_of(sid).map(|p| p.owner)),
-            Some(owner)
-        );
+        assert_eq!(store.sine.pinned_of(sid).map(|p| p.owner), Some(owner));
     }
 }
 
@@ -1015,29 +984,17 @@ fn pins_follow_removal_and_rebuild() {
     let (mut store, axioms) = store_and_axioms(RARE_PARENT);
     build_eager(&mut store, &axioms);
     let dog = sym(&store, "Dog");
-    assert_eq!(
-        store
-            .sine
-            .with_ref(|i| i.pinned_of(axioms[0]).map(|p| p.owner)),
-        Some(dog)
-    );
+    assert_eq!(store.sine.pinned_of(axioms[0]).map(|p| p.owner), Some(dog));
 
     store.sine_rebuild();
     assert_eq!(
-        store
-            .sine
-            .with_ref(|i| i.pinned_of(axioms[0]).map(|p| p.owner)),
+        store.sine.pinned_of(axioms[0]).map(|p| p.owner),
         Some(dog),
         "rebuild re-registers pins",
     );
 
     store.sine_remove_axiom(axioms[0]);
-    assert_eq!(
-        store
-            .sine
-            .with_ref(|i| i.pinned_of(axioms[0]).map(|p| p.owner)),
-        None
-    );
+    assert_eq!(store.sine.pinned_of(axioms[0]).map(|p| p.owner), None);
     assert!(select(&store, &[dog], Some(1), true).is_empty());
 }
 
@@ -1050,10 +1007,7 @@ fn pins_survive_the_bulk_rebuild_path() {
     store.sine_add_axioms(axioms.iter().copied());
     let dog = sym(&store, "Dog");
     let edge = *axioms.last().unwrap();
-    assert_eq!(
-        store.sine.with_ref(|i| i.pinned_of(edge).map(|p| p.owner)),
-        Some(dog)
-    );
+    assert_eq!(store.sine.pinned_of(edge).map(|p| p.owner), Some(dog));
     assert_eq!(select(&store, &[dog], Some(1), true), HashSet::from([edge]));
 }
 
@@ -1116,15 +1070,13 @@ fn chain_at_depth_one(depth_exempt: bool) -> (HashSet<SentenceId>, Vec<SentenceI
     build_eager(&mut store, &axioms);
     for &sid in &axioms {
         let owner = store.pinned_of(sid).unwrap().owner;
-        store.sine.modify(|idx| {
-            idx.pin(
-                sid,
-                super::Pin {
-                    owner,
-                    depth_exempt,
-                },
-            )
-        });
+        store.sine.pin(
+            sid,
+            super::Pin {
+                owner,
+                depth_exempt,
+            },
+        );
     }
     let poodle = sym(&store, "Poodle");
     (select(&store, &[poodle], Some(1), true), axioms)
@@ -1275,20 +1227,180 @@ fn bulk_rebuild_orders_triggers_like_per_trigger_sorted_inserts() {
         })
         .collect();
 
-    let mut idx = SineIndex::default();
+    let idx = SineIndex::default();
     idx.rebuild_from(pairs.clone());
 
     let mut expected: Vec<(usize, SentenceId)> = Vec::new();
     for (sid, _) in &pairs {
-        let g_min = idx.axiom_g_min[sid];
+        let g_min = idx.axiom(*sid).expect("indexed").g_min;
         let pos = expected.partition_point(|&(gm, _)| gm > g_min);
         expected.insert(pos, (g_min, *sid));
     }
-    assert_eq!(idx.sym_to_axioms[&HUB], expected);
+    assert_eq!(*idx.axioms_of_symbol(HUB), expected);
     assert!(expected.windows(2).all(|w| w[0].0 >= w[1].0));
     assert_eq!(
         expected.iter().map(|e| e.0).collect::<HashSet<_>>().len(),
         3,
         "the fixture exercises three distinct g_min values"
     );
+}
+
+/// A deterministic axiom set over a hub symbol, a few shared symbols of
+/// differing generality, and per-axiom unique symbols.
+fn fixture_pairs(sids: std::ops::RangeInclusive<u64>) -> Vec<(SentenceId, HashSet<SymbolId>)> {
+    sids.map(|sid| {
+        let mut syms = HashSet::from([1, 10 + sid % 7]);
+        if sid % 3 == 0 {
+            syms.insert(100 + sid % 11);
+        }
+        if sid % 5 != 0 {
+            syms.insert(10_000 + sid);
+        }
+        (sid, syms)
+    })
+    .collect()
+}
+
+/// Asserts `idx` holds exactly what a from-scratch build over `pairs` holds.
+/// Trigger lists are compared as sets: only the order among equal g_min
+/// entries depends on the route taken.
+fn assert_same_as_fresh(idx: &SineIndex, pairs: &[(SentenceId, HashSet<SymbolId>)]) {
+    let fresh = SineIndex::default();
+    fresh.rebuild_from(pairs.to_vec());
+    assert_eq!(idx.axiom_count(), fresh.axiom_count());
+    assert_eq!(idx.axiom_sids(), fresh.axiom_sids());
+    let mut syms: HashSet<SymbolId> = HashSet::new();
+    for (sid, of) in pairs {
+        let (got, want) = (idx.axiom(*sid), fresh.axiom(*sid));
+        assert_eq!(
+            got.as_ref().map(|e| (&e.syms, e.g_min)),
+            want.as_ref().map(|e| (&e.syms, e.g_min)),
+            "axiom {sid}"
+        );
+        syms.extend(of);
+    }
+    for s in syms {
+        assert_eq!(idx.generality(s), fresh.generality(s), "occ of {s}");
+        let got = idx.axioms_of_symbol(s);
+        assert!(
+            got.windows(2).all(|w| w[0].0 >= w[1].0),
+            "triggers of {s} out of order"
+        );
+        let as_set = |list: &Triggers| list.iter().copied().collect::<HashSet<_>>();
+        assert_eq!(
+            got.len(),
+            fresh.axioms_of_symbol(s).len(),
+            "triggers of {s}"
+        );
+        assert_eq!(as_set(&got), as_set(&fresh.axioms_of_symbol(s)));
+        let owned = |i: &SineIndex| i.cache().side().owned.get(&s).unwrap_or_default();
+        assert_eq!(owned(idx), owned(&fresh), "axioms owned by {s}");
+    }
+}
+
+#[test]
+fn a_deferred_batch_folds_into_a_populated_index_like_a_fresh_build() {
+    let all = fixture_pairs(1..=400);
+    let idx = SineIndex::default();
+    idx.rebuild_from(all[..150].to_vec());
+    let _ = idx.take_stats();
+
+    idx.defer_axioms(all[150..].iter().cloned());
+    assert!(idx.has_pending());
+    assert_eq!(
+        idx.axiom_count(),
+        150,
+        "deferred axioms are not indexed yet"
+    );
+    idx.current(|idx| assert_eq!(idx.axiom_count(), 400));
+    assert_eq!(idx.take_stats().bulk_rebuilds, 1, "one bulk addition");
+    assert_same_as_fresh(&idx, &all);
+}
+
+#[test]
+fn a_bulk_addition_skips_axioms_already_indexed_and_repeats() {
+    let all = fixture_pairs(1..=200);
+    let idx = SineIndex::default();
+    idx.rebuild_from(all[..120].to_vec());
+    let mut batch = all[100..].to_vec();
+    batch.extend(all[150..180].iter().cloned());
+    idx.defer_axioms(batch);
+    idx.flush_pending();
+    assert_same_as_fresh(&idx, &all);
+}
+
+#[test]
+fn small_additions_and_removals_keep_the_index_equal_to_a_fresh_build() {
+    let all = fixture_pairs(1..=120);
+    let idx = SineIndex::default();
+    idx.rebuild_from(all[..80].to_vec());
+    for (sid, syms) in &all[80..] {
+        idx.add_axiom(*sid, syms.clone());
+    }
+    assert_same_as_fresh(&idx, &all);
+
+    let (gone, kept): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|(sid, _)| sid % 4 == 1);
+    idx.remove_axioms(gone.iter().map(|(sid, _)| *sid));
+    assert_same_as_fresh(&idx, &kept);
+    idx.remove_axioms(kept.iter().map(|(sid, _)| *sid));
+    assert_same_as_fresh(&idx, &[]);
+    assert_eq!(idx.generality(1), 0);
+}
+
+#[test]
+fn a_pin_registered_before_its_deferred_axiom_is_kept_when_it_is_indexed() {
+    let all = fixture_pairs(1..=60);
+    let idx = SineIndex::default();
+    let pin = Pin {
+        owner: 1,
+        depth_exempt: true,
+    };
+    idx.defer_axioms(all.clone());
+    idx.pin(7, pin);
+    assert!(!idx.contains(7), "a pin alone does not index the axiom");
+    assert_eq!(idx.axiom_sids(), Vec::<SentenceId>::new());
+    idx.flush_pending();
+    assert!(idx.contains(7));
+    assert_eq!(idx.pinned_of(7), Some(pin));
+    assert_eq!(*idx.pinned_by(1), vec![7]);
+    idx.remove_axiom(7);
+    assert_eq!(idx.pinned_of(7), None);
+    assert!(idx.pinned_by(1).is_empty());
+}
+
+#[test]
+fn a_trigger_list_absorbs_arrivals_like_one_insert_each() {
+    use crate::cache::Members;
+    let base: Triggers = std::sync::Arc::new(vec![(5, 1), (3, 2), (3, 3), (1, 4)]);
+    let arrivals = [(3, 10), (9, 11), (1, 12), (3, 13), (5, 14)];
+
+    let mut one_by_one = base.clone();
+    let mut gathered = Triggers::default();
+    for arrival in arrivals {
+        one_by_one.insert_member(arrival);
+        gathered.insert_member(arrival);
+    }
+    let mut at_once = base.clone();
+    at_once.absorb(&gathered);
+    assert_eq!(at_once, one_by_one);
+    assert_eq!(
+        *at_once,
+        vec![
+            (9, 11),
+            (5, 14),
+            (5, 1),
+            (3, 13),
+            (3, 10),
+            (3, 2),
+            (3, 3),
+            (1, 12),
+            (1, 4)
+        ]
+    );
+
+    at_once.shed(&std::sync::Arc::new(vec![(3, 10), (5, 1), (7, 99)]));
+    one_by_one.remove_member(&(3, 10));
+    one_by_one.remove_member(&(5, 1));
+    one_by_one.remove_member(&(7, 99));
+    assert_eq!(at_once, one_by_one);
 }

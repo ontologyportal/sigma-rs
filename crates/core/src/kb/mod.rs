@@ -10,9 +10,6 @@ use crate::syntactic::SyntacticLayer;
 use crate::trans::HasTranslation;
 use crate::trans::TranslationLayer;
 
-#[cfg(feature = "persist")]
-use crate::persist::LmdbEnv;
-
 #[macro_use]
 pub mod progress;
 #[cfg(feature = "native-prover")]
@@ -25,7 +22,7 @@ pub mod export;
 pub mod findings;
 pub mod ingest;
 pub mod man;
-#[cfg(any(feature = "snapshot", feature = "persist"))]
+#[cfg(feature = "snapshot")]
 pub mod persist;
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]
 pub mod prove;
@@ -55,9 +52,9 @@ pub struct KnowledgeBase<L = TranslationLayer> {
     /// inner layers via [`Self::syntactic`] and [`Self::semantic`].
     pub(crate) layer: L,
 
-    /// LMDB handle. None = purely in-memory.
-    #[cfg(feature = "persist")]
-    pub(in crate::kb) db: Option<std::sync::Arc<LmdbEnv>>,
+    /// The attached record store. None = purely in-memory.
+    #[cfg(any(feature = "persist", feature = "file-store"))]
+    pub(in crate::kb) db: Option<crate::persist::Store>,
 
     /// Optional progress sink. When set, the KB's internal instrumentation
     /// emits `ProgressEvent`s through it, including phase-timing events
@@ -104,7 +101,7 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
     pub(in crate::kb) fn from_layer(layer: L) -> Self {
         Self {
             layer,
-            #[cfg(feature = "persist")]
+            #[cfg(any(feature = "persist", feature = "file-store"))]
             db: None,
             progress: None,
         }

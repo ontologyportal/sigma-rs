@@ -13,7 +13,18 @@
  *     const s = new Session({ backend: Backend.Vampire });
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  fsyncSync,
+  ftruncateSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -54,4 +65,24 @@ export function vampireBridge({ vampirePath = "vampire" } = {}) {
 /** Install `bridge` as the global the engine's Vampire runner calls. */
 export function installVampireBridge(bridge) {
   globalThis.__sigmaRunVampireSync = bridge;
+}
+
+/**
+ * Open (creating if absent) the file at `path` as a store for
+ * `Session.openStore`. Call `close()` once the session is done with it.
+ * @param {string} path
+ * @returns {import("./engine.js").StoreFileHandle & { close(): void }}
+ */
+export function storeFile(path) {
+  const fd = openSync(path, "a+");
+  closeSync(fd);
+  const file = openSync(path, "r+");
+  return {
+    getSize: () => fstatSync(file).size,
+    read: (buffer, { at }) => readSync(file, buffer, 0, buffer.length, at),
+    write: (buffer, { at }) => writeSync(file, buffer, 0, buffer.length, at),
+    truncate: (size) => ftruncateSync(file, size),
+    flush: () => fsyncSync(file),
+    close: () => closeSync(file),
+  };
 }

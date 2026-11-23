@@ -26,7 +26,7 @@
 //
 // The engine (params / index / select) is store-agnostic — it operates on
 // `SentenceId` / `SymbolId` only; `layer.rs` is the sole part coupled to the
-// store.  `SyntacticLayer` owns a `sine: Eager<SineCache>` field and exposes the
+// store.  `SyntacticLayer` owns a `sine: SineIndex` field and exposes the
 // `sine_*` / `select_axioms*` wrapper methods.
 
 mod index;
@@ -35,8 +35,10 @@ mod params;
 mod pins;
 mod select;
 
-pub(crate) use index::Pin;
 pub use index::SineIndex;
+#[cfg(test)]
+use index::Triggers;
+pub(crate) use index::{Pin, SineSide, SineSideSnapshot};
 pub use params::*;
 
 #[cfg(test)]

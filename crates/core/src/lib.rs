@@ -48,6 +48,8 @@ pub(crate) use prover::saturate;
 // Backend-agnostic persistence abstraction; the heed/LMDB internals inside it
 // stay `cfg(feature = "persist")`.
 pub(crate) mod persist;
+#[cfg(feature = "file-store")]
+pub use persist::StoreFile;
 
 pub(crate) mod kb;
 pub(crate) use kb::progress::{profile_span, with_guard};

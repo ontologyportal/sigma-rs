@@ -168,6 +168,18 @@ KB queries and theorem proofs. Enable this feature if you plan to use
 SigmaKEE in a persistent space where loading from a KIF file occurs
 once and changes are incremental.
 
+### `file-store`
+
+This is not a default feature. Enable it with `--features "file-store"`.
+
+Keeps the KB in a single file through any random-access file you supply
+(the `StoreFile` trait), using the pure-Rust `redb` database. It serves
+targets LMDB cannot reach, chiefly `wasm32`, where the browser provides
+the file. `KnowledgeBase::open_file` attaches a KB to such a file,
+`persist` writes changes back, and `close_store` releases it. As with
+`persist`, sentences are read from the file on demand, so a large KB
+reopens without being loaded into memory first.
+
 ### `cnf`
 
 This is not a default feature. To include the integrate prover in 

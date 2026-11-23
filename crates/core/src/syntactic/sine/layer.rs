@@ -2,7 +2,6 @@
 //! index, and the public selection entry points.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use crate::types::{Element, SentenceId, SymbolId};
 
@@ -17,10 +16,7 @@ impl SyntacticLayer {
     /// Every selection / introspection read goes through here to observe
     /// deferred promotions; a cheap no-op when nothing is pending.
     pub(crate) fn sine_current<R>(&self, f: impl FnOnce(&super::SineIndex) -> R) -> R {
-        if self.sine.with_ref(|idx| idx.has_pending()) {
-            self.sine.update_with(|idx| idx.flush_pending());
-        }
-        self.sine.with_ref(f)
+        self.sine.current(f)
     }
 
     /// How `sid` is pinned under pinned selection, given the relations
@@ -55,8 +51,7 @@ impl SyntacticLayer {
     /// [`Self::pin_for`] under the index's current set of transitive
     /// relations.  Not for use inside a `sine` update closure.
     pub(crate) fn pinned_of(&self, sid: SentenceId) -> Option<Pin> {
-        let transitive = self.sine.with_ref(|idx| idx.transitive.clone());
-        self.pin_for(sid, &transitive)
+        self.pin_for(sid, &self.sine.transitive())
     }
 
     /// Add `sid` to the SInE index and register its symbols in
@@ -69,21 +64,17 @@ impl SyntacticLayer {
         }
         let syms = self.sentence_symbols(sid);
         for &s in &syms {
-            self.axiom_index.modify_entry(s, |set| {
-                Arc::make_mut(set).insert(sid);
-            });
+            self.axiom_index.entries().add_member(s, sid);
         }
         let pin = self.pinned_of(sid);
         let higher_order = self.sentence_has_variable_head(sid);
-        self.sine.modify(|idx| {
-            idx.add_axiom(sid, syms);
-            if let Some(pin) = pin {
-                idx.pin(sid, pin);
-            }
-            if higher_order {
-                idx.mark_higher_order(sid);
-            }
-        });
+        self.sine.add_axiom(sid, syms);
+        if let Some(pin) = pin {
+            self.sine.pin(sid, pin);
+        }
+        if higher_order {
+            self.sine.mark_higher_order(sid);
+        }
     }
 
     /// Remove `sid` from the SInE index and unregister its symbols from
@@ -93,11 +84,9 @@ impl SyntacticLayer {
         // Sentence body must still be intact for symbol extraction.
         let syms = self.sentence_symbols(sid);
         for &s in &syms {
-            self.axiom_index.modify_entry(s, |set| {
-                Arc::make_mut(set).remove(&sid);
-            });
+            self.axiom_index.entries().drop_member(&s, &sid);
         }
-        self.sine.modify(|idx| idx.remove_axiom(sid));
+        self.sine.remove_axiom(sid);
     }
 
     /// Bulk-add many axioms, choosing between incremental and bulk-rebuild
@@ -119,10 +108,9 @@ impl SyntacticLayer {
 
         // The size heuristic and the `axiom_sids` collection below must see the
         // full index, so fold in any deferred promotions first.
-        self.sine.modify(|idx| idx.flush_pending());
-        let threshold = self.sine.with_ref(|idx| idx.bulk_threshold());
-        if sids.len() >= threshold {
-            let mut all: Vec<SentenceId> = self.sine.with_ref(|idx| idx.axiom_sids());
+        self.sine.flush_pending();
+        if sids.len() >= self.sine.bulk_threshold() {
+            let mut all: Vec<SentenceId> = self.sine.axiom_sids();
             all.extend(sids.iter().copied());
             self.sine_rebuild_from(all);
         } else {
@@ -152,12 +140,10 @@ impl SyntacticLayer {
         // Keep the axiom-occurrence index in sync for every sid in this rebuild.
         for (sid, syms) in &pairs {
             for &s in syms {
-                self.axiom_index.modify_entry(s, |set| {
-                    Arc::make_mut(set).insert(*sid);
-                });
+                self.axiom_index.entries().add_member(s, *sid);
             }
         }
-        let transitive = self.sine.with_ref(|idx| idx.transitive.clone());
+        let transitive = self.sine.transitive();
         let pins: Vec<(SentenceId, Pin)> = pairs
             .iter()
             .filter_map(|(sid, _)| self.pin_for(*sid, &transitive).map(|p| (*sid, p)))
@@ -167,15 +153,13 @@ impl SyntacticLayer {
             .map(|(sid, _)| *sid)
             .filter(|sid| self.sentence_has_variable_head(*sid))
             .collect();
-        self.sine.modify(|idx| {
-            idx.rebuild_from(pairs);
-            for (sid, pin) in pins {
-                idx.pin(sid, pin);
-            }
-            for sid in higher_order {
-                idx.mark_higher_order(sid);
-            }
-        });
+        self.sine.rebuild_from(pairs);
+        for (sid, pin) in pins {
+            self.sine.pin(sid, pin);
+        }
+        for sid in higher_order {
+            self.sine.mark_higher_order(sid);
+        }
     }
 
     /// Rebuild the SInE index from scratch over all current root sentences.
@@ -200,7 +184,7 @@ impl SyntacticLayer {
         pinned: bool,
     ) -> HashSet<SentenceId> {
         let result = self.sine_current(|idx| idx.select(seed_syms, tolerance, depth_limit, pinned));
-        self.sine.modify(|idx| idx.tolerance = tolerance.max(1.0));
+        self.sine.set_tolerance(tolerance);
         result
     }
 
@@ -220,7 +204,7 @@ impl SyntacticLayer {
     ) -> (f32, HashSet<SentenceId>) {
         let (chosen_t, result) = self
             .sine_current(|idx| idx.select_within_budget(seed_syms, budget, depth_limit, pinned));
-        self.sine.modify(|idx| idx.tolerance = chosen_t.max(1.0));
+        self.sine.set_tolerance(chosen_t);
         (chosen_t, result)
     }
 }

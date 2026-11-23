@@ -61,7 +61,7 @@ impl SineIndex {
     /// Run the SInE BFS from `seed_syms` at the given `tolerance`, returning
     /// the sids of every axiom reached.
     ///
-    /// Tolerance is a plain parameter; the stored `self.tolerance` field is
+    /// Tolerance is a plain parameter; the stored last-used tolerance is
     /// updated by the [`SyntacticLayer::select_axioms`] wrapper, not here.
     ///
     /// `pinned` enables pinned-owner selection (see [`Self::select_inner`]).
@@ -171,10 +171,10 @@ impl SineIndex {
         let mut pin_stack: Vec<SymbolId> = Vec::new();
         let mut pin_done: HashSet<SymbolId> = HashSet::new();
         if pinned {
-            for &sid in &self.higher_order {
+            for sid in self.higher_order() {
                 if selected.insert(sid) {
-                    if let Some(syms) = self.axiom_syms.get(&sid) {
-                        frontier.extend(syms.iter().copied());
+                    if let Some(entry) = self.axiom(sid) {
+                        frontier.extend(entry.syms);
                     }
                 }
             }
@@ -198,55 +198,64 @@ impl SineIndex {
                     continue;
                 }
 
-                let occ_s = self.sym_occ.get(&s).copied().unwrap_or(0);
+                let occ_s = self.generality(s);
                 if occ_s == 0 {
                     continue;
                 }
                 let occ_f = occ_s as f32;
 
-                if let Some(entries) = self.sym_to_axioms.get(&s) {
-                    // Entries are sorted DESC by g_min.  `s` triggers axiom A
-                    // iff occ(s) ≤ tolerance · g_min(A); once that fails it
-                    // fails for every smaller g_min, so we can stop.
-                    for &(gm, axiom_id) in entries {
-                        // Checked before the tolerance test so a skipped
-                        // axiom never feeds the next-breakpoint estimate.
-                        let pin = if pinned {
-                            self.pinned_owner.get(&axiom_id)
-                        } else {
-                            None
-                        };
-                        if pin.is_some_and(|p| p.owner != s) {
-                            continue;
+                // Entries are sorted DESC by g_min.  `s` triggers axiom A
+                // iff occ(s) <= tolerance * g_min(A); once that fails it
+                // fails for every smaller g_min, so we can stop.
+                let entries = self.axioms_of_symbol(s);
+                for &(gm, axiom_id) in entries.iter() {
+                    let rejected = (gm as f32) * tolerance + TRIGGER_EPS < occ_f;
+                    if !rejected && selected.contains(&axiom_id) {
+                        continue;
+                    }
+                    // An axiom pinned to another owner is skipped, and never
+                    // feeds the next-breakpoint estimate; its entry is only
+                    // read when that can change the outcome.
+                    let entry = if !rejected || (pinned && track_next) {
+                        self.axiom(axiom_id)
+                    } else {
+                        None
+                    };
+                    let pin = if pinned {
+                        entry.as_ref().and_then(|e| e.pin)
+                    } else {
+                        None
+                    };
+                    if pin.is_some_and(|p| p.owner != s) {
+                        continue;
+                    }
+                    if rejected {
+                        // occ/gm is the smallest tolerance at which `s`
+                        // admits one more axiom (list is descending).
+                        if track_next {
+                            let cand = occ_f / gm as f32;
+                            next_breakpoint = Some(match next_breakpoint {
+                                Some(b) if b <= cand => b,
+                                _ => cand,
+                            });
                         }
-                        if (gm as f32) * tolerance + TRIGGER_EPS < occ_f {
-                            // Rejected: occ/gm is the smallest tolerance at which
-                            // `s` admits one more axiom (list is descending).
-                            if track_next {
-                                let cand = occ_f / gm as f32;
-                                next_breakpoint = Some(match next_breakpoint {
-                                    Some(b) if b <= cand => b,
-                                    _ => cand,
-                                });
+                        break;
+                    }
+                    if selected.insert(axiom_id) {
+                        if let Some(c) = cap {
+                            if selected.len() > c {
+                                over = true;
+                                break 'bfs;
                             }
-                            break;
                         }
-                        if selected.insert(axiom_id) {
-                            if let Some(c) = cap {
-                                if selected.len() > c {
-                                    over = true;
-                                    break 'bfs;
+                        let chase = pinned && pin.is_none_or(|p| p.depth_exempt);
+                        if let Some(entry) = entry {
+                            for s2 in entry.syms {
+                                if chase {
+                                    pin_stack.push(s2);
                                 }
-                            }
-                            let chase = pinned && pin.is_none_or(|p| p.depth_exempt);
-                            if let Some(syms) = self.axiom_syms.get(&axiom_id) {
-                                for &s2 in syms {
-                                    if chase {
-                                        pin_stack.push(s2);
-                                    }
-                                    if !visited_syms.contains(&s2) {
-                                        next_wave.push(s2);
-                                    }
+                                if !visited_syms.contains(&s2) {
+                                    next_wave.push(s2);
                                 }
                             }
                         }
@@ -319,27 +328,27 @@ impl SineIndex {
         next_wave: &mut Vec<SymbolId>,
         chase: &mut Vec<SymbolId>,
     ) -> bool {
-        let Some(owned) = self.pinned_by_owner.get(&owner) else {
-            return false;
-        };
-        for &axiom_id in owned {
-            let Some(pin) = self.pinned_owner.get(&axiom_id) else {
-                continue;
-            };
-            if (exempt_only && !pin.depth_exempt) || !selected.insert(axiom_id) {
+        for &axiom_id in self.pinned_by(owner).iter() {
+            if selected.contains(&axiom_id) {
                 continue;
             }
+            let entry = self.axiom(axiom_id);
+            let Some(pin) = self.pinned_of(axiom_id) else {
+                continue;
+            };
+            if exempt_only && !pin.depth_exempt {
+                continue;
+            }
+            selected.insert(axiom_id);
             if cap.is_some_and(|c| selected.len() > c) {
                 return true;
             }
-            if let Some(syms) = self.axiom_syms.get(&axiom_id) {
-                for &s2 in syms {
-                    if pin.depth_exempt {
-                        chase.push(s2);
-                    }
-                    if !visited_syms.contains(&s2) {
-                        next_wave.push(s2);
-                    }
+            for s2 in entry.map(|e| e.syms).unwrap_or_default() {
+                if pin.depth_exempt {
+                    chase.push(s2);
+                }
+                if !visited_syms.contains(&s2) {
+                    next_wave.push(s2);
                 }
             }
         }

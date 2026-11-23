@@ -203,13 +203,42 @@ impl PersistenceBackend for MemoryBackend {
 pub(crate) struct LmdbBackend<'a> {
     env: &'a super::LmdbEnv,
     wtxn: Option<heed::RwTxn<'a>>,
+    /// Record tables this backend's transaction created; shared with the
+    /// environment once it commits.
+    created: HashMap<String, heed::Database<heed::types::Bytes, heed::types::Bytes>>,
 }
 
 #[cfg(feature = "persist")]
 impl<'a> LmdbBackend<'a> {
     /// Creates a backend that writes against `env`.
     pub(crate) fn new(env: &'a super::LmdbEnv) -> Self {
-        Self { env, wtxn: None }
+        Self {
+            env,
+            wtxn: None,
+            created: HashMap::new(),
+        }
+    }
+
+    /// The record table `name`, created if it does not exist yet -- inside
+    /// this backend's own transaction once one is open, since a second write
+    /// transaction would wait on the first forever.
+    fn table(
+        &mut self,
+        name: &str,
+    ) -> DiagResult<heed::Database<heed::types::Bytes, heed::types::Bytes>> {
+        if let Some(db) = self.env.existing_table(name) {
+            return Ok(db);
+        }
+        if let Some(db) = self.created.get(name) {
+            return Ok(*db);
+        }
+        if self.wtxn.is_none() {
+            return self.env.table(name);
+        }
+        let env = self.env;
+        let db = env.create_table_in(self.wtxn()?, name)?;
+        self.created.insert(name.to_owned(), db);
+        Ok(db)
     }
 
     fn wtxn(&mut self) -> DiagResult<&mut heed::RwTxn<'a>> {
@@ -258,25 +287,28 @@ impl PersistenceBackend for LmdbBackend<'_> {
         Ok(())
     }
     fn put_record(&mut self, table: &str, key: &[u8], value: &[u8]) -> DiagResult<()> {
-        let db = self.env.table(table)?;
+        let db = self.table(table)?;
         db.put(self.wtxn()?, key, value).map_err(Diagnostic::from)?;
         Ok(())
     }
     fn delete_record(&mut self, table: &str, key: &[u8]) -> DiagResult<()> {
-        let db = self.env.table(table)?;
+        let db = self.table(table)?;
         db.delete(self.wtxn()?, key).map_err(Diagnostic::from)?;
         Ok(())
     }
     fn clear_records(&mut self, table: &str) -> DiagResult<()> {
-        let db = self.env.table(table)?;
+        let db = self.table(table)?;
         db.clear(self.wtxn()?).map_err(Diagnostic::from)?;
         Ok(())
     }
     fn commit(&mut self) -> DiagResult<()> {
-        match self.wtxn.take() {
-            Some(wtxn) => Ok(wtxn.commit().map_err(Diagnostic::from)?),
-            None => Ok(()),
+        if let Some(wtxn) = self.wtxn.take() {
+            wtxn.commit().map_err(Diagnostic::from)?;
+            for (name, db) in self.created.drain() {
+                self.env.adopt_table(name, db);
+            }
         }
+        Ok(())
     }
 }
 
@@ -290,6 +322,8 @@ pub(crate) enum PersistenceEngine<'a> {
     /// LMDB on disk.
     #[cfg(feature = "persist")]
     Lmdb(LmdbBackend<'a>),
+    #[cfg(feature = "file-store")]
+    File(Box<super::FileBackend<'a>>),
 }
 
 #[allow(dead_code)]
@@ -316,6 +350,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.put_with(key, len, write),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.put_with(key, len, write),
+            #[cfg(feature = "file-store")]
+            Self::File(f) => f.put_with(key, len, write),
         }
     }
     fn get(&self, key: &str) -> DiagResult<Option<Vec<u8>>> {
@@ -324,6 +360,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.get(key),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.get(key),
+            #[cfg(feature = "file-store")]
+            Self::File(f) => f.get(key),
         }
     }
     fn remove(&mut self, key: &str) -> DiagResult<()> {
@@ -332,6 +370,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.remove(key),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.remove(key),
+            #[cfg(feature = "file-store")]
+            Self::File(f) => f.remove(key),
         }
     }
     fn put_record(&mut self, table: &str, key: &[u8], value: &[u8]) -> DiagResult<()> {
@@ -340,6 +380,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.put_record(table, key, value),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.put_record(table, key, value),
+            #[cfg(feature = "file-store")]
+            Self::File(f) => f.put_record(table, key, value),
         }
     }
     fn delete_record(&mut self, table: &str, key: &[u8]) -> DiagResult<()> {
@@ -348,6 +390,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.delete_record(table, key),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.delete_record(table, key),
+            #[cfg(feature = "file-store")]
+            Self::File(f) => f.delete_record(table, key),
         }
     }
     fn clear_records(&mut self, table: &str) -> DiagResult<()> {
@@ -356,6 +400,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.clear_records(table),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.clear_records(table),
+            #[cfg(feature = "file-store")]
+            Self::File(f) => f.clear_records(table),
         }
     }
     fn commit(&mut self) -> DiagResult<()> {
@@ -364,6 +410,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.commit(),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.commit(),
+            #[cfg(feature = "file-store")]
+            Self::File(f) => f.commit(),
         }
     }
 }
@@ -439,6 +487,33 @@ mod tests {
             b.remove("k").unwrap();
             b.commit().unwrap();
             assert_eq!(LmdbBackend::new(&env).get("k").unwrap(), None);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_table_first_written_mid_transaction_is_created_within_it() {
+            use crate::persist::RecordSource;
+
+            let (dir, env) = tmp_env("midtxn");
+            let mut b = LmdbBackend::new(&env);
+            b.put("blob", b"x").unwrap();
+            b.put_record("never_read", b"k", b"v").unwrap();
+            drop(b);
+            assert_eq!(
+                env.get_record("never_read", b"k").unwrap(),
+                None,
+                "the aborted transaction's record is gone"
+            );
+
+            let mut b = LmdbBackend::new(&env);
+            b.put("blob", b"x").unwrap();
+            b.put_record("fresh", b"k", b"v").unwrap();
+            b.put_record("fresh", b"k2", b"v2").unwrap();
+            b.commit().unwrap();
+            assert_eq!(
+                env.get_record("fresh", b"k2").unwrap().as_deref(),
+                Some(&b"v2"[..])
+            );
             let _ = std::fs::remove_dir_all(&dir);
         }
 

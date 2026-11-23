@@ -3,10 +3,10 @@
 //! [`SentenceSide`] of provenance / refcount / scope companion state.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use dashmap::{DashMap, DashSet};
+use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
@@ -31,11 +31,12 @@ pub(crate) struct SentenceSide {
     /// Source fingerprint → the root sentence ids it produced (1→N for CAF /
     /// row-var expansion).  Read through `roots_of_fingerprint` / related
     /// accessors.
-    forward: DashMap<u64, SmallVec<[SentenceId; 2]>>,
-    /// Inverse of `forward` (`root -> producing fingerprints`), derived from
-    /// it on restore rather than persisted.  Read through
+    forward: EntryCache<u64, SmallVec<[SentenceId; 2]>>,
+    /// Inverse of `forward` (`root -> producing fingerprints`).  A whole
+    /// snapshot omits it and restore derives it from `forward`; attached to a
+    /// record store it is a table of its own.  Read through
     /// `fingerprints_producing`.
-    backward: DashMap<SentenceId, SmallVec<[u64; 2]>>,
+    backward: EntryCache<SentenceId, SmallVec<[u64; 2]>>,
     /// Sparse source-refcount: roots produced by *more than one* fingerprint
     /// (absent ⇒ exactly one source).
     source_overflow: DashMap<SentenceId, u32>,
@@ -45,12 +46,14 @@ pub(crate) struct SentenceSide {
     /// Variable scope disambiguation counter (not persisted).
     scope_counter: Arc<AtomicU64>,
     /// Source-backed sentence ids (≥1 producing fingerprint).  A root may also
-    /// be a sub.  Read via `root_sids` / `num_roots`.
-    roots: DashSet<SentenceId>,
+    /// be a sub.  Read via `root_sids`.
+    roots: EntryCache<SentenceId, ()>,
+    /// `roots`' size, kept alongside so `num_roots` never counts the set.
+    root_count: AtomicUsize,
     /// Sentence ids referenced as a sub by ≥1 parent.  A sub may also be a root.
-    subs: DashSet<SentenceId>,
+    subs: EntryCache<SentenceId, ()>,
     /// Per-root recorded sub-sentence ids.  Read via `subs_of`.
-    sentence_subs: DashMap<SentenceId, Vec<SentenceId>>,
+    sentence_subs: EntryCache<SentenceId, Vec<SentenceId>>,
     /// How many element slots across the stored sentences name each symbol
     /// (variables by their scoped id).  A symbol absent here is referenced by
     /// no stored sentence.  Read via `referenced_symbols`.
@@ -68,29 +71,20 @@ pub(crate) struct SentenceSideSnapshot {
     subs: Vec<SentenceId>,
     sentence_subs: Vec<(SentenceId, Vec<SentenceId>)>,
     sym_refs: Vec<(SymbolId, u32)>,
+    /// Whether `forward` / `roots` / `subs` / `sentence_subs` were left out
+    /// because the cache keeps them (and `backward`) as record tables.
+    tables_external: bool,
+    root_count: u64,
 }
 
 /// Behavior for the `syntactic::sentences` store.
 #[derive(Debug, Default)]
 pub(crate) struct SentenceCache;
 
-impl EagerMapBehavior for SentenceCache {
-    type Parent = SyntacticLayer;
-    type Key = SentenceId;
-    type Value = Arc<Sentence>;
-    type Side = SentenceSide;
-    type SideSnapshot = SentenceSideSnapshot;
-
-    const NAME: &'static str = "syntactic::sentences";
-    const PAGED: bool = true;
-
-    fn snapshot_side(&self, side: &SentenceSide) -> SentenceSideSnapshot {
+impl SentenceCache {
+    /// The side snapshot minus the maps a record store keeps as tables.
+    fn snapshot_small_side(&self, side: &SentenceSide) -> SentenceSideSnapshot {
         SentenceSideSnapshot {
-            forward: side
-                .forward
-                .iter()
-                .map(|e| (*e.key(), e.value().to_vec()))
-                .collect(),
             source_overflow: side
                 .source_overflow
                 .iter()
@@ -102,27 +96,75 @@ impl EagerMapBehavior for SentenceCache {
                 .map(|e| (*e.key(), *e.value()))
                 .collect(),
             scope_counter: side.scope_counter.load(Ordering::Relaxed),
-            roots: side.roots.iter().map(|r| *r).collect(),
-            subs: side.subs.iter().map(|r| *r).collect(),
-            sentence_subs: side
-                .sentence_subs
-                .iter()
-                .map(|e| (*e.key(), e.value().clone()))
-                .collect(),
             sym_refs: side
                 .sym_refs
                 .iter()
                 .map(|e| (*e.key(), *e.value()))
                 .collect(),
+            root_count: side.root_count.load(Ordering::Relaxed) as u64,
+            ..SentenceSideSnapshot::default()
+        }
+    }
+}
+
+impl EagerMapBehavior for SentenceCache {
+    type Parent = SyntacticLayer;
+    type Key = SentenceId;
+    type Value = Arc<Sentence>;
+    type Side = SentenceSide;
+    type SideSnapshot = SentenceSideSnapshot;
+
+    const NAME: &'static str = "syntactic::sentences";
+    const PAGED: bool = true;
+
+    fn side_tables<'a>(
+        &self,
+        side: &'a SentenceSide,
+    ) -> Vec<(&'static str, &'a dyn crate::cache::RecordTable)> {
+        vec![
+            ("syntactic::sentences#forward", &side.forward),
+            ("syntactic::sentences#backward", &side.backward),
+            ("syntactic::sentences#roots", &side.roots),
+            ("syntactic::sentences#subs", &side.subs),
+            ("syntactic::sentences#sentence_subs", &side.sentence_subs),
+        ]
+    }
+
+    fn snapshot_resident_side(&self, side: &SentenceSide) -> SentenceSideSnapshot {
+        SentenceSideSnapshot {
+            tables_external: true,
+            ..self.snapshot_small_side(side)
+        }
+    }
+
+    fn snapshot_side(&self, side: &SentenceSide) -> SentenceSideSnapshot {
+        SentenceSideSnapshot {
+            forward: side
+                .forward
+                .snapshot()
+                .into_iter()
+                .map(|(fp, sids)| (fp, sids.to_vec()))
+                .collect(),
+            roots: side.roots.snapshot().into_keys().collect(),
+            subs: side.subs.snapshot().into_keys().collect(),
+            sentence_subs: side.sentence_subs.snapshot().into_iter().collect(),
+            ..self.snapshot_small_side(side)
         }
     }
 
     fn restore_side(&self, side: &SentenceSide, snap: SentenceSideSnapshot) {
+        let root_count = if snap.tables_external {
+            snap.root_count
+        } else {
+            snap.roots.len() as u64
+        };
+        side.root_count
+            .store(root_count as usize, Ordering::Relaxed);
         for (fp, sids) in snap.forward {
             for &sid in &sids {
-                side.backward.entry(sid).or_default().push(fp);
+                side.backward.modify_entry(sid, |fps| fps.push(fp));
             }
-            side.forward.insert(fp, sids.into_iter().collect());
+            side.forward.update(fp, sids.into_iter().collect());
         }
         for (sid, n) in snap.source_overflow {
             side.source_overflow.insert(sid, n);
@@ -133,13 +175,13 @@ impl EagerMapBehavior for SentenceCache {
         side.scope_counter
             .store(snap.scope_counter, Ordering::Relaxed);
         for sid in snap.roots {
-            side.roots.insert(sid);
+            side.roots.update(sid, ());
         }
         for sid in snap.subs {
-            side.subs.insert(sid);
+            side.subs.update(sid, ());
         }
         for (sid, n) in snap.sentence_subs {
-            side.sentence_subs.insert(sid, n);
+            side.sentence_subs.update(sid, n);
         }
         for (sym, n) in snap.sym_refs {
             side.sym_refs.insert(sym, n);
@@ -183,9 +225,14 @@ impl EagerMapBehavior for SentenceCache {
             if let Event::FormulaAdded {
                 node: hash,
                 session,
+                ast,
             } = event
             {
-                let Some(raw) = parent.source.get(hash) else {
+                let raw = match ast {
+                    Some(ast) => Some((**ast).clone()),
+                    None => parent.source_ast(*hash),
+                };
+                let Some(raw) = raw else {
                     continue; // removed between event emission and now
                 };
                 let session = session.clone();
@@ -253,7 +300,7 @@ impl EagerMapBehavior for SentenceCache {
                     .side()
                     .forward
                     .get(hash)
-                    .map(|r| r.value().to_vec())
+                    .map(|sids| sids.to_vec())
                     .unwrap_or_default();
                 let mut scope_sids: Vec<SentenceId> = Vec::new();
                 for sid in sids {
@@ -277,7 +324,19 @@ impl SyntacticLayer {
     /// The number of root sentences.
     #[inline]
     pub(crate) fn num_roots(&self) -> usize {
-        self.sentences.side().roots.len()
+        self.sentences.side().root_count.load(Ordering::Relaxed)
+    }
+
+    /// How many side-table entries (fingerprint maps, root and sub sets) are
+    /// held in memory, persisted-only ones excluded.
+    #[cfg(all(test, feature = "persist"))]
+    pub(crate) fn loaded_sentence_side_entries(&self) -> usize {
+        let side = self.sentences.side();
+        side.forward.loaded_len()
+            + side.backward.loaded_len()
+            + side.roots.loaded_len()
+            + side.subs.loaded_len()
+            + side.sentence_subs.loaded_len()
     }
 
     /// Return true if `sid` is a known sentence.
@@ -295,7 +354,12 @@ impl SyntacticLayer {
 
     /// Every root sentence id (source-backed roots).
     pub(crate) fn root_sids(&self) -> Vec<SentenceId> {
-        self.sentences.side().roots.iter().map(|r| *r).collect()
+        let mut sids = Vec::with_capacity(self.num_roots());
+        self.sentences
+            .side()
+            .roots
+            .for_each(|(sid, ())| sids.push(*sid));
+        sids
     }
 
     /// The root sentence ids a source fingerprint produced (the `forward`
@@ -325,16 +389,14 @@ impl SyntacticLayer {
     ) -> std::collections::HashMap<SentenceId, crate::parse::Span> {
         let mut best: std::collections::HashMap<SentenceId, (u64, crate::parse::Span)> =
             std::collections::HashMap::new();
-        for e in self.sentences.side().forward.iter() {
-            let fp = *e.key();
-            let Some(node) = self.source_ast(fp) else {
+        for (fp, sids) in self.sentences.side().forward.snapshot() {
+            let Some(sp) = self.source_formula_span(fp) else {
                 continue;
             };
-            let sp = node.span();
             if sp.is_synthetic() {
                 continue;
             }
-            for &sid in e.value().iter() {
+            for &sid in sids.iter() {
                 match best.entry(sid) {
                     std::collections::hash_map::Entry::Occupied(mut o) => {
                         if fp < o.get().0 {
@@ -363,11 +425,7 @@ impl SyntacticLayer {
     /// The recorded sub-sentence ids of `root` (its `Element::Sub`
     /// descendents), or `None` when the root has no recorded subs.
     pub(crate) fn subs_of(&self, root: SentenceId) -> Option<Vec<SentenceId>> {
-        self.sentences
-            .side()
-            .sentence_subs
-            .get(&root)
-            .map(|v| v.clone())
+        self.sentences.side().sentence_subs.get(&root)
     }
 }
 
@@ -424,13 +482,18 @@ impl EagerMap<SentenceCache> {
             self.assign_var_indices(root_sid);
         }
 
-        self.side().forward.entry(hash).or_default().push(root_sid);
-        self.side().backward.entry(root_sid).or_default().push(hash);
-        let newly_root = self.side().roots.insert(root_sid);
+        self.side()
+            .forward
+            .modify_entry(hash, |sids| sids.push(root_sid));
+        self.side()
+            .backward
+            .modify_entry(root_sid, |fps| fps.push(hash));
+        let newly_root = self.side().roots.insert_new(root_sid, ());
         if newly_root {
+            self.side().root_count.fetch_add(1, Ordering::Relaxed);
             // Keyed off root status (not the body's `is_new`) so a sentence that
             // re-becomes a root after surviving as a shared sub is repopulated.
-            self.side().sentence_subs.insert(root_sid, descendents);
+            self.side().sentence_subs.update(root_sid, descendents);
         } else {
             *self.side().source_overflow.entry(root_sid).or_insert(1) += 1;
         }
@@ -556,7 +619,7 @@ impl EagerMap<SentenceCache> {
     /// parent is built).  `subs` holds ids with ≥1 parent; `parent_overflow` is
     /// the sparse >1 count (absent ⇒ exactly one).
     fn add_sub_use(&self, sid: SentenceId) {
-        if !self.side().subs.insert(sid) {
+        if !self.side().subs.insert_new(sid, ()) {
             *self.side().parent_overflow.entry(sid).or_insert(1) += 1;
         }
     }
@@ -598,23 +661,19 @@ impl EagerMap<SentenceCache> {
     /// be roots (the `RootRemoved` set), each tagged with the head + transitive
     /// symbol set its indices need — captured *before* the body is reclaimed.
     pub(crate) fn remove_hash(&self, hash: u64) -> Vec<RemovedRoot> {
-        let Some((_, sids)) = self.side().forward.remove(&hash) else {
+        let Some(sids) = self.side().forward.take(&hash) else {
             return Vec::new();
         };
 
         let mut removed_roots = Vec::new();
         for sid in sids {
-            let no_sources = self
-                .side()
-                .backward
-                .get_mut(&sid)
-                .map(|mut fps| {
-                    fps.retain(|fp| *fp != hash);
-                    fps.is_empty()
-                })
-                .unwrap_or(false);
-            if no_sources {
-                self.side().backward.remove(&sid);
+            if let Some(mut fps) = self.side().backward.get(&sid) {
+                fps.retain(|fp| *fp != hash);
+                if fps.is_empty() {
+                    self.side().backward.evict_keys(&[sid]);
+                } else {
+                    self.side().backward.update(sid, fps);
+                }
             }
             // Holding a `get`/`get_mut` guard across an `insert`/`remove` on the
             // same `DashMap` deadlocks; copy the count out first.
@@ -631,12 +690,14 @@ impl EagerMap<SentenceCache> {
                 None => true, // was the sole source
             };
             if last_source {
-                self.side().roots.remove(&sid);
-                self.side().sentence_subs.remove(&sid);
+                if self.side().roots.take(&sid).is_some() {
+                    self.side().root_count.fetch_sub(1, Ordering::Relaxed);
+                }
+                self.side().sentence_subs.evict_keys(&[sid]);
                 // If the root is *also* a sub (a surviving parent still
                 // references it), `collect_if_unreferenced` won't evict it, so
                 // capture a clone to hand consumers the body anyway.
-                let surviving_root = if self.side().subs.contains(&sid) {
+                let surviving_root = if self.side().subs.contains_key(&sid) {
                     self.get(&sid).map(|a| (*a).clone())
                 } else {
                     None
@@ -656,7 +717,7 @@ impl EagerMap<SentenceCache> {
     /// root (no source) and not a sub (no parent).  Cascades into its children:
     /// dropping the body releases one sub-reference per `Element::Sub`.
     fn collect_if_unreferenced(&self, sid: SentenceId, out: &mut Vec<Sentence>) {
-        if self.side().roots.contains(&sid) || self.side().subs.contains(&sid) {
+        if self.side().roots.contains_key(&sid) || self.side().subs.contains_key(&sid) {
             return;
         }
         let Some(sentence) = self.get(&sid) else {
@@ -699,7 +760,7 @@ impl EagerMap<SentenceCache> {
             } // 2 → 1
             None => {
                 // Was the sole parent reference.
-                self.side().subs.remove(&sid);
+                self.side().subs.evict_keys(&[sid]);
                 self.collect_if_unreferenced(sid, out);
             }
         }

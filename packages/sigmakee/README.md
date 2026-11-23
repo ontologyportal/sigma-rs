@@ -21,7 +21,7 @@ npm install sigmakee
 | --- | --- |
 | **`sigmakee/sdk`** | The SDK facade (`Session`, `Source`, `Backend`, `Config`), shaped like the [`sigmakee-rs-sdk`](https://ontologyportal.github.io/sigma-rs/docs/rust/sigmakee_rs_sdk/) Rust crate. **Start here.** |
 | `sigmakee` | The `engine` module: the raw wasm-bindgen classes (`Session`, `Config`, `WasmLsp`) the facade wraps. Use it for lower-level control or the in-process language server. |
-| `sigmakee/node` | Node-only helper that runs a local `vampire` binary for the Vampire backend (see [External provers](#external-provers)). |
+| `sigmakee/node` | Node-only helpers: runs a local `vampire` binary for the Vampire backend (see [External provers](#external-provers)), and `storeFile(path)` for `openStore`. |
 | `sigmakee/engine_bg.wasm` | The compiled engine, for bundlers or hosts that load it themselves. (`sigmakee/sumo_parser_wasm_bg.wasm` is kept as an alias for older imports.) |
 
 All three JS modules ship TypeScript declarations.
@@ -92,7 +92,7 @@ use. Every backend shares the same KB, validation, search and translation.
 | Area | Methods |
 | --- | --- |
 | Setup | `new Session({ backend?, config? })`, `configure(config)`, `backend`, `kb` (the raw `engine` session) |
-| Loading | `ingest(source, { promote? })` (async), `promote(tag)`, `snapshot()`, `restore(bytes)` |
+| Loading | `ingest(source, { promote? })` (async), `promote(tag)`, `snapshot()`, `restore(bytes)`, `openStore(file)`, `persist()` |
 | Proving | `tell(text, session?, tptp?)`, `ask(query, { session?, tptp?, hook? })`, `flushSession(session)` |
 | Auditing | `auditConsistency(request?)` (sampled consistency sweep), `sentenceAt(file, offset)` |
 | Translation | `translate({ lang?: "fof" \| "tff", hideNumbers?, session? })` |
@@ -104,7 +104,28 @@ use. Every backend shares the same KB, validation, search and translation.
 `ingest` with `{ promote: false }` only indexes the source (search and man
 pages work), and `promote(tag)` later adds it to the axiom base. `snapshot()`
 freezes the whole KB to bytes, and `restore(bytes)` thaws it in place. The web
-IDE uses this pair to cache a loaded SUMO between visits.
+
+`openStore(file)` and `persist()` keep the KB in a file instead. Sentences
+are read from the file as they are needed, so a large KB reopens quickly and
+its size does not count against wasm memory. `file` is an OPFS
+`FileSystemSyncAccessHandle` in a browser worker, or `storeFile(path)` from
+`sigmakee/node`:
+
+```js
+import { storeFile } from "sigmakee/node";
+
+const file = storeFile("kb.store");
+const s = new Session();
+s.openStore(file); // empty file: empty KB; otherwise the KB last persisted
+await s.ingest(Source.kif(text, "Merge.kif"));
+s.persist();
+s.closeStore(); // before closing, truncating or reopening the file
+file.close();
+```
+
+The web IDE uses this to cache a loaded SUMO between visits. A browser gives
+one tab at a time write access to an OPFS file, so `createSyncAccessHandle()`
+fails in a second tab; fall back to an in-memory session there.
 
 `ask` returns an `AskResult`:
 

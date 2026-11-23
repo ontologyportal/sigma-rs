@@ -71,6 +71,7 @@ pub(crate) fn tptp_layer(text: &str, file: &str) -> SemanticLayer {
         session: std::sync::Arc::new(file.to_owned()),
         file: source,
         staged: false,
+        part: crate::cache::events::SourcePart::Whole,
     }]);
     let _ = store.cascade(vec![Event::SessionAxiomatized {
         session: file.to_owned(),

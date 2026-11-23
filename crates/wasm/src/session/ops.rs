@@ -94,6 +94,48 @@ impl Session {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Replace this instance's contents with the store kept in `file` and
+    /// stay attached to it: [`persist`](Session::persist) writes back to the
+    /// same file.  An empty file becomes an empty store.  Unlike
+    /// [`restore`](Session::restore), sentences are read from the file as
+    /// they are needed, so the store's size does not count against wasm
+    /// memory.  The active [`Config`](crate::Config) is preserved.
+    ///
+    /// `file` is an OPFS `FileSystemSyncAccessHandle` or any object with the
+    /// same `getSize` / `read` / `write` / `truncate` / `flush` methods.  It
+    /// must stay open for as long as the session uses it.
+    #[wasm_bindgen(js_name = openStore)]
+    pub fn open_store(&mut self, file: crate::store_file::StoreFileHandle) -> Result<(), JsValue> {
+        self.session
+            .write()
+            .expect("kb lock not poisoned")
+            .open_file(crate::store_file::JsStoreFile::register(file))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Detach from the store opened with [`openStore`](Session::open_store),
+    /// leaving this instance empty with its [`Config`](crate::Config).
+    /// Nothing unsaved is written.  Call this before truncating, closing or
+    /// reopening the file: it must not change under an attached session.
+    #[wasm_bindgen(js_name = closeStore)]
+    pub fn close_store(&mut self) {
+        self.session
+            .write()
+            .expect("kb lock not poisoned")
+            .close_store();
+    }
+
+    /// Write every change since the last `persist` back to the store opened
+    /// with [`openStore`](Session::open_store), atomically.
+    #[wasm_bindgen]
+    pub fn persist(&self) -> Result<(), JsValue> {
+        self.session
+            .read()
+            .expect("kb lock not poisoned")
+            .persist()
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Run semantic validation over the whole KB. Returns a JS array of
     /// structured diagnostics (empty means clean).
     #[wasm_bindgen]

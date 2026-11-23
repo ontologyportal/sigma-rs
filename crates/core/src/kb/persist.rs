@@ -1,6 +1,6 @@
 //! KB persistence — the unified cache-snapshot path.
 //!
-//! `open` brings every persisted cache up over the LMDB store
+//! `open` / `open_file` bring every persisted cache up over a record store
 //! (`attach_caches`) and `persist` writes them back (`flush_caches`).  Paged
 //! caches keep one record per entry and read entries on demand; the rest
 //! round-trip as whole blobs.  The byte-snapshot and clone paths stay
@@ -12,13 +12,12 @@
 use crate::layer::TopLayer;
 #[cfg(feature = "persist")]
 use crate::persist::LmdbEnv;
-#[cfg(any(feature = "snapshot", feature = "persist"))]
 use crate::persist::PersistenceEngine;
-#[cfg(feature = "persist")]
+#[cfg(any(feature = "persist", feature = "file-store"))]
+use crate::persist::Store;
+#[cfg(any(feature = "persist", feature = "file-store"))]
 use crate::progress::{DynSink, SinkGuard};
-#[cfg(any(feature = "snapshot", feature = "persist"))]
 use crate::semantics::SemanticLayer;
-#[cfg(any(feature = "snapshot", feature = "persist"))]
 use crate::{DiagResult, Diagnostic};
 
 use super::KnowledgeBase;
@@ -60,7 +59,8 @@ impl<L: TopLayer> KnowledgeBase<L> {
     /// (e.g. an external prover backend).
     #[cfg(feature = "persist")]
     pub fn open(path: &std::path::Path, sink: Option<DynSink>) -> DiagResult<Self> {
-        Self::open_from(None, path, sink)
+        let store = Store::Lmdb(std::sync::Arc::new(LmdbEnv::open(path)?));
+        Self::open_from(None, store, sink)
     }
 
     /// Open the LMDB store at `path` into a new KB carrying this KB's settings
@@ -68,24 +68,50 @@ impl<L: TopLayer> KnowledgeBase<L> {
     /// of its contents. The new KB shares this KB's cache config.
     #[cfg(feature = "persist")]
     pub fn open_like(&self, path: &std::path::Path, sink: Option<DynSink>) -> DiagResult<Self> {
-        Self::open_from(Some(&self.layer), path, sink)
+        let store = Store::Lmdb(std::sync::Arc::new(LmdbEnv::open(path)?));
+        Self::open_from(Some(&self.layer), store, sink)
     }
 
-    #[cfg(feature = "persist")]
-    fn open_from(
-        template: Option<&L>,
-        path: &std::path::Path,
-        sink: Option<DynSink>,
-    ) -> DiagResult<Self> {
+    /// Replace this KB's contents with the store kept in `file`, keeping this
+    /// KB's settings and progress sink, and stay attached to it:
+    /// [`persist`](Self::persist) writes back to the same file.  An empty
+    /// file becomes an empty store.  Entries of the paged caches are read
+    /// from the file on demand rather than loaded up front.
+    ///
+    /// A store this KB is already attached to is closed first (see
+    /// [`close_store`](Self::close_store)), so on an error such a KB is left
+    /// empty; a KB with no store keeps its contents.
+    #[cfg(feature = "file-store")]
+    pub fn open_file(&mut self, file: impl crate::persist::StoreFile) -> DiagResult<()> {
+        if self.db.is_some() {
+            self.close_store();
+        }
+        let store = Store::File(std::sync::Arc::new(crate::persist::FileStore::open(file)?));
+        *self = Self::open_from(Some(&self.layer), store, self.progress.clone())?;
+        Ok(())
+    }
+
+    /// Detach from the attached store and release its file, leaving this KB
+    /// empty with its settings.  Nothing unsaved is written: call
+    /// [`persist`](Self::persist) first to keep it.  The file must not be
+    /// truncated, replaced or reopened while a KB is still attached to it.
+    #[cfg(feature = "file-store")]
+    pub fn close_store(&mut self) {
+        let mut empty = Self::from_layer(Self::empty_layer(Some(&self.layer)));
+        empty.progress = self.progress.clone();
+        *self = empty;
+    }
+
+    #[cfg(any(feature = "persist", feature = "file-store"))]
+    fn open_from(template: Option<&L>, store: Store, sink: Option<DynSink>) -> DiagResult<Self> {
         let _sink_guard = SinkGuard::install(sink.clone());
-        let env = std::sync::Arc::new(LmdbEnv::open(path)?);
         let layer = Self::empty_layer(template);
-        let records: std::sync::Arc<dyn crate::persist::RecordSource> = env.clone();
-        layer.attach_caches(&PersistenceEngine::lmdb(&env), &records)?;
+        layer.attach_caches(&store.backend(), &store.records())?;
         layer.initialize_caches();
         let mut kb = Self::from_layer(layer);
-        kb.db = Some(env);
+        kb.db = Some(store);
         kb.progress = sink;
+        kb.discard_unfinished_ingests()?;
         Ok(kb)
     }
 
@@ -161,7 +187,7 @@ impl<L: TopLayer> KnowledgeBase<L> {
         Ok(PersistenceEngine::Memory(MemoryBackend::from_map(map)))
     }
 
-    /// Write the entire KB back to the LMDB store: paged caches write the
+    /// Write the entire KB back to its attached store: paged caches write the
     /// records that changed since the last persist, the rest their whole blob.
     ///
     /// The write is atomic (one backend `commit`), so everything on disk is
@@ -170,12 +196,12 @@ impl<L: TopLayer> KnowledgeBase<L> {
     /// # Errors
     ///
     /// Fails when no database is attached (the KB was not built with
-    /// [`Self::open`]): nothing would reach disk, so reporting success would
-    /// be a lie.
-    #[cfg(feature = "persist")]
+    /// [`Self::open`] or attached with `open_file`): nothing would reach
+    /// disk, so reporting success would be a lie.
+    #[cfg(any(feature = "persist", feature = "file-store"))]
     pub fn persist(&self) -> DiagResult<()> {
         with_guard!(self);
-        let Some(env) = &self.db else {
+        let Some(store) = &self.db else {
             return Err(Box::new(Diagnostic::new_error(
                 "db",
                 "no-db",
@@ -185,8 +211,8 @@ impl<L: TopLayer> KnowledgeBase<L> {
         // Fold deferred promotions into the SInE index so the store holds it
         // built; otherwise every open would redo that work on first use.
         self.layer.semantic().syntactic.sine_current(|_| ());
-        let mut backend = PersistenceEngine::lmdb(env);
-        profile_span!(self, "persist: snapshot caches to LMDB");
+        let mut backend = store.backend();
+        profile_span!(self, "persist: write caches to the store");
         self.layer.flush_caches(&mut backend)
     }
 }
@@ -270,7 +296,7 @@ mod round_trip_tests {
             let syn = &kb.layer.semantic.syntactic;
             let sub = syn.sym_id("subclass").expect("subclass interned");
             let roots: HashSet<crate::SentenceId> = syn.root_sids().into_iter().collect();
-            let generality = syn.sine.with_ref(|idx| idx.generality(sub));
+            let generality = syn.sine.generality(sub);
             assert_eq!(roots.len(), 2, "two roots before persist");
             assert!(generality > 0, "SInE populated before persist");
 
@@ -290,7 +316,7 @@ mod round_trip_tests {
             );
             assert_eq!(kb.sine_axiom_count(), 2, "SInE axiom count restored");
             assert_eq!(
-                syn.sine.with_ref(|idx| idx.generality(sub_id)),
+                syn.sine.generality(sub_id),
                 gen_before,
                 "SInE generality restored"
             );
@@ -441,6 +467,38 @@ mod round_trip_tests {
     }
 
     #[test]
+    fn search_finds_text_in_a_reopened_store_without_loading_sentences() {
+        let dir = tmp_dir("search-text");
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = std::path::PathBuf::from("s.kif");
+        {
+            let mut kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("open new DB");
+            let r = kb.reload_kif(
+                "(documentation Dog EnglishLanguage \"A loyal animal.\")\n(instance Rex Dog)",
+                &file,
+                "s.kif",
+            );
+            assert!(r.ok, "ingest failed: {:?}", r.diagnostics);
+            kb_promote(&mut kb, "s.kif");
+            kb.persist().expect("persist");
+        }
+        let kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("reopen");
+        let hits = kb.search("loyal", &crate::SearchOpts::default());
+        assert_eq!(
+            hits.iter().map(|h| h.symbol.as_str()).collect::<Vec<_>>(),
+            ["Dog"]
+        );
+        assert_eq!(hits[0].text, "A loyal animal.");
+        assert_eq!(
+            kb.layer.semantic.syntactic.sentences.entries().loaded_len(),
+            0,
+            "the text scan reads no sentence"
+        );
+        drop(kb);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reopened_kb_reads_source_formulas_on_demand_and_persists_edits() {
         let dir = tmp_dir("paged-source");
         let _ = std::fs::remove_dir_all(&dir);
@@ -469,6 +527,19 @@ mod round_trip_tests {
             );
             assert_eq!(syn.occurrences.entries().loaded_len(), 0);
             assert_eq!(syn.axiom_index.entries().loaded_len(), 0);
+            assert_eq!(
+                syn.loaded_sentence_side_entries(),
+                0,
+                "side tables stay on disk"
+            );
+            assert_eq!(syn.loaded_source_references(), 0);
+            assert_eq!(syn.num_roots(), 3, "the root count needs no table read");
+            assert_eq!(syn.root_sids().len(), 3);
+            assert_eq!(
+                syn.loaded_sentence_side_entries(),
+                0,
+                "listing roots keeps nothing"
+            );
 
             // The persisted residue index answers a pattern lookup, which
             // then loads only the sentences it has to check.
@@ -565,10 +636,447 @@ mod round_trip_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Everything observable about what `file` contributes, order-free.
+    fn contents(kb: &KnowledgeBase<TranslationLayer>, file: &str) -> Vec<String> {
+        let syn = &kb.layer.semantic.syntactic;
+        let mut roots: Vec<String> = kb
+            .file_roots(file)
+            .into_iter()
+            .map(|sid| crate::syntactic::display::sentence_to_plain_kif(sid, syn))
+            .collect();
+        roots.sort();
+        let mut hashes = kb.file_hashes(file);
+        hashes.sort_unstable();
+        let mut symbols: Vec<String> = kb.iter_symbols().map(|(_, name)| name).collect();
+        symbols.sort();
+        roots.push(format!("hashes={hashes:?}"));
+        roots.push(format!("symbols={symbols:?}"));
+        roots.push(format!("source_records={}", syn.source.entries().len()));
+        roots.push(format!("sentences={}", syn.sentences.entries().len()));
+        roots
+    }
+
+    const V1: &str = "(subclass Dog Animal)\n(instance Fido Dog)\n(instance Rex Dog)\n\
+                      (=> (instance ?X Dog) (instance ?X Animal))\n(instance Rex Dog)\n\
+                      (subclass Cat Animal)\n(instance Tom Cat)";
+    const V2: &str = "(subclass Dog Animal)\n(instance Spot Dog)\n(instance Fido Dog)\n\
+                      (subclass Cat Animal)\n(instance Tom Cat)\n(instance Tom Cat)\n\
+                      (instance Felix Cat)";
+
+    #[test]
+    fn batched_ingest_matches_whole_ingest_across_a_load_and_a_reload() {
+        let dir = tmp_dir("batched");
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = std::path::PathBuf::from("b.kif");
+
+        let mut whole = KnowledgeBase::<TranslationLayer>::new();
+        let mut batched = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("open");
+        batched.cache_config().set_ingest_batch(2);
+
+        for text in [V1, V2] {
+            let w = whole.reload_kif(text, &file, "b.kif");
+            let b = batched.reload_kif(text, &file, "b.kif");
+            assert!(
+                w.ok && b.ok,
+                "ingest: {:?} / {:?}",
+                w.diagnostics,
+                b.diagnostics
+            );
+            let codes = |r: &crate::IngestResult| -> Vec<&'static str> {
+                r.diagnostics.iter().map(|d| d.code).collect()
+            };
+            assert_eq!(codes(&b), codes(&w), "same duplicate warnings");
+            assert_eq!(codes(&b), ["duplicate-formula"]);
+            assert_eq!(contents(&batched, "b.kif"), contents(&whole, "b.kif"));
+            assert!(
+                batched
+                    .layer
+                    .semantic
+                    .syntactic
+                    .source
+                    .side()
+                    .unfinished()
+                    .is_empty(),
+                "a finished ingest leaves nothing pending"
+            );
+            kb_promote(&mut whole, "b.kif");
+            kb_promote(&mut batched, "b.kif");
+            whole.commit("b.kif");
+            batched.commit("b.kif");
+            batched.persist().expect("persist");
+        }
+        let expected = contents(&whole, "b.kif");
+        drop(batched);
+
+        let reopened = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("reopen");
+        assert_eq!(contents(&reopened, "b.kif"), expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_interrupted_batched_ingest_is_undone_when_the_store_is_reopened() {
+        use crate::cache::events::{Event, SourcePart};
+        use crate::layer::Layer;
+
+        let dir = tmp_dir("interrupted");
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = std::path::PathBuf::from("i.kif");
+        let expected = {
+            let mut kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("open");
+            let r = kb.reload_kif(V1, &file, "i.kif");
+            assert!(r.ok, "ingest: {:?}", r.diagnostics);
+            kb_promote(&mut kb, "i.kif");
+            kb.persist().expect("persist");
+            let expected = contents(&kb, "i.kif");
+
+            // The first batch of a reload to V2 lands and is saved; the
+            // process then dies before the rest and the closing step.
+            let (tokens, _) = crate::parse::kif::tokenize(
+                "(subclass Dog Animal)\n(instance Spot Dog)\n(instance Felix Cat)",
+                "i.kif",
+            );
+            let (nodes, errors) = crate::parse::kif::parse(tokens, "i.kif");
+            assert!(errors.is_empty());
+            let mut source = crate::types::SourceFile::kif(file.clone(), String::new());
+            source.prebuilt = Some(nodes);
+            let _ = kb.layer.cascade(vec![Event::SourceAdded {
+                session: std::sync::Arc::new("i.kif".to_string()),
+                file: source,
+                staged: false,
+                part: SourcePart::Batch,
+            }]);
+            kb.persist().expect("persist batch");
+            let syn = &kb.layer.semantic.syntactic;
+            assert!(syn.sym_id("Spot").is_some(), "the batch is in");
+            assert_eq!(syn.source.side().unfinished().len(), 1);
+            expected
+        };
+
+        let kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("reopen");
+        let syn = &kb.layer.semantic.syntactic;
+        assert!(syn.source.side().unfinished().is_empty());
+        assert!(syn.sym_id("Spot").is_none());
+        assert!(syn.sym_id("Felix").is_none());
+        assert_eq!(contents(&kb, "i.kif"), expected);
+        drop(kb);
+
+        // The clean-up was itself made durable.
+        let kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("reopen again");
+        assert_eq!(contents(&kb, "i.kif"), expected);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn persist_without_a_database_is_an_error() {
         let kb = KnowledgeBase::<TranslationLayer>::new();
         let err = kb.persist().expect_err("nothing would reach disk");
         assert_eq!(err.code, "no-db");
+    }
+}
+
+#[cfg(all(test, feature = "file-store"))]
+mod file_store_tests {
+    use crate::persist::MemoryFile;
+    use crate::TranslationLayer;
+
+    use super::*;
+
+    const SRC: &str = "(documentation Dog EnglishLanguage \"A loyal animal.\")\n\
+                       (subclass Dog Animal)\n(instance Fido Dog)\n(instance Rex Dog)";
+
+    fn loaded(file: &MemoryFile, src: &str) -> KnowledgeBase<TranslationLayer> {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        kb.open_file(file.clone()).expect("open store");
+        let source = crate::SourceFile::kif(std::path::PathBuf::from("f.kif"), src.into());
+        let r = kb.load_and_promote(source, "f.kif");
+        assert!(r.ok, "ingest failed: {:?}", r.diagnostics);
+        kb.persist().expect("persist");
+        kb
+    }
+
+    fn roots(kb: &KnowledgeBase<TranslationLayer>) -> Vec<String> {
+        let syn = &kb.layer.semantic.syntactic;
+        let mut roots: Vec<String> = kb
+            .file_roots("f.kif")
+            .into_iter()
+            .map(|sid| crate::syntactic::display::sentence_to_plain_kif(sid, syn))
+            .collect();
+        roots.sort();
+        roots
+    }
+
+    #[test]
+    fn axiom_lineage_survives_a_reopen() {
+        let file = MemoryFile::default();
+        {
+            let mut kb = KnowledgeBase::<TranslationLayer>::new();
+            kb.open_file(file.clone()).expect("open store");
+            for name in ["P", "Q"] {
+                let source = crate::SourceFile::kif(
+                    std::path::PathBuf::from(name),
+                    "(subclass Dog Animal)".into(),
+                );
+                assert!(kb.load_and_promote(source, name).ok);
+            }
+            kb.persist().expect("persist");
+        }
+
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        kb.open_file(file).expect("reopen");
+        let sid = *kb
+            .layer
+            .semantic
+            .syntactic
+            .by_head("subclass")
+            .first()
+            .expect("the shared sentence");
+        assert_eq!(kb.files_of(sid), ["P", "Q"]);
+
+        kb.reload_kif("", std::path::Path::new("P"), "P");
+        kb.commit("P");
+        assert!(
+            kb.layer.semantic.syntactic.sessions.is_axiom(sid),
+            "Q still promotes it"
+        );
+        assert_eq!(kb.files_of(sid), ["Q"]);
+    }
+
+    #[test]
+    fn a_kb_reopens_from_its_file_and_reads_sentences_on_demand() {
+        let file = MemoryFile::default();
+        let written = roots(&loaded(&file, SRC));
+        assert_eq!(written.len(), 4);
+
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        kb.open_file(file).expect("reopen");
+        assert!(kb.db.is_some(), "stays attached to its store");
+        assert_eq!(
+            kb.layer.semantic.syntactic.sentences.entries().loaded_len(),
+            0,
+            "nothing is loaded up front"
+        );
+        let hits = kb.search("loyal", &crate::SearchOpts::default());
+        assert_eq!(
+            hits.iter().map(|h| h.symbol.as_str()).collect::<Vec<_>>(),
+            ["Dog"]
+        );
+        assert_eq!(roots(&kb), written);
+    }
+
+    #[test]
+    fn the_sine_index_reopens_unloaded_and_takes_an_edit() {
+        const MORE: &str = "(subclass Cat Animal)\n(instance Tom Cat)";
+        let file = MemoryFile::default();
+        drop(loaded(&file, SRC));
+
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        kb.open_file(file.clone()).expect("reopen");
+        let sine = &kb.layer.semantic.syntactic.sine;
+        assert_eq!(sine.cache().entries().loaded_len(), 0, "no counts loaded");
+        assert_eq!(sine.cache().side().axioms.loaded_len(), 0);
+        assert_eq!(sine.cache().side().triggers.loaded_len(), 0);
+        assert_eq!(kb.sine_axiom_count(), 4);
+        let dog = kb.layer.semantic.syntactic.sym_id("Dog").expect("Dog");
+        assert_eq!(kb.layer.semantic.syntactic.sine.generality(dog), 4);
+
+        let source = crate::SourceFile::kif(std::path::PathBuf::from("g.kif"), MORE.into());
+        assert!(kb.load_and_promote(source, "g.kif").ok);
+        kb.persist().expect("persist");
+        drop(kb);
+
+        let mut reopened = KnowledgeBase::<TranslationLayer>::new();
+        reopened.open_file(file).expect("reopen again");
+        let mut fresh = KnowledgeBase::<TranslationLayer>::new();
+        for (name, text) in [("f.kif", SRC), ("g.kif", MORE)] {
+            let source = crate::SourceFile::kif(std::path::PathBuf::from(name), text.into());
+            assert!(fresh.load_and_promote(source, name).ok);
+        }
+        assert_eq!(reopened.sine_axiom_count(), 6);
+        let (got, want) = (
+            &reopened.layer.semantic.syntactic,
+            &fresh.layer.semantic.syntactic,
+        );
+        for name in ["Dog", "Cat", "Animal", "instance", "subclass", "Tom"] {
+            let s = want.sym_id(name).expect(name);
+            assert_eq!(
+                got.sine.generality(s),
+                want.sine_current(|i| i.generality(s))
+            );
+            let seed = std::collections::HashSet::from([s]);
+            assert_eq!(
+                got.select_axioms(&seed, 2.0, None, true),
+                want.select_axioms(&seed, 2.0, None, true),
+                "selection from {name}"
+            );
+        }
+    }
+
+    /// `(instance X<i> Thing)` for every `i` in `range`, one per line.
+    fn instances(range: std::ops::Range<u32>) -> String {
+        range.map(|i| format!("(instance X{i} Thing)\n")).collect()
+    }
+
+    fn load(kb: &mut KnowledgeBase<TranslationLayer>, name: &str, text: String) {
+        let source = crate::SourceFile::kif(std::path::PathBuf::from(name), text);
+        assert!(
+            kb.load_and_promote(source, name).ok,
+            "{name} failed to load"
+        );
+    }
+
+    #[test]
+    fn a_common_symbol_s_lists_grow_without_being_reloaded() {
+        let file = MemoryFile::default();
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        kb.open_file(file.clone()).expect("open store");
+        load(&mut kb, "a.kif", instances(0..1500));
+        kb.persist().expect("persist");
+        drop(kb);
+
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        kb.open_file(file.clone()).expect("reopen");
+        load(&mut kb, "b.kif", instances(1500..1520));
+        let syn = &kb.layer.semantic.syntactic;
+        let instance = syn.sym_id("instance").expect("instance");
+        assert_eq!(
+            syn.occurrences.get(&"X7".to_string()).map(|o| o.len()),
+            Some(1)
+        );
+        for loaded in [
+            syn.occurrences.entries().loaded_len(),
+            syn.axiom_index.entries().loaded_len(),
+            syn.sine.cache().side().triggers.loaded_len(),
+        ] {
+            assert!(loaded <= 25, "a common symbol's list was loaded: {loaded}");
+        }
+        kb.persist().expect("persist");
+        drop(kb);
+
+        let mut reopened = KnowledgeBase::<TranslationLayer>::new();
+        reopened.open_file(file.clone()).expect("reopen again");
+        let mut fresh = KnowledgeBase::<TranslationLayer>::new();
+        load(&mut fresh, "a.kif", instances(0..1500));
+        load(&mut fresh, "b.kif", instances(1500..1520));
+        let (got, want) = (
+            &reopened.layer.semantic.syntactic,
+            &fresh.layer.semantic.syntactic,
+        );
+        for name in ["instance", "Thing"] {
+            let key = name.to_string();
+            assert_eq!(got.occurrences.get(&key), want.occurrences.get(&key));
+            assert_eq!(got.occurrences.get(&key).map(|o| o.len()), Some(1520));
+        }
+        assert_eq!(
+            got.axiom_sentences_of(instance),
+            want.axiom_sentences_of(instance)
+        );
+        assert_eq!(got.sine.generality(instance), 1520);
+        let as_set = |l: std::sync::Arc<Vec<(usize, crate::SentenceId)>>| {
+            l.iter().copied().collect::<std::collections::HashSet<_>>()
+        };
+        assert_eq!(
+            as_set(got.sine_current(|i| i.axioms_of_symbol(instance))),
+            as_set(want.sine_current(|i| i.axioms_of_symbol(instance)))
+        );
+
+        // Replacing the second file retracts its formulas from the lists.
+        load(&mut reopened, "b.kif", instances(1500..1505));
+        reopened.persist().expect("persist");
+        drop(reopened);
+        let mut last = KnowledgeBase::<TranslationLayer>::new();
+        last.open_file(file).expect("final reopen");
+        let syn = &last.layer.semantic.syntactic;
+        assert_eq!(
+            syn.occurrences
+                .get(&"instance".to_string())
+                .map(|o| o.len()),
+            Some(1505)
+        );
+        assert_eq!(syn.axiom_sentences_of(instance).len(), 1505);
+        assert_eq!(syn.sine.generality(instance), 1505);
+        assert_eq!(
+            syn.sine_current(|i| i.axioms_of_symbol(instance)).len(),
+            1505
+        );
+        assert_eq!(syn.occurrences.get(&"X1510".to_string()), None);
+    }
+
+    #[test]
+    fn an_edit_persisted_to_the_file_is_what_reopens() {
+        let file = MemoryFile::default();
+        drop(loaded(&file, SRC));
+        let edited = roots(&loaded(
+            &file,
+            "(subclass Dog Animal)\n(instance Spot Dog)\n(instance Rex Dog)",
+        ));
+        assert_eq!(edited.len(), 3);
+
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        kb.open_file(file).expect("reopen");
+        assert_eq!(roots(&kb), edited);
+        assert!(kb.layer.semantic.syntactic.sym_id("Spot").is_some());
+        assert!(
+            kb.search("loyal", &crate::SearchOpts::default()).is_empty(),
+            "the removed documentation is gone"
+        );
+    }
+
+    #[test]
+    fn opening_a_file_replaces_what_the_kb_held() {
+        let file = MemoryFile::default();
+        let mut kb = loaded(&MemoryFile::default(), SRC);
+        kb.open_file(file).expect("open empty store");
+        assert!(roots(&kb).is_empty());
+        assert!(kb.layer.semantic.syntactic.sym_id("Dog").is_none());
+    }
+
+    #[test]
+    fn a_closed_store_can_be_emptied_and_reused() {
+        use crate::persist::StoreFile;
+
+        let file = MemoryFile::default();
+        let mut kb = loaded(&file, SRC);
+        kb.close_store();
+        assert!(kb.db.is_none());
+        assert!(roots(&kb).is_empty(), "a closed KB is empty");
+        assert!(kb.persist().is_err(), "nothing is attached any more");
+
+        file.set_size(0).expect("truncate");
+        kb.open_file(file.clone()).expect("reopen emptied file");
+        assert!(roots(&kb).is_empty());
+        drop(kb);
+        assert_eq!(roots(&loaded(&file, SRC)).len(), 4);
+    }
+
+    #[test]
+    fn reopening_an_attached_kb_on_another_file_switches_stores() {
+        let first = MemoryFile::default();
+        let second = MemoryFile::default();
+        drop(loaded(&second, "(instance Tom Cat)"));
+        let mut kb = loaded(&first, SRC);
+        kb.open_file(second).expect("switch");
+        assert_eq!(roots(&kb), ["(instance Tom Cat)"]);
+        let mut back = KnowledgeBase::<TranslationLayer>::new();
+        back.open_file(first).expect("first store is intact");
+        assert_eq!(roots(&back).len(), 4);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_store_is_refused() {
+        use crate::persist::StoreFile;
+
+        let garbage = MemoryFile::default();
+        garbage.write(0, &[7u8; 8192]).expect("write");
+
+        let mut unattached = KnowledgeBase::<TranslationLayer>::new();
+        let source = crate::SourceFile::kif(std::path::PathBuf::from("f.kif"), SRC.into());
+        assert!(unattached.load_and_promote(source, "f.kif").ok);
+        assert!(unattached.open_file(garbage.clone()).is_err());
+        assert_eq!(roots(&unattached).len(), 4, "an unattached KB is kept");
+
+        let mut attached = loaded(&MemoryFile::default(), SRC);
+        assert!(attached.open_file(garbage).is_err());
+        assert!(attached.db.is_none(), "its own store was closed first");
+        assert!(roots(&attached).is_empty());
     }
 }

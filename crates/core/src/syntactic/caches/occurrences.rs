@@ -34,6 +34,10 @@ impl EagerMapBehavior for OccurrenceIndex {
     const NAME: &'static str = "syntactic::occurrences";
     const PAGED: bool = true;
 
+    fn member_ops(&self) -> Option<crate::cache::MemberOps<Self::Value>> {
+        Some(crate::cache::MemberOps::new())
+    }
+
     fn consumes(&self) -> &'static [EventKind] {
         &[EventKind::FormulaAdded, EventKind::FormulaRemoved]
     }
@@ -51,16 +55,22 @@ impl EagerMapBehavior for OccurrenceIndex {
     ) -> Vec<Event> {
         for e in events {
             match e {
-                Event::FormulaAdded { node, .. } => {
-                    let Some(ast) = parent.source.get(node) else {
-                        continue;
+                Event::FormulaAdded { node, ast, .. } => {
+                    let stored;
+                    let ast: &AstNode = match ast {
+                        Some(ast) => ast,
+                        None => match parent.source_ast(*node) {
+                            Some(ast) => {
+                                stored = ast;
+                                &stored
+                            }
+                            None => continue,
+                        },
                     };
                     let mut entries: Vec<(String, Occurrence)> = Vec::new();
-                    index_ast(*node, &ast, &mut entries);
+                    index_ast(*node, ast, &mut entries);
                     for (name, occ) in entries {
-                        store.modify_entry(name, |v| {
-                            Arc::make_mut(v).insert(occ);
-                        });
+                        store.add_member(name, occ);
                     }
                 }
                 Event::FormulaRemoved {
@@ -71,15 +81,8 @@ impl EagerMapBehavior for OccurrenceIndex {
                     // mentions, and any of those names whose set empties.
                     let mut entries: Vec<(String, Occurrence)> = Vec::new();
                     index_ast(*node, ast, &mut entries);
-                    let names: HashSet<String> =
-                        entries.into_iter().map(|(name, _)| name).collect();
-                    for name in names {
-                        store.modify_entry(name.clone(), |v| {
-                            Arc::make_mut(v).retain(|o| o.node != *node);
-                        });
-                        if store.get(&name).is_some_and(|occs| occs.is_empty()) {
-                            store.evict_keys(&[name]);
-                        }
+                    for (name, occ) in entries {
+                        store.drop_member(&name, &occ);
                     }
                 }
                 Event::FormulaRemoved { node, ast: None } => {
@@ -265,7 +268,10 @@ mod tests {
     fn layer_with(nodes: &[(u64, AstNode)]) -> SyntacticLayer {
         let layer = SyntacticLayer::default();
         for (h, ast) in nodes {
-            layer.source.update(*h, ast.clone());
+            layer.source.update(
+                *h,
+                crate::syntactic::caches::source::SourceFormula::Tree(Box::new(ast.clone())),
+            );
         }
         layer
     }
@@ -290,6 +296,7 @@ mod tests {
             &[&Event::FormulaAdded {
                 node: 1,
                 session: sess(),
+                ast: None,
             }],
             &store,
             &(),
@@ -317,6 +324,7 @@ mod tests {
             &[&Event::FormulaAdded {
                 node: 99,
                 session: sess(),
+                ast: None,
             }],
             &store,
             &(),
@@ -369,10 +377,12 @@ mod tests {
                 &Event::FormulaAdded {
                     node: 1,
                     session: sess(),
+                    ast: None,
                 },
                 &Event::FormulaAdded {
                     node: 2,
                     session: sess(),
+                    ast: None,
                 },
             ],
             &store,

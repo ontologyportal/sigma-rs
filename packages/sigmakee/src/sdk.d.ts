@@ -3,6 +3,8 @@
  * `Session` / `Source` / `Backend` / `Config` for the browser.
  */
 import { Config, Session as WasmSession } from "./engine";
+import type { StoreFileHandle } from "./engine";
+export type { StoreFileHandle } from "./engine";
 
 export { Config };
 /** The raw wasm binding behind {@link Session.kb}. */
@@ -756,6 +758,17 @@ export class Session {
   snapshot(): Uint8Array<ArrayBuffer>;
   /** Thaw a KB frozen by {@link Session.snapshot}, replacing this session in place. Native backend only. */
   restore(bytes: Uint8Array): void;
+  /**
+   * Replace this session with the store kept in `file` and stay attached to
+   * it; sentences are read from the file on demand. `file` is an OPFS
+   * `FileSystemSyncAccessHandle` or `storeFile(path)` from `sigmakee/node`.
+   * Native backend only.
+   */
+  openStore(file: StoreFileHandle): void;
+  /** Detach from the opened store, leaving this session empty. Required before the file is truncated, closed or reopened. */
+  closeStore(): void;
+  /** Write every change since the last `persist` back to the opened store. */
+  persist(): void;
   /** `tptp` parses `text` as TPTP instead of SUO-KIF. */
   tell(text: string, session?: string, tptp?: boolean): TellResult;
   /** Prove with this session's backend (Native or Vampire); TranslationOnly throws. */

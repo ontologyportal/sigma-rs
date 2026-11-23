@@ -11,7 +11,7 @@
 
 use std::hash::Hash;
 
-use super::backends::{cache_key_hash, EagerIndex, EntryCache, LayerCache};
+use super::backends::{cache_key_hash, EagerIndex, EntryCache, LayerCache, RecordTable};
 
 /// The per-cache behavior: what a specific cache computes, how it reacts to a
 /// cycle, and how it responds to a change delta.  One implementer per cache,
@@ -286,6 +286,15 @@ pub(crate) trait EagerMapBehavior: Send + Sync + Sized {
     #[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
     const PAGED: bool = false;
 
+    /// For a cache whose values are collections of members
+    /// ([`Members`](crate::cache::Members)): `Some(MemberOps::new())` lets an
+    /// entry change without being loaded and stores a large one as a base
+    /// record plus the changes made since.  Default: entries are plain
+    /// values, rewritten whole.
+    fn member_ops(&self) -> Option<crate::cache::MemberOps<Self::Value>> {
+        None
+    }
+
     /// Event kinds this cache reacts to (reactive graph; default: none).
     fn consumes(&self) -> &'static [crate::cache::events::EventKind] {
         &[]
@@ -330,6 +339,21 @@ pub(crate) trait EagerMapBehavior: Send + Sync + Sized {
     /// Restore the side from a persisted snapshot, merging into the
     /// (interior-mutable) live `side` (default: no-op).
     fn restore_side(&self, _side: &Self::Side, _snap: Self::SideSnapshot) {}
+
+    /// The side maps a `PAGED` cache keeps as record tables of their own,
+    /// each with the table name it is stored under.  Like the cache's own
+    /// entries they are read on demand and written back record by record,
+    /// instead of riding in the side snapshot.  Default: none.
+    fn side_tables<'a>(&self, _side: &'a Self::Side) -> Vec<(&'static str, &'a dyn RecordTable)> {
+        Vec::new()
+    }
+    /// The side snapshot for a cache attached to a record store: everything
+    /// [`snapshot_side`](Self::snapshot_side) carries except what
+    /// [`side_tables`](Self::side_tables) already stores.  Default: the whole
+    /// side snapshot, correct for a cache with no side tables.
+    fn snapshot_resident_side(&self, side: &Self::Side) -> Self::SideSnapshot {
+        self.snapshot_side(side)
+    }
 
     /// Build this cache's contents from the source of truth (the parent layer's
     /// lower caches).  Driven by `Layer::initialize_caches` at fresh setup.

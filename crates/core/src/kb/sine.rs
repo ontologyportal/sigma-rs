@@ -189,7 +189,7 @@ mod tests {
             .into_iter()
             .find(|&sid| crate::syntactic::display::sentence_to_plain_kif(sid, syn) == kif)
             .unwrap_or_else(|| panic!("no root {kif}"));
-        let pin = syn.sine.with_ref(|idx| idx.pinned_of(sid))?;
+        let pin = syn.sine.pinned_of(sid)?;
         Some(syn.sym_name(pin.owner).unwrap().name().to_string())
     }
 

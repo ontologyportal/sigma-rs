@@ -87,20 +87,25 @@ fn dedup_keeps_first_occurrence_and_warns_on_repeat() {
 // -- apply_source: refcount / replacement transitions ---------------------
 
 /// A fresh (nodes store, side) pair.
-fn store_side() -> (EntryCache<u64, AstNode>, SourceSide) {
+fn store_side() -> (EntryCache<u64, SourceFormula>, SourceSide) {
     (EntryCache::default(), SourceSide::default())
 }
 
 /// Test shim: ordinary (immediate, nothing protected) `apply_source`.
 fn apply(
-    store: &EntryCache<u64, AstNode>,
+    store: &EntryCache<u64, SourceFormula>,
     side: &SourceSide,
     key: &str,
     session: &Arc<String>,
     parsed: (HashMap<u64, (AstNode, Span)>, Vec<u64>),
 ) -> Vec<Event> {
     let (current, order) = parsed;
-    apply_source(store, side, key, session, current, &order, &HashSet::new())
+    let parse = Parse {
+        formulas: current,
+        order: &order,
+        text: &SourceText::NONE,
+    };
+    apply_source(store, side, key, session, parse, &HashSet::new())
 }
 
 #[test]
@@ -217,5 +222,161 @@ fn parse_error_leaves_earlier_files_intact() {
         store.by_head("subclass").len(),
         1,
         "good file's roots disturbed by bad file's parse failure"
+    );
+}
+
+// -- what the store keeps per formula (full load pipeline) -----------------
+
+use crate::layer::Layer;
+
+/// How each of `file`'s formulas is kept, in source order.
+fn kept(layer: &SyntacticLayer, file: &str) -> Vec<SourceFormula> {
+    let mut formulas: Vec<SourceFormula> = layer
+        .file_fingerprints(file)
+        .into_iter()
+        .filter_map(|fp| layer.source.get(&fp))
+        .collect();
+    formulas.sort_by_key(|formula| formula.span().offset);
+    formulas
+}
+
+const LAYOUT: &str =
+    "; header\n(instance Rex Dog)\n\n  (=> (instance ?X Dog)\n      (attribute ?X Loyal)) (subclass Dog Animal)\n";
+
+#[test]
+fn kif_text_is_kept_as_text_and_reproduces_the_parse() {
+    let mut layer = SyntacticLayer::default();
+    assert!(layer.load_kif(LAYOUT, "t.kif").is_empty());
+
+    let (parsed, errors) = crate::Parser::default().parse(LAYOUT, "t.kif");
+    assert!(errors.is_empty());
+    let parsed: Vec<AstNode> = parsed
+        .into_iter()
+        .filter_map(|item| match item {
+            DocItem::Stmt(node) => Some(node),
+            _ => None,
+        })
+        .collect();
+
+    let kept = kept(&layer, "t.kif");
+    assert_eq!(kept.len(), 3);
+    for (formula, node) in kept.into_iter().zip(parsed) {
+        let SourceFormula::Text { text, span } = &formula else {
+            panic!("kept as a tree: {formula:?}");
+        };
+        assert_eq!(&**text, &LAYOUT[span.offset..span.end_offset]);
+        assert_eq!(layer.source_ast(node.fingerprint()), Some(node));
+    }
+}
+
+#[test]
+fn positions_inside_a_formula_survive_the_text_round_trip() {
+    let mut layer = SyntacticLayer::default();
+    assert!(layer.load_kif(LAYOUT, "t.kif").is_empty());
+
+    let offset = LAYOUT.find("Loyal").expect("present");
+    let rule = layer
+        .source_node_at("t.kif", offset)
+        .expect("a formula covers it");
+    let AstNode::List { elements, span } = &rule else {
+        panic!("not a list: {rule:?}");
+    };
+    assert_eq!((span.line, span.col), (4, 3), "the rule starts mid-line");
+    let AstNode::List { elements: then, .. } = &elements[2] else {
+        panic!("no consequent");
+    };
+    let loyal = then[2].span();
+    assert_eq!(loyal.offset, offset);
+    assert_eq!((loyal.line, loyal.col), (5, 21));
+    assert!(
+        layer.source_node_at("t.kif", 0).is_none(),
+        "a comment is no formula"
+    );
+}
+
+#[test]
+fn a_formula_span_is_read_without_its_tree() {
+    let mut layer = SyntacticLayer::default();
+    assert!(layer.load_kif(LAYOUT, "t.kif").is_empty());
+    let sid = layer.by_head("subclass")[0];
+    let span = layer.source_span_of(sid).expect("has a source");
+    assert_eq!(
+        &LAYOUT[span.offset..span.end_offset],
+        "(subclass Dog Animal)"
+    );
+}
+
+#[test]
+fn formulas_without_kif_text_are_kept_as_trees() {
+    let (tokens, _) = crate::parse::kif::tokenize("(instance Rex Dog)", "p.kif");
+    let (nodes, _) = crate::parse::kif::parse(tokens, "p.kif");
+    let mut prebuilt = crate::types::SourceFile::kif("p.kif".into(), String::new());
+    prebuilt.prebuilt = Some(nodes);
+    let tptp = crate::types::SourceFile {
+        parser: crate::Parser::Tptp { options: None },
+        ..crate::types::SourceFile::kif("q.p".into(), "fof(a, axiom, p(c)).".to_string())
+    };
+
+    let layer = SyntacticLayer::default();
+    for source in [prebuilt, tptp] {
+        let key = source.key();
+        let _ = layer.cascade(vec![Event::SourceAdded {
+            session: sess(),
+            file: source,
+            staged: false,
+            part: SourcePart::Whole,
+        }]);
+        let kept = kept(&layer, &key);
+        assert_eq!(kept.len(), 1, "{key}");
+        assert!(matches!(kept[0], SourceFormula::Tree(_)), "{key}: {kept:?}");
+    }
+}
+
+#[test]
+fn a_batch_keeps_text_from_the_stretch_it_carries() {
+    let (tokens, _) = crate::parse::kif::tokenize(LAYOUT, "t.kif");
+    let (nodes, _) = crate::parse::kif::parse(tokens, "t.kif");
+    let later: Vec<AstNode> = nodes[1..].to_vec();
+    let start = later[0].span().offset;
+    let mut batch = crate::types::SourceFile::kif("t.kif".into(), LAYOUT[start..].to_string());
+    batch.prebuilt = Some(later.clone());
+
+    let layer = SyntacticLayer::default();
+    let _ = layer.cascade(vec![Event::SourceAdded {
+        session: sess(),
+        file: batch,
+        staged: false,
+        part: SourcePart::Whole,
+    }]);
+    let kept = kept(&layer, "t.kif");
+    assert_eq!(kept.len(), 2);
+    for (formula, node) in kept.into_iter().zip(later) {
+        assert!(matches!(formula, SourceFormula::Text { .. }), "{formula:?}");
+        assert_eq!(formula.into_tree(), Some(node));
+    }
+}
+
+#[test]
+fn formula_added_carries_the_parsed_tree() {
+    let layer = SyntacticLayer::default();
+    let outcome = layer.cascade(vec![Event::SourceAdded {
+        session: sess(),
+        file: crate::types::SourceFile::kif("t.kif".into(), "(instance Rex Dog)".to_string()),
+        staged: false,
+        part: SourcePart::Whole,
+    }]);
+    let trees: Vec<_> = outcome
+        .emitted
+        .iter()
+        .filter_map(|event| match event {
+            Event::FormulaAdded { node, ast, .. } => Some((*node, ast.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(trees.len(), 1);
+    let (fingerprint, tree) = &trees[0];
+    assert_eq!(
+        tree.as_ref().map(|tree| tree.fingerprint()),
+        Some(*fingerprint)
     );
 }

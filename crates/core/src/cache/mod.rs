@@ -34,7 +34,9 @@ pub(crate) mod router;
 // `max_threads` from `navigator.hardwareConcurrency` on wasm32, where
 // `std::thread::available_parallelism` isn't available.
 pub use backends::CacheConfig;
-pub(crate) use backends::{EagerIndex, EntryCache, LayerCache};
+pub(crate) use backends::{
+    Delta, EagerIndex, EntryCache, LayerCache, MemberOps, Members, RecordTable,
+};
 pub(crate) use behaviors::{CacheBehavior, EagerBehavior, EagerMapBehavior, WholeCacheBehavior};
 pub(crate) use frontends::{Cache, Eager, EagerMap, WholeCache};
 // `persistence::PersistableCache` (the cache-side freeze/thaw; the backends

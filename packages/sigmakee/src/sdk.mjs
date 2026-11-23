@@ -355,6 +355,40 @@ export class Session {
   }
 
   /**
+   * Replace this session's contents with the store kept in `file` and stay
+   * attached to it (native backend): {@link Session#persist} writes back to
+   * the same file. An empty file becomes an empty store. Unlike
+   * {@link Session#restore}, sentences are read from the file as they are
+   * needed, so the store's size does not count against wasm memory.
+   *
+   * `file` is an OPFS `FileSystemSyncAccessHandle` (workers only) or, in
+   * Node, the result of `storeFile(path)` from `sigmakee/node`. It must stay
+   * open for as long as the session uses it.
+   * @param {import("./engine.js").StoreFileHandle} file
+   */
+  openStore(file) {
+    return this.#kb.openStore(file);
+  }
+
+  /**
+   * Detach from the store opened with {@link Session#openStore}, leaving
+   * this session empty with its {@link Config}. Nothing unsaved is written.
+   * Call this before truncating, closing or reopening the file: it must not
+   * change under an attached session.
+   */
+  closeStore() {
+    return this.#kb.closeStore();
+  }
+
+  /**
+   * Write every change since the last `persist` back to the store opened
+   * with {@link Session#openStore}, atomically.
+   */
+  persist() {
+    return this.#kb.persist();
+  }
+
+  /**
    * Assert one formula into an in-memory session (default "default").
    * @param {string} text
    * @param {string} [session]

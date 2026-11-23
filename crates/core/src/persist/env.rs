@@ -25,6 +25,7 @@ use std::sync::RwLock;
 use heed::types::{Bytes, DecodeIgnore, Str};
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn};
 
+use super::FORMAT_VERSION;
 use crate::{DiagResult, Diagnostic};
 
 /// LMDB/heed errors surface as `db`-kind diagnostics so `?` works throughout
@@ -37,11 +38,6 @@ impl From<heed::Error> for Diagnostic {
 
 const MAX_DBS: u32 = 64;
 const MAP_SIZE: usize = 10 * 1024 * 1024 * 1024; // 10 GiB virtual
-
-/// On-disk format revision for the cache-snapshot store.  Bump on an
-/// incompatible change to any persisted cache's serialized shape; a mismatched
-/// stamp means "ignore the persisted blobs and rebuild from a cold load".
-const FORMAT_VERSION: u64 = 5;
 
 const DB_CACHES: &str = "caches"; // cache NAME -> bincode blob
 const DB_META: &str = "meta"; // "format_version" -> 8-byte LE u64
@@ -58,6 +54,44 @@ pub(crate) struct LmdbEnv {
     pub meta: Database<Str, Bytes>,
     /// Record tables opened so far, by name (see [`Self::table`]).
     tables: RwLock<HashMap<String, Database<Bytes, Bytes>>>,
+    /// Declared last, so the environment is closed before its slot frees.
+    #[cfg(test)]
+    _slot: open_limit::Slot,
+}
+
+/// A cap on the environments the test process holds open at once.  macOS
+/// gives a process ten semaphore-undo entries and LMDB takes two per open
+/// environment; past that every LMDB call fails with `EINVAL`, which tests
+/// running in parallel would otherwise hit at random.
+#[cfg(test)]
+mod open_limit {
+    use std::sync::{Condvar, Mutex};
+
+    const MAX_OPEN: usize = 4;
+    static OPEN: Mutex<usize> = Mutex::new(0);
+    static FREED: Condvar = Condvar::new();
+
+    /// One open environment's share of the cap, returned on drop.
+    pub(super) struct Slot;
+
+    impl Slot {
+        /// Wait until fewer than `MAX_OPEN` environments are open.
+        pub(super) fn take() -> Self {
+            let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+            while *open >= MAX_OPEN {
+                open = FREED.wait(open).unwrap_or_else(|e| e.into_inner());
+            }
+            *open += 1;
+            Self
+        }
+    }
+
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            *OPEN.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+            FREED.notify_one();
+        }
+    }
 }
 
 impl LmdbEnv {
@@ -77,14 +111,22 @@ impl LmdbEnv {
             )
         })?;
 
-        // SAFETY: callers open at most one Env per path per process.
-        let env = unsafe {
-            EnvOpenOptions::new()
-                .max_dbs(MAX_DBS)
-                .map_size(MAP_SIZE)
-                .open(path)
+        #[cfg(test)]
+        let slot = open_limit::Slot::take();
+        let mut options = EnvOpenOptions::new();
+        options.max_dbs(MAX_DBS).map_size(MAP_SIZE);
+        // Without `WRITE_MAP` LMDB copies every page a transaction dirties
+        // onto the heap and keeps that pool after the commit; content-hash
+        // keys dirty pages across the whole store, so the pool grows with the
+        // store.  Not on Windows, where it allocates the full map size on disk.
+        // SAFETY: the store is only written through heed, never through raw
+        // pointers into the map, and no nested write transactions are opened.
+        #[cfg(not(windows))]
+        unsafe {
+            options.flags(heed::EnvFlags::WRITE_MAP);
         }
-        .map_err(|e| {
+        // SAFETY: callers open at most one Env per path per process.
+        let env = unsafe { options.open(path) }.map_err(|e| {
             Diagnostic::new_error(
                 "db",
                 "error",
@@ -151,6 +193,8 @@ impl LmdbEnv {
             caches,
             meta,
             tables: RwLock::new(HashMap::new()),
+            #[cfg(test)]
+            _slot: slot,
         })
     }
 
@@ -178,6 +222,37 @@ impl LmdbEnv {
         wtxn.commit().map_err(Diagnostic::from)?;
         tables.insert(name.to_owned(), db);
         Ok(db)
+    }
+
+    /// The record table `name` if it has already been opened or created.
+    pub(crate) fn existing_table(&self, name: &str) -> Option<Database<Bytes, Bytes>> {
+        self.tables
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+            .copied()
+    }
+
+    /// Create the record table `name` inside the caller's write transaction.
+    /// The handle is usable by that transaction at once; pass it to
+    /// [`Self::adopt_table`] after the transaction commits to share it.
+    pub(crate) fn create_table_in(
+        &self,
+        wtxn: &mut RwTxn<'_>,
+        name: &str,
+    ) -> DiagResult<Database<Bytes, Bytes>> {
+        Ok(self
+            .env
+            .create_database(wtxn, Some(name))
+            .map_err(Diagnostic::from)?)
+    }
+
+    /// Share a table handle created by a transaction that has committed.
+    pub(crate) fn adopt_table(&self, name: String, db: Database<Bytes, Bytes>) {
+        self.tables
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name, db);
     }
 
     pub(crate) fn read_txn(&self) -> DiagResult<RoTxn<'_>> {

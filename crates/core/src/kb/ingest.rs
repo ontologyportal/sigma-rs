@@ -14,6 +14,13 @@ use crate::{SentenceId, ToDiagnostic};
 
 use super::KnowledgeBase;
 
+/// A KIF source at least this long is read a batch of formulas at a time
+/// instead of being tokenized and parsed whole.
+const STREAMED_SOURCE_BYTES: usize = 4 << 20;
+
+/// Top-level formulas per batch of a source read that way.
+const STREAMED_BATCH_FORMULAS: usize = 20_000;
+
 impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
     /// Stage the ingestion of a [`SourceFile`] into a named session.
     ///
@@ -135,19 +142,7 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
             .semantic()
             .syntactic
             .recycled_fingerprints_of(path);
-        let mut events = Vec::new();
-        for fp in recycled {
-            let sids = self.layer.semantic().syntactic.roots_of_fingerprint(fp);
-            for sid in sids {
-                self.layer.semantic().syntactic.sessions.demote(path, sid);
-            }
-            if self.layer.semantic().syntactic.drop_source_ref(path, fp) {
-                let source = self.layer.semantic().syntactic.source.entries();
-                let ast = source.get(&fp).map(std::sync::Arc::new);
-                source.evict_keys(&[fp]);
-                events.push(Event::FormulaRemoved { node: fp, ast });
-            }
-        }
+        let events = self.retract_source_refs(path, &recycled);
         self.layer.semantic().syntactic.clear_source_recycle(path);
         let _ = self
             .layer
@@ -162,6 +157,150 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
             };
         }
         IngestResult::from_outcome(self.layer.cascade(events), path)
+    }
+
+    /// Drop `path`'s reference to each formula in `fps` (demoting its roots'
+    /// promotion from `path`), returning a `FormulaRemoved` to cascade for
+    /// every formula left with no reference at all.
+    fn retract_source_refs(&self, path: &str, fps: &[u64]) -> Vec<Event> {
+        let syn = &self.layer.semantic().syntactic;
+        let mut events = Vec::new();
+        for &fp in fps {
+            for sid in syn.roots_of_fingerprint(fp) {
+                syn.sessions.demote(path, sid);
+            }
+            if syn.drop_source_ref(path, fp) {
+                let source = syn.source.entries();
+                let ast = source
+                    .get(&fp)
+                    .and_then(crate::syntactic::caches::source::SourceFormula::into_tree)
+                    .map(Arc::new);
+                source.evict_keys(&[fp]);
+                events.push(Event::FormulaRemoved { node: fp, ast });
+            }
+        }
+        events
+    }
+
+    /// Undo every batched ingest that was interrupted before it finished
+    /// (see [`Self::ingest_in_batches`]): retract the formulas it had added
+    /// so far, restoring each source to its last finished contents, and make
+    /// that durable.  A no-op when no ingest was left unfinished.
+    #[cfg(any(feature = "persist", feature = "file-store"))]
+    pub(in crate::kb) fn discard_unfinished_ingests(&self) -> crate::DiagResult<()> {
+        let side = self.layer.semantic().syntactic.source.side();
+        let unfinished = side.unfinished();
+        if unfinished.is_empty() {
+            return Ok(());
+        }
+        let mut events = Vec::new();
+        for (path, fps) in &unfinished {
+            crate::log!(
+                Warn,
+                "sigmakee_rs_core::kb",
+                format!(
+                    "discarding an interrupted load of '{path}' ({} formulas)",
+                    fps.len()
+                )
+            );
+            events.extend(self.retract_source_refs(path, fps));
+            side.clear_unfinished(path);
+        }
+        if !events.is_empty() {
+            let _ = self.layer.cascade(events);
+        }
+        self.persist()
+    }
+
+    /// Ingest a KIF `source` `batch` top-level formulas at a time.
+    ///
+    /// Each batch is parsed and cascaded before the next is read, so the
+    /// parse never holds the whole file.  Batches only add; what the source
+    /// dropped is retracted, and its membership recorded, by a closing step
+    /// once every batch is in.
+    ///
+    /// With `save_each`, every batch is also written back to the attached
+    /// store before the next, so the caches never hold the whole file
+    /// either.  The store tracks what the batches added until the closing
+    /// step, so an ingest interrupted part-way is undone when the store is
+    /// next opened.  The closing step itself is left for the caller's own
+    /// `persist`.
+    fn ingest_in_batches(
+        &self,
+        mut source: SourceFile,
+        session: &str,
+        batch: usize,
+        save_each: bool,
+    ) -> RouteOutcome {
+        use crate::cache::events::SourcePart;
+        use crate::parse::kif::tokenizer::FormBatches;
+
+        let key = source.key();
+        let session = Arc::new(session.to_owned());
+        let contents = std::mem::take(&mut source.contents);
+        // Each batch carries the stretch of text its formulas were read from,
+        // beginning at the first of them, so they can be kept as text.
+        let part = |nodes: Vec<crate::AstNode>, part: SourcePart| {
+            let text = nodes
+                .first()
+                .zip(nodes.last())
+                .and_then(|(first, last)| contents.get(first.span().offset..last.span().end_offset))
+                .unwrap_or_default()
+                .to_owned();
+            Event::SourceAdded {
+                session: session.clone(),
+                file: SourceFile {
+                    prebuilt: Some(nodes),
+                    contents: text,
+                    ..source.clone()
+                },
+                staged: false,
+                part,
+            }
+        };
+
+        let mut outcome = RouteOutcome::default();
+        // The trees a batch's events carry are dropped with the batch, or
+        // the outcome would hold the whole file's parse after all.
+        let merge = |outcome: &mut RouteOutcome, step: RouteOutcome| {
+            outcome
+                .emitted
+                .extend(step.emitted.into_iter().map(|event| match event {
+                    Event::FormulaAdded { node, session, .. } => Event::FormulaAdded {
+                        node,
+                        session,
+                        ast: None,
+                    },
+                    other => other,
+                }));
+            outcome.errors.extend(step.errors);
+        };
+        let mut batches = FormBatches::new(&contents, &key);
+        while let Some((tokens, token_errors)) = batches.next_batch(batch) {
+            let (nodes, parse_errors) = crate::parse::kif::parse(tokens, &key);
+            outcome.errors.extend(
+                token_errors
+                    .iter()
+                    .chain(parse_errors.iter())
+                    .map(|e| e.to_diagnostic()),
+            );
+            let step = self.layer.cascade(vec![part(nodes, SourcePart::Batch)]);
+            merge(&mut outcome, step);
+            #[cfg(any(feature = "persist", feature = "file-store"))]
+            if save_each {
+                if let Err(e) = self.persist() {
+                    outcome.errors.push(*e);
+                    return outcome;
+                }
+            }
+        }
+        #[cfg(not(any(feature = "persist", feature = "file-store")))]
+        let _ = save_each;
+        let step = self
+            .layer
+            .cascade(vec![part(Vec::new(), SourcePart::Finish)]);
+        merge(&mut outcome, step);
+        outcome
     }
 
     /// Veto a staged file update's deferred removals.
@@ -209,10 +348,26 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
         if matches!(source.origin, crate::types::FileOrigin::Inline) && source.name.is_empty() {
             source.name = self.layer.semantic().syntactic.unique_source_key("inline");
         }
+        if !staged
+            && source.prebuilt.is_none()
+            && matches!(source.parser, crate::Parser::Kif { .. })
+        {
+            #[cfg(any(feature = "persist", feature = "file-store"))]
+            {
+                let batch = self.layer.cache_config().ingest_batch();
+                if batch > 0 && self.db.is_some() {
+                    return self.ingest_in_batches(source, session, batch, true);
+                }
+            }
+            if source.contents.len() >= STREAMED_SOURCE_BYTES {
+                return self.ingest_in_batches(source, session, STREAMED_BATCH_FORMULAS, false);
+            }
+        }
         self.layer.cascade(vec![Event::SourceAdded {
             session: Arc::new(session.to_owned()),
             file: source,
             staged,
+            part: crate::cache::events::SourcePart::Whole,
         }])
     }
 
@@ -528,6 +683,92 @@ mod tests {
         assert!(r.ok, "load failed: {:?}", r.diagnostics);
         let r = kb.make_session_axiomatic(file);
         assert!(r.is_ok(), "promotion failed: {:?}", r.err());
+    }
+
+    // -- streamed (batched) reads ----------------------------------------------
+
+    const STREAMED: &str = "; header\n(subclass Dog Animal)\n(instance Rex Dog)\n\
+        (=> (instance ?X Dog)\n    (attribute ?X Loyal))\n(instance Rex Dog)\n\
+        (=> (instance ?X Dog) (exists (?Y) (owner ?X ?Y)))\n(subclass Cat Animal)\n";
+
+    /// `file`'s formulas as stored, and its root sentences, both sorted.
+    fn stored(kb: &KnowledgeBase, file: &str) -> (Vec<String>, Vec<crate::SentenceId>) {
+        let syn = &kb.layer.semantic.syntactic;
+        let mut formulas: Vec<String> = syn
+            .file_fingerprints(file)
+            .into_iter()
+            .map(|fp| format!("{fp}: {:?}", syn.source.entries().get(&fp)))
+            .collect();
+        formulas.sort();
+        let mut roots = kb.file_roots(file);
+        roots.sort_unstable();
+        (formulas, roots)
+    }
+
+    fn holds_a_tree(outcome: &super::RouteOutcome) -> bool {
+        outcome.emitted.iter().any(|event| {
+            matches!(
+                event,
+                crate::cache::events::Event::FormulaAdded { ast: Some(_), .. }
+            )
+        })
+    }
+
+    #[test]
+    fn a_source_read_in_batches_matches_one_read_whole() {
+        let mut whole = KnowledgeBase::new();
+        load_file(&mut whole, "t.kif", STREAMED);
+        let expected = stored(&whole, "t.kif");
+        assert_eq!(expected.0.len(), 5, "the repeated formula is stored once");
+        assert!(
+            expected.0.iter().all(|f| f.contains("Text")),
+            "{expected:?}"
+        );
+
+        for batch in [1, 2, 3, 100] {
+            let mut streamed = KnowledgeBase::new();
+            let source = SourceFile::kif(PathBuf::from("t.kif"), STREAMED.to_string());
+            let outcome = streamed.ingest_in_batches(source, "t.kif", batch, false);
+            assert!(outcome.errors.iter().all(|d| d.code == "duplicate-formula"));
+            assert_eq!(outcome.errors.len(), 1, "batch size {batch}");
+            assert!(!holds_a_tree(&outcome), "batch size {batch}");
+            streamed.make_session_axiomatic("t.kif").expect("promote");
+            assert_eq!(stored(&streamed, "t.kif"), expected, "batch size {batch}");
+        }
+    }
+
+    #[test]
+    fn a_long_source_is_read_in_batches_and_a_short_one_whole() {
+        let padding = format!("; {}\n", "x".repeat(super::STREAMED_SOURCE_BYTES));
+        let long = format!("{padding}{STREAMED}");
+        for (text, streamed) in [(STREAMED, false), (long.as_str(), true)] {
+            let kb = KnowledgeBase::new();
+            let source = SourceFile::kif(PathBuf::from("t.kif"), text.to_string());
+            let outcome = kb.ingest_source(source, "t.kif", false);
+            assert_eq!(!holds_a_tree(&outcome), streamed);
+            assert_eq!(kb.file_roots("t.kif").len(), 5);
+        }
+    }
+
+    #[test]
+    fn rereading_a_source_in_batches_retracts_what_it_dropped() {
+        let mut kb = KnowledgeBase::new();
+        load_file(&mut kb, "t.kif", STREAMED);
+        let shorter = "(subclass Dog Animal)\n(subclass Bird Animal)\n";
+        let source = SourceFile::kif(PathBuf::from("t.kif"), shorter.to_string());
+        let _ = kb.ingest_in_batches(source, "t.kif", 1, false);
+        kb.make_session_axiomatic("t.kif").expect("promote");
+
+        let mut fresh = KnowledgeBase::new();
+        load_file(&mut fresh, "t.kif", shorter);
+        let fingerprints = |kb: &KnowledgeBase| {
+            let mut fps = kb.layer.semantic.syntactic.file_fingerprints("t.kif");
+            fps.sort_unstable();
+            fps
+        };
+        assert_eq!(fingerprints(&kb), fingerprints(&fresh));
+        assert_eq!(stored(&kb, "t.kif").1, stored(&fresh, "t.kif").1);
+        assert!(kb.layer.semantic.syntactic.sym_id("Cat").is_none());
     }
 
     // ── tell ───────────────────────────────────────────────────────────────
@@ -1717,21 +1958,13 @@ mod tests {
         assert_eq!(r.added(), 1);
         assert!(!kb.file_roots("new.kif").is_empty());
         assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
+            kb.layer.semantic.syntactic.sine.axiom_count(),
             0,
             "reload alone is a pure ingest — nothing is promoted yet"
         );
         kb.make_session_axiomatic("new.kif").expect("promote");
         assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
+            kb.layer.semantic.syntactic.sine.axiom_count(),
             1,
             "explicit promotion lifts the new axiom into SInE"
         );
@@ -1743,12 +1976,7 @@ mod tests {
         // but SInE is intentionally not touched.
         let mut kb = KnowledgeBase::new();
         load_file(&mut kb, "t.kif", "(subclass Dog Mammal)");
-        let sine_before = kb
-            .layer
-            .semantic
-            .syntactic
-            .sine
-            .with_ref(|idx| idx.axiom_count());
+        let sine_before = kb.layer.semantic.syntactic.sine.axiom_count();
 
         let r = kb.reload_kif(
             "(subclass Dog Mammal)\n(subclass Cat Mammal)",
@@ -1759,11 +1987,7 @@ mod tests {
         assert_eq!(r.added(), 1);
         assert_eq!(kb.file_roots("t.kif").len(), 2);
         assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
+            kb.layer.semantic.syntactic.sine.axiom_count(),
             sine_before,
             "syntactic-only path must not update SInE"
         );
@@ -1792,14 +2016,7 @@ mod tests {
         assert_eq!(r.added(), 1);
         assert!(!kb.file_roots("new.kif").is_empty());
         kb.make_session_axiomatic("new.kif").expect("promote");
-        assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
-            1
-        );
+        assert_eq!(kb.layer.semantic.syntactic.sine.axiom_count(), 1);
     }
 
     #[test]
@@ -1880,24 +2097,10 @@ mod tests {
             "t.kif",
             "(subclass Dog Mammal)\n(subclass Cat Mammal)",
         );
-        assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
-            2
-        );
+        assert_eq!(kb.layer.semantic.syntactic.sine.axiom_count(), 2);
         kb.reload_kif("(subclass Dog Mammal)", &path, "t.kif");
         kb.commit("t.kif");
-        assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
-            1
-        );
+        assert_eq!(kb.layer.semantic.syntactic.sine.axiom_count(), 1);
     }
 
     #[test]
@@ -1914,14 +2117,7 @@ mod tests {
             "t.kif",
         );
         kb.make_session_axiomatic("t.kif").expect("promote");
-        assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
-            2
-        );
+        assert_eq!(kb.layer.semantic.syntactic.sine.axiom_count(), 2);
         assert!(
             kb.store_for_testing().sym_id("Whale").is_some(),
             "Whale should have been interned"
@@ -1960,23 +2156,14 @@ mod tests {
     fn reload_kif_parse_error_aborts_without_mutation() {
         let mut kb = KnowledgeBase::new();
         load_file(&mut kb, "t.kif", "(subclass Dog Mammal)");
-        let axioms_before = kb
-            .layer
-            .semantic
-            .syntactic
-            .sine
-            .with_ref(|idx| idx.axiom_count());
+        let axioms_before = kb.layer.semantic.syntactic.sine.axiom_count();
         let r = kb.reload_kif("(subclass Dog Mammal", &TEST_PATH, "test");
         assert!(!r.ok);
         assert_eq!(r.retained, 0);
         assert_eq!(r.added(), 0);
         assert_eq!(r.removed(), 0);
         assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
+            kb.layer.semantic.syntactic.sine.axiom_count(),
             axioms_before
         );
     }
@@ -2267,14 +2454,7 @@ mod tests {
         // The two prior files were promoted by `load_file`; lift the reload's
         // session to index the two new axioms (Wolf, Lion) → 4 total.
         kb.make_session_axiomatic("Test").expect("promote");
-        assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
-            4
-        );
+        assert_eq!(kb.layer.semantic.syntactic.sine.axiom_count(), 4);
     }
 
     #[test]
@@ -2309,14 +2489,7 @@ mod tests {
         assert!(results.iter().all(|r| r.ok));
         // Batch ingest doesn't auto-promote either; lift the batch's session.
         kb.make_session_axiomatic("Test").expect("promote");
-        assert_eq!(
-            kb.layer
-                .semantic
-                .syntactic
-                .sine
-                .with_ref(|idx| idx.axiom_count()),
-            2
-        );
+        assert_eq!(kb.layer.semantic.syntactic.sine.axiom_count(), 2);
     }
 
     #[test]

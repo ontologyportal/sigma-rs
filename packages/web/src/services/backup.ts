@@ -3,7 +3,7 @@
  *
  * Two stores together make up that state, and either alone is useless:
  * OPFS holds the file CONTENT (`edits/` unpushed edits, `library/` uploads,
- * `sumo-cache/` the boot snapshot), while localStorage holds the BOOKKEEPING
+ * `sumo-cache/` the boot cache), while localStorage holds the BOOKKEEPING
  * that gives it meaning -- the tracked-edit index, the saved-constituent
  * manifest, update preferences and baselines. An `edits/` file whose record
  * is missing is never read back (`readEdit` returns null for an untracked
@@ -13,6 +13,10 @@
 import { zip, type Zippable } from "fflate";
 import { useBootStore } from "../stores/boot";
 import { downloadBlob } from "../utils/format";
+
+// The KB store is a cache the next boot rebuilds, can run to gigabytes, and
+// is held open by the worker; it stays out of the archive.
+const KB_STORE_PATH = "sumo-cache/kb.store";
 
 interface Entry {
   path: string;
@@ -31,6 +35,7 @@ async function walk(
       await walk(handle as FileSystemDirectoryHandle, path, out);
       continue;
     }
+    if (path === KB_STORE_PATH) continue;
     try {
       const file = await (handle as FileSystemFileHandle).getFile();
       out.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) });

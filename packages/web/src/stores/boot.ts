@@ -5,7 +5,7 @@
 import { defineStore } from "pinia";
 import { nextTick } from "vue";
 import { call, connectVampire, replaceWorker } from "../services/sigma";
-import { tryRestore } from "../services/kb-cache";
+import { startFreshStore, tryRestore } from "../services/kb-cache";
 import { BASE } from "../constants";
 import { useKBStore } from "./kb";
 import { useWordNetStore } from "./wordnet";
@@ -122,6 +122,7 @@ export const useBootStore = defineStore("boot", {
         this.resetProgress(4);
         const restored = await tryRestore((msg) => this.progress(msg));
         if (!restored) {
+          await startFreshStore();
           this.resetProgress(kb.saved.length + 2);
           this.progress("Fetching WordNet lexicon...");
           await wordnet.install();

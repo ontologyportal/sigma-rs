@@ -388,6 +388,66 @@ fn is_numeric(s: &str) -> bool {
     true
 }
 
+/// Tokenizes a KIF text a bounded number of top-level forms at a time, so a
+/// large file never has all its tokens in memory at once.  The batches, in
+/// order, hold exactly the tokens [`tokenize`] returns, split only between
+/// top-level forms.
+pub(crate) struct FormBatches<'src> {
+    tokenizer: Tokenizer<'src>,
+    done: bool,
+}
+
+impl<'src> FormBatches<'src> {
+    /// Start reading `src`, stamping spans with `file`.
+    pub(crate) fn new(src: &'src str, file: &str) -> Self {
+        Self {
+            tokenizer: Tokenizer::new(src, file),
+            done: false,
+        }
+    }
+
+    /// The tokens of the next `max_forms` top-level forms (fewer at the end
+    /// of the text) and the tokenizer errors met among them, or `None` once
+    /// the text is exhausted.  An unclosed form runs to the end of the text.
+    pub(crate) fn next_batch(
+        &mut self,
+        max_forms: usize,
+    ) -> Option<(Vec<Token>, Vec<KifParseError>)> {
+        if self.done {
+            return None;
+        }
+        let mut tokens = Vec::new();
+        let mut errors = Vec::new();
+        let mut depth = 0usize;
+        let mut forms = 0usize;
+        while forms < max_forms.max(1) {
+            match self.tokenizer.next_token() {
+                Ok(None) => {
+                    self.done = true;
+                    break;
+                }
+                Ok(Some(token)) => {
+                    match token.kind {
+                        TokenKind::Comment(_) => {}
+                        TokenKind::LParen => depth += 1,
+                        TokenKind::RParen => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                forms += 1;
+                            }
+                        }
+                        _ if depth == 0 => forms += 1,
+                        _ => {}
+                    }
+                    tokens.push(token);
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        (!tokens.is_empty() || !errors.is_empty()).then_some((tokens, errors))
+    }
+}
+
 /// Tokenize `src` and return all tokens plus any hard errors encountered.
 /// Tokenization continues after an error to collect as many issues as possible.
 pub fn tokenize(src: &str, file: &str) -> (Vec<Token>, Vec<KifParseError>) {
@@ -469,6 +529,59 @@ pub fn comment_blocks(tokens: &[Token]) -> Vec<CommentBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every batch `FormBatches` yields for `src` at `max_forms` per batch.
+    fn batches(src: &str, max_forms: usize) -> Vec<Vec<Token>> {
+        let mut reader = FormBatches::new(src, "test");
+        let mut out = Vec::new();
+        while let Some((tokens, errors)) = reader.next_batch(max_forms) {
+            assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+            out.push(tokens);
+        }
+        out
+    }
+
+    #[test]
+    fn form_batches_split_the_token_stream_only_between_top_level_forms() {
+        let src = "; header\n(a b)\n(=> (p ?X) (q ?X)) ; trailing\nstray\n(c \"s (x)\" 1.5)\n(d)";
+        let (whole, errors) = tokenize(src, "test");
+        assert!(errors.is_empty());
+
+        for max_forms in [1, 2, 3, 100] {
+            let got = batches(src, max_forms);
+            assert_eq!(got.concat(), whole, "batch size {max_forms}");
+            for batch in &got {
+                let mut depth = 0i64;
+                let mut forms = 0;
+                for token in batch {
+                    match token.kind {
+                        TokenKind::LParen => depth += 1,
+                        TokenKind::RParen => {
+                            depth -= 1;
+                            forms += usize::from(depth == 0);
+                        }
+                        TokenKind::Comment(_) => {}
+                        _ => forms += usize::from(depth == 0),
+                    }
+                }
+                assert_eq!(depth, 0, "a batch ends between forms");
+                assert!(forms <= max_forms);
+            }
+        }
+        assert_eq!(batches(src, 1).len(), 5, "five top-level forms");
+    }
+
+    #[test]
+    fn form_batches_run_an_unclosed_form_to_the_end_and_handle_empty_text() {
+        let src = "(a)\n(b (c)\n(d)";
+        let got = batches(src, 1);
+        assert_eq!(got.len(), 2, "the unclosed form swallows the rest");
+        assert_eq!(got.concat(), tokenize(src, "test").0);
+
+        assert!(batches("", 4).is_empty());
+        assert!(batches("  \n ", 4).is_empty());
+        assert_eq!(batches("; only a comment", 4).len(), 1);
+    }
 
     fn toks(src: &str) -> Vec<TokenKind> {
         let (tokens, errors) = tokenize(src, "test");

@@ -40,6 +40,7 @@ import type {
   WordNetSense,
   WordNetMappingKind,
   Capped,
+  StoreFileHandle,
 } from "sigmakee/sdk";
 import { WasmLsp } from "sigmakee";
 import { verifyReportSources, type ReportFile } from "../utils/auditReplay";
@@ -72,6 +73,10 @@ export interface ProverConfig {
 }
 
 let session: Session | null = null;
+// The OPFS file the session's KB lives in, once `openStore` has opened it.
+// The browser grants one open handle per file, so it is kept for the worker's
+// lifetime and handed to each session that replaces the last.
+let store: StoreFileHandle | null = null;
 // Language-server facade over the SAME knowledge base as `session` (the
 // shared-KB seam: `new WasmLsp(active().kb)` clones the KB Arc). Lazily
 // (re)built by the `lsp` handler, dropped whenever the session is replaced.
@@ -192,7 +197,13 @@ export const handlers = {
   newSession(): { ok: true } {
     recheck = null;
     recheckRevision++;
+    // The store must be released before it is emptied for the new session.
+    if (store) session?.closeStore();
     session = newSession();
+    if (store) {
+      store.truncate(0);
+      session.openStore(store);
+    }
     return { ok: true };
   },
 
@@ -265,15 +276,45 @@ export const handlers = {
     return { stats: active().kb.fileStats(file) };
   },
 
-  // Freeze/thaw seam for the page's OPFS boot cache (see src/kb-cache.ts's
-  // tryRestoreFromCache/saveKbCache) — native backend only, per the SDK doc.
-  snapshot(): { bytes: Uint8Array<ArrayBuffer> } {
-    return { bytes: active().snapshot() };
-  },
-  restore({ bytes }: { bytes: Uint8Array }): { ok: true } {
+  /**
+   * Put the session's KB in the OPFS file `dir/name` (the page's boot cache,
+   * see services/kb-cache.ts) and report how many source files it holds.
+   * `reset` empties the file first. Sentences are then read from the file on
+   * demand. Rejects when the file cannot be opened for writing -- OPFS
+   * unavailable, or another tab already holds it -- leaving the session in
+   * memory only.
+   */
+  async openStore({
+    dir,
+    name,
+    reset,
+  }: {
+    dir: string;
+    name: string;
+    reset: boolean;
+  }): Promise<{ files: number }> {
     recheck = null;
     recheckRevision++;
-    active().restore(bytes);
+    if (!store) {
+      const root = await navigator.storage.getDirectory();
+      const folder = await root.getDirectoryHandle(dir, { create: true });
+      const file = await folder.getFileHandle(name, { create: true });
+      // Declared only in the WebWorker lib; this file compiles under both.
+      store = await (
+        file as unknown as {
+          createSyncAccessHandle(): Promise<StoreFileHandle>;
+        }
+      ).createSyncAccessHandle();
+    }
+    const s = active();
+    s.closeStore();
+    if (reset) store.truncate(0);
+    s.openStore(store);
+    return { files: s.kb.stats().files };
+  },
+  /** Write the KB's changes since the last call back to the opened store. */
+  persist(): { ok: true } {
+    active().persist();
     return { ok: true };
   },
 
