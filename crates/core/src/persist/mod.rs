@@ -47,7 +47,7 @@ pub(crate) use file::{FileBackend, FileStore};
 /// incompatible change to any persisted cache's serialized shape; a mismatched
 /// stamp means "ignore the persisted blobs and rebuild from a cold load".
 #[cfg(any(feature = "persist", feature = "file-store"))]
-pub(crate) const FORMAT_VERSION: u64 = 12;
+pub(crate) const FORMAT_VERSION: u64 = 13;
 
 /// The record store a knowledge base is attached to.
 #[cfg(any(feature = "persist", feature = "file-store"))]

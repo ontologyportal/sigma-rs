@@ -548,6 +548,11 @@ mod round_trip_tests {
             let fido = syn.sym_id("Fido").expect("Fido interned");
             assert_eq!(kb.occurrences_of(fido).len(), 1);
             assert_eq!(syn.occurrences.entries().loaded_len(), 1);
+            assert_eq!(
+                syn.source.entries().loaded_len(),
+                1,
+                "positions are read off the one formula that mentions Fido"
+            );
 
             // A sentence decoded on demand shares the symbol table's names.
             let sid = kb.lookup("(subclass Dog Animal)")[0];
@@ -561,6 +566,7 @@ mod round_trip_tests {
 
             let roots = kb.file_roots("p.kif");
             assert_eq!(roots.len(), 3);
+            let loaded = syn.source.entries().loaded_len();
             let span = kb
                 .layer
                 .semantic
@@ -568,10 +574,9 @@ mod round_trip_tests {
                 .source_span(roots[0])
                 .expect("root has a source span");
             assert_eq!(&*span.file, "p.kif");
-            assert_eq!(
-                kb.layer.semantic.syntactic.source.entries().loaded_len(),
-                1,
-                "one lookup loads one formula"
+            assert!(
+                syn.source.entries().loaded_len() <= loaded + 1,
+                "one lookup loads at most one formula"
             );
 
             // Drop Rex, add Spot; only that delta should need writing back.

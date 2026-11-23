@@ -172,13 +172,7 @@ impl<L: crate::layer::TopLayer> KnowledgeBase<L> {
         let Some(name) = syntactic.sym_name(id) else {
             return Vec::new();
         };
-        let mut occs: Vec<crate::types::Occurrence> = syntactic
-            .occurrences
-            .get(&name.name().to_string())
-            .unwrap_or_default()
-            .iter()
-            .cloned()
-            .collect();
+        let mut occs = syntactic.occurrences_of(&name.name());
         occs.sort_by(|a, b| {
             a.span
                 .file
