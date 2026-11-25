@@ -891,15 +891,37 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
     /// until `visit` returns `false`.
     fn scan_cold_only(&self, mut visit: impl FnMut(K, V, &[u8]) -> bool) {
         let Some(cold) = self.cold.get() else { return };
-        cold.scan(|bytes| {
+        let live = |bytes: &[u8]| {
             let key = cold.must((cold.codec.decode_key)(bytes));
-            if self.map.contains_key(&key) || cold.dead.contains(&key) {
-                return true;
+            !(self.map.contains_key(&key) || cold.dead.contains(&key))
+        };
+        if cold.spilling().is_none() {
+            cold.scan(|bytes| {
+                if !live(bytes) {
+                    return true;
+                }
+                let (key, value) = cold.must((cold.codec.decode)(bytes));
+                visit(key, value, bytes)
+            });
+            return;
+        }
+        // Completing a spilled entry reads its change records, and a store
+        // may not allow a read while its scan is open (LMDB allows one read
+        // transaction per thread), so the scan only gathers the rows.
+        let mut rows: Vec<Vec<u8>> = Vec::new();
+        cold.scan(|bytes| {
+            if live(bytes) {
+                rows.push(bytes.to_vec());
             }
-            let (key, value) = cold.must((cold.codec.decode)(bytes));
-            let value = cold.completed(&key, value);
-            visit(key, value, bytes)
+            true
         });
+        for bytes in rows {
+            let (key, value) = cold.must((cold.codec.decode)(&bytes));
+            let value = cold.completed(&key, value);
+            if !visit(key, value, &bytes) {
+                break;
+            }
+        }
     }
 
     /// Write this cache's entries to `backend` as records in `table`.

@@ -330,6 +330,36 @@ mod round_trip_tests {
     }
 
     #[test]
+    fn reopened_lmdb_kb_clones_its_cold_entries() {
+        let dir = tmp_dir("kb-clone");
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            let mut kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("open new DB");
+            let r = kb.reload_kif(
+                "(subclass Dog Animal)\n(instance Fido Dog)",
+                &std::path::PathBuf::from("rt.kif"),
+                "s1",
+            );
+            assert!(r.ok, "ingest failed: {:?}", r.diagnostics);
+            kb.make_session_axiomatic("s1").expect("promote");
+            kb.persist().expect("persist to LMDB");
+        }
+        {
+            let kb = KnowledgeBase::<TranslationLayer>::open(&dir, None).expect("reopen DB");
+            let clone = kb.snapshot_clone().expect("clone a reopened KB");
+            let syn = &clone.layer.semantic.syntactic;
+            assert_eq!(syn.root_sids().len(), 2, "clone carries the stored roots");
+            assert_eq!(
+                syn.occurrences_of("Dog").len(),
+                2,
+                "clone carries occurrences"
+            );
+            assert_eq!(clone.sine_axiom_count(), 2, "clone carries the SInE index");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn file_origin_round_trips_through_lmdb() {
         use crate::types::{FileOrigin, LocalProvenance};
 
