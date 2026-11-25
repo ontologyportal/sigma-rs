@@ -67,6 +67,11 @@ fn a_small_commit_costs_in_proportion_to_itself_not_to_the_store() {
         io.bytes_read - before.bytes_read
     );
     assert!(io.syncs - before.syncs <= 4);
+    assert_eq!(
+        io.dir_syncs - before.dir_syncs,
+        1,
+        "one directory sync a commit"
+    );
 }
 
 #[test]

@@ -115,6 +115,8 @@ struct Merge {
 struct Writing {
     /// The manifest slot holding the current state.
     slot: usize,
+    /// Which manifest slots exist with a durable name.
+    slots: [bool; 2],
     merge: Option<Merge>,
     /// Set by [`Store::compact`]: the next merge takes every run.
     compact: bool,
@@ -234,6 +236,10 @@ impl Store {
                 (manifest, 0)
             }
         };
+        // Names a crashed process created may not be durable yet.
+        dir.sync_dir()?;
+        let present = dir.list()?;
+        let slots = manifest::SLOTS.map(|slot| present.iter().any(|name| name == slot));
 
         let runs = manifest
             .runs
@@ -266,6 +272,7 @@ impl Store {
             version: RwLock::new(Arc::new(Version { manifest, runs })),
             writing: Mutex::new(Writing {
                 slot,
+                slots,
                 merge: None,
                 compact: false,
             }),
@@ -308,7 +315,13 @@ impl Store {
             })
             .collect();
         let slot = 1 - writing.slot;
+        // The files the manifest names must outlast a crash before it does.
+        self.dir.sync_dir()?;
         manifest.write(&*self.dir, slot)?;
+        if !writing.slots[slot] {
+            self.dir.sync_dir()?;
+            writing.slots[slot] = true;
+        }
         writing.slot = slot;
         *self.version.write().unwrap_or_else(|e| e.into_inner()) =
             Arc::new(Version { manifest, runs });
@@ -639,7 +652,8 @@ impl Store {
         drop((inputs, version));
         for (number, name) in gone {
             self.context.forget(number);
-            self.dir.remove(&name)?;
+            // The merge is in place; a file left behind goes at open.
+            let _ = self.dir.remove(&name);
         }
         Ok(())
     }
@@ -943,6 +957,10 @@ impl<'s> Batch<'s> {
 
     /// Make every change in the batch durable and visible.  A batch with no
     /// changes writes nothing.
+    ///
+    /// On an error the open store still shows the state before the batch,
+    /// but the batch may have reached the disk: a crash can leave either
+    /// state behind.
     pub fn commit(mut self) -> Result<()> {
         let store = self.store;
         let mut writing = store.writing();
@@ -1020,17 +1038,21 @@ impl<'s> Batch<'s> {
         runs.extend(version.runs.iter().cloned());
         drop(version);
         if let Err(e) = store.install(&mut writing, manifest, runs) {
-            if let Some(run) = run {
-                let _ = store.dir.remove(&run.name);
-            }
+            // The manifest may have reached the disk all the same, so the
+            // files it names stay; whichever are left unnamed go at open.
+            self.pack_name = None;
             return Err(e);
         }
         self.installed = true;
 
+        // The commit is durable and visible: what follows only tidies up.
+        // A failed merge is abandoned and owed again by the next commit, and
+        // a file left behind is removed when the store next opens.
         for number in emptied {
-            store.dir.remove(&blob_name(number))?;
+            let _ = store.dir.remove(&blob_name(number));
         }
-        store.merge_after_commit(&mut writing)
+        let _ = store.merge_after_commit(&mut writing);
+        Ok(())
     }
 }
 

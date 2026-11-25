@@ -6,7 +6,7 @@
 //! backed by `std::fs`, by a browser's origin-private file system, or by
 //! memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::{Error, Result};
@@ -23,6 +23,12 @@ pub trait Dir: Send + Sync + 'static {
     fn remove(&self, name: &str) -> Result<()>;
     /// The names of every file present.
     fn list(&self) -> Result<Vec<String>>;
+    /// Make the names of the files created so far durable, so a crash
+    /// cannot lose a file whose bytes were synced.  Nothing to do where a
+    /// name is durable as soon as the file is created.
+    fn sync_dir(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// A file being written from start to end.
@@ -50,7 +56,8 @@ pub trait ReadFile: Send + Sync {
 /// What a simulated crash does to bytes that were appended but not synced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsynced {
-    /// They are all lost.
+    /// They are all lost, and so is every file created since the
+    /// directory was last synced.
     Lost,
     /// They all survive.
     Kept,
@@ -71,6 +78,8 @@ pub struct IoCounts {
     pub bytes_appended: u64,
     /// `sync` calls.
     pub syncs: u64,
+    /// `sync_dir` calls.
+    pub dir_syncs: u64,
     /// `read_at` calls.
     pub reads: u64,
     /// Bytes read.
@@ -79,9 +88,10 @@ pub struct IoCounts {
 
 impl IoCounts {
     /// Operations that change the directory: creates, removes, appends and
-    /// syncs.  These are the points at which a write can be interrupted.
+    /// both kinds of sync.  These are the points at which a write can be
+    /// interrupted.
     pub fn mutations(&self) -> u64 {
-        self.creates + self.removes + self.appends + self.syncs
+        self.creates + self.removes + self.appends + self.syncs + self.dir_syncs
     }
 }
 
@@ -97,9 +107,14 @@ pub struct MemDir {
 #[derive(Default)]
 struct State {
     files: BTreeMap<String, Arc<Mutex<FileData>>>,
+    /// Names that survive a crash: present at the last `sync_dir`.
+    /// Replacing a file keeps its name.
+    durable: BTreeSet<String>,
     io: IoCounts,
     /// Mutating operations still allowed before failures begin.
     allowed: Option<u64>,
+    /// Whether only the one operation after `allowed` fails.
+    once: bool,
     failed: bool,
 }
 
@@ -133,7 +148,18 @@ impl MemDir {
     /// that fails with an I/O error, and so does every operation from then
     /// on, reads included.
     pub fn fail_after(&self, mutations: u64) {
-        locked(&self.state).allowed = Some(mutations);
+        let mut state = locked(&self.state);
+        state.allowed = Some(mutations);
+        state.once = false;
+    }
+
+    /// Let `mutations` more mutating operations succeed and fail the one
+    /// after that, as a disk reporting one I/O error would.  Every operation
+    /// after it succeeds.
+    pub fn fail_once(&self, mutations: u64) {
+        let mut state = locked(&self.state);
+        state.allowed = Some(mutations);
+        state.once = true;
     }
 
     /// A separate directory holding what would be on disk had the process
@@ -141,9 +167,10 @@ impl MemDir {
     /// says.  The copy counts from zero and does not fail.
     pub fn crashed(&self, unsynced: Unsynced) -> MemDir {
         let state = locked(&self.state);
-        let files = state
+        let files: BTreeMap<String, Arc<Mutex<FileData>>> = state
             .files
             .iter()
+            .filter(|(name, _)| unsynced != Unsynced::Lost || state.durable.contains(*name))
             .map(|(name, data)| {
                 let data = locked(data);
                 let keep = match unsynced {
@@ -160,6 +187,7 @@ impl MemDir {
             .collect();
         MemDir {
             state: Arc::new(Mutex::new(State {
+                durable: files.keys().cloned().collect(),
                 files,
                 ..State::default()
             })),
@@ -224,7 +252,8 @@ impl MemDir {
         }
         match state.allowed {
             Some(0) => {
-                state.failed = true;
+                state.allowed = None;
+                state.failed = !state.once;
                 return Err(injected());
             }
             Some(left) => state.allowed = Some(left - 1),
@@ -272,11 +301,19 @@ impl Dir for MemDir {
         let mut state = self.mutate()?;
         state.io.removes += 1;
         state.files.remove(name);
+        state.durable.remove(name);
         Ok(())
     }
 
     fn list(&self) -> Result<Vec<String>> {
         Ok(self.read()?.files.keys().cloned().collect())
+    }
+
+    fn sync_dir(&self) -> Result<()> {
+        let mut state = self.mutate()?;
+        state.io.dir_syncs += 1;
+        state.durable = state.files.keys().cloned().collect();
+        Ok(())
     }
 }
 
@@ -383,6 +420,11 @@ impl Dir for FsDir {
         }
         Ok(names)
     }
+
+    #[cfg(unix)]
+    fn sync_dir(&self) -> Result<()> {
+        Ok(std::fs::File::open(&self.path)?.sync_all()?)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -437,12 +479,47 @@ mod tests {
         let mut file = dir.create("f").unwrap();
         file.append(b"synced").unwrap();
         file.sync().unwrap();
+        dir.sync_dir().unwrap();
         file.append(b"1234").unwrap();
         assert_eq!(dir.crashed(Unsynced::Lost).file_len("f"), Some(6));
         assert_eq!(dir.crashed(Unsynced::Torn).file_len("f"), Some(8));
         assert_eq!(dir.crashed(Unsynced::Kept).file_len("f"), Some(10));
-        assert_eq!(dir.io().mutations(), 4);
+        assert_eq!(dir.io().mutations(), 5);
         assert_eq!(dir.crashed(Unsynced::Kept).io(), IoCounts::default());
+    }
+
+    #[test]
+    fn a_crash_loses_a_file_created_since_the_directory_was_synced() {
+        let dir = MemDir::new();
+        let mut kept = dir.create("kept").unwrap();
+        kept.sync().unwrap();
+        dir.sync_dir().unwrap();
+        let mut new = dir.create("new").unwrap();
+        new.append(b"x").unwrap();
+        new.sync().unwrap();
+        dir.create("kept").unwrap();
+        let lost = dir.crashed(Unsynced::Lost);
+        assert_eq!(
+            lost.list().unwrap(),
+            ["kept"],
+            "a replaced file keeps its name"
+        );
+        assert_eq!(dir.crashed(Unsynced::Kept).list().unwrap(), ["kept", "new"]);
+        assert_eq!(lost.crashed(Unsynced::Lost).list().unwrap(), ["kept"]);
+        dir.sync_dir().unwrap();
+        assert_eq!(dir.crashed(Unsynced::Lost).file_len("new"), Some(1));
+    }
+
+    #[test]
+    fn a_single_failure_leaves_later_operations_working() {
+        let dir = MemDir::new();
+        let mut file = dir.create("f").unwrap();
+        dir.fail_once(1);
+        file.append(b"a").unwrap();
+        assert!(file.sync().is_err());
+        file.sync().unwrap();
+        assert_eq!(dir.list().unwrap(), ["f"]);
+        dir.remove("f").unwrap();
     }
 
     #[test]
@@ -488,6 +565,7 @@ mod tests {
         file.append(b"hello ").unwrap();
         file.append(b"world").unwrap();
         file.sync().unwrap();
+        dir.sync_dir().unwrap();
         let reader = dir.open("f").unwrap();
         assert_eq!(reader.len().unwrap(), 11);
         let mut buf = [0; 5];

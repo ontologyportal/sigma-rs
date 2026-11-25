@@ -89,11 +89,12 @@ fn interrupted_everywhere(options: &Options, step: impl Fn(&Store) -> sigmakee_r
         dir.fail_after(allowed);
         let outcome = step(&store);
         drop(store);
-        assert_eq!(
-            outcome.is_ok(),
-            allowed == mutations,
-            "interrupted after {allowed} of {mutations}"
-        );
+        if allowed == mutations {
+            assert!(
+                outcome.is_ok(),
+                "uninterrupted after {allowed} of {mutations}"
+            );
+        }
 
         for unsynced in [Unsynced::Lost, Unsynced::Kept, Unsynced::Torn] {
             let what =
@@ -127,6 +128,83 @@ fn interrupted_everywhere(options: &Options, step: impl Fn(&Store) -> sigmakee_r
             );
         }
     }
+}
+
+/// Fail each mutating operation of `step` in turn, once, as a disk reporting
+/// a single I/O error would, with every later operation succeeding.  The
+/// open store must show exactly what the outcome says, a crash right after
+/// must leave a store that opens, and the store must take further commits.
+fn one_failure_everywhere(options: &Options, step: impl Fn(&Store) -> sigmakee_rs_lsm::Result<()>) {
+    let (before, after, mutations) = {
+        let dir = MemDir::new();
+        let store = base(&dir, options);
+        let before = state_of(&store);
+        let start = dir.io().mutations();
+        step(&store).expect("the uninterrupted step succeeds");
+        (before, state_of(&store), dir.io().mutations() - start)
+    };
+
+    for failed in 0..mutations {
+        let what = format!("operation {failed} of {mutations} failed");
+        let dir = MemDir::new();
+        let store = base(&dir, options);
+        dir.fail_once(failed);
+        let outcome = step(&store);
+        let seen = state_of(&store);
+        match &outcome {
+            Ok(()) => assert_eq!(seen, after, "a reported commit is visible, {what}"),
+            Err(_) => assert_eq!(seen, before, "a failed commit changes nothing, {what}"),
+        }
+
+        for unsynced in [Unsynced::Lost, Unsynced::Kept, Unsynced::Torn] {
+            let left = dir.crashed(unsynced);
+            let reopened = Store::open(Arc::new(left), options.clone())
+                .unwrap_or_else(|e| panic!("reopen after {what}, unsynced {unsynced:?}: {e}"));
+            let found = state_of(&reopened);
+            assert!(
+                found == before || found == after,
+                "neither the old nor the new state after {what}, unsynced {unsynced:?}"
+            );
+            if outcome.is_ok() {
+                assert_eq!(
+                    found, after,
+                    "a reported commit is durable, {what}, {unsynced:?}"
+                );
+            }
+        }
+
+        let mut batch = store.begin().unwrap();
+        batch.put("t", b"next", b"ok").unwrap();
+        batch
+            .commit()
+            .unwrap_or_else(|e| panic!("the next commit after {what}: {e}"));
+        drop(store);
+        let store = open(&dir.crashed(Unsynced::Lost), options);
+        assert_eq!(
+            store.get("t", b"next").unwrap().as_deref(),
+            Some(&b"ok"[..]),
+            "the next commit is durable after {what}"
+        );
+    }
+}
+
+#[test]
+fn a_commit_with_one_failed_operation_reports_what_it_did() {
+    let options = Options {
+        inline_merge: false,
+        ..small()
+    };
+    one_failure_everywhere(&options, change);
+}
+
+#[test]
+fn a_commit_that_merges_with_one_failed_operation_reports_what_it_did() {
+    let options = Options {
+        merge_fan_in: 2,
+        max_runs: 2,
+        ..small()
+    };
+    one_failure_everywhere(&options, change);
 }
 
 #[test]
