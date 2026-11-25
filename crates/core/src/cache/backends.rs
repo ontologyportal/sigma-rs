@@ -839,9 +839,10 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
             self.name
         );
         cold.members = self.members;
+        // A store that creates tables on first use must create them now, not
+        // in the middle of a later write-back, which reads both.
+        cold.must(cold.records.get_record(cold.table, &[0]));
         if cold.spilling().is_some() {
-            // A store that creates tables on first use must create this one
-            // now, not in the middle of a later write-back.
             cold.must(cold.records.get_record(&cold.delta_table, &[0]));
         }
         let _ = self.cold.set(cold);
@@ -2615,6 +2616,57 @@ mod tests {
         assert_eq!(head(&backend, 7).map(|h| h.deltas), Some(0));
         assert_eq!(change_rows(&backend), 1);
         assert_eq!(*sets(&backend).get(&7).expect("entry"), expected);
+    }
+
+    /// Folding reads the entry's base record while the write-back's own write
+    /// transaction is open, which must not need a second one.
+    #[cfg(feature = "persist")]
+    #[test]
+    fn folding_into_a_reopened_lmdb_store_does_not_deadlock() {
+        use crate::persist::{backend::LmdbBackend, LmdbEnv};
+
+        let dir = std::env::temp_dir().join(format!("sigma_fold_reopen_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open_sets = |env: &Arc<LmdbEnv>| -> EntryCache<u32, Set> {
+            let cache = EntryCache::new(&CacheConfig::default(), "test").with_members();
+            let records: Arc<dyn RecordSource> = env.clone();
+            cache.attach_cold(ColdTier::new(records, SETS, set_codec(), cache.config()));
+            cache
+        };
+        let flush = |cache: &EntryCache<u32, Set>, env: &LmdbEnv| {
+            let mut backend = LmdbBackend::new(env);
+            backend.put("other cache", b"blob").expect("put blob");
+            cache
+                .write_records(&mut backend, SETS, &set_codec())
+                .expect("write records");
+            backend.commit().expect("commit");
+            cache.mark_clean();
+        };
+        {
+            let env = Arc::new(LmdbEnv::open(&dir).expect("open"));
+            let cache = open_sets(&env);
+            cache.update(7, Arc::new((0..LARGE).collect()));
+            flush(&cache, &env);
+        }
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let fold_dir = dir.clone();
+        std::thread::spawn(move || {
+            let env = Arc::new(LmdbEnv::open(&fold_dir).expect("reopen"));
+            let cache = open_sets(&env);
+            for m in 0..LARGE {
+                cache.add_member(7, 2_000_000 + m);
+            }
+            assert_eq!(cache.loaded_len(), 0, "the entry was not loaded");
+            flush(&cache, &env);
+            let set = open_sets(&env).get(&7).expect("entry");
+            let _ = done.send(set.len());
+        });
+        let len = finished
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("folding a change into a reopened store hung or panicked");
+        assert_eq!(len, 2 * LARGE as usize);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
