@@ -39,6 +39,10 @@ export interface StoreDirHandle {
     read(file: number, buffer: Uint8Array, at: number): void;
     /** Release a number returned by `create` or `open`. */
     close(file: number): void;
+    /** Make the names of the files created so far durable, so a crash
+     *  cannot lose a file whose bytes were synced.  Optional: leave it out
+     *  where a name is durable as soon as the file is created. */
+    syncDir?(): void;
 }
 "#;
 
@@ -71,6 +75,8 @@ extern "C" {
     ) -> std::result::Result<(), JsValue>;
     #[wasm_bindgen(method, catch)]
     fn close(this: &StoreDirHandle, file: f64) -> std::result::Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = syncDir)]
+    fn sync_dir(this: &StoreDirHandle) -> std::result::Result<(), JsValue>;
 }
 
 thread_local! {
@@ -152,6 +158,18 @@ impl Dir for JsStoreDir {
 
     fn list(&self) -> Result<Vec<String>> {
         with(self.0, StoreDirHandle::list)
+    }
+
+    fn sync_dir(&self) -> Result<()> {
+        with(self.0, |dir| {
+            let syncs = js_sys::Reflect::get(dir, &JsValue::from_str("syncDir"))
+                .is_ok_and(|method| method.is_function());
+            if syncs {
+                dir.sync_dir()
+            } else {
+                Ok(())
+            }
+        })
     }
 }
 

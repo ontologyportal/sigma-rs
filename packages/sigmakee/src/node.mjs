@@ -103,6 +103,16 @@ export function storeDir(path) {
       return next++;
     },
     remove: (name) => rmSync(join(path, name), { force: true }),
+    syncDir() {
+      // Windows cannot open a directory as a file; its names need no sync.
+      if (process.platform === "win32") return;
+      const fd = openSync(path, "r");
+      try {
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    },
     append(id, bytes) {
       const f = file(id);
       f.size += writeSync(f.fd, bytes, 0, bytes.length, f.size);
