@@ -168,17 +168,22 @@ KB queries and theorem proofs. Enable this feature if you plan to use
 SigmaKEE in a persistent space where loading from a KIF file occurs
 once and changes are incremental.
 
-### `file-store`
+### `lsm-store`
 
-This is not a default feature. Enable it with `--features "file-store"`.
+This is not a default feature. Enable it with `--features "lsm-store"`.
 
-Keeps the KB in a single file through any random-access file you supply
-(the `StoreFile` trait), using the pure-Rust `redb` database. It serves
-targets LMDB cannot reach, chiefly `wasm32`, where the browser provides
-the file. `KnowledgeBase::open_file` attaches a KB to such a file,
-`persist` writes changes back, and `close_store` releases it. As with
-`persist`, sentences are read from the file on demand, so a large KB
-reopens without being loaded into memory first.
+Keeps the KB in a directory of append-only files through any directory you
+supply (the `lsm::Dir` trait), using the pure-Rust `sigmakee-rs-lsm` engine
+in `crates/lsm`. It serves targets LMDB cannot reach, chiefly `wasm32`,
+where the browser provides the files. `KnowledgeBase::open_dir` attaches a
+KB to such a directory, `persist` writes changes back as new files, and
+`close_store` releases it. As with `persist`, sentences are read from the
+store on demand, so a large KB reopens without being loaded into memory
+first.
+
+LMDB stays the native default: it reads faster. A `sumo` built with
+`--features lsm-store` uses this store for `--db` when `SIGMAKEE_STORE=lsm`
+is set, which is meant for comparing the two.
 
 ### `cnf`
 

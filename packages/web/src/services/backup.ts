@@ -15,8 +15,9 @@ import { useBootStore } from "../stores/boot";
 import { downloadBlob } from "../utils/format";
 
 // The KB store is a cache the next boot rebuilds, can run to gigabytes, and
-// is held open by the worker; it stays out of the archive.
-const KB_STORE_PATH = "sumo-cache/kb.store";
+// is held open by the worker; it stays out of the archive. The second path
+// is the single file it was kept in before it became a directory.
+const KB_STORE_PATHS = ["sumo-cache/kb.lsm", "sumo-cache/kb.store"];
 
 interface Entry {
   path: string;
@@ -31,11 +32,11 @@ async function walk(
 ): Promise<void> {
   for await (const [name, handle] of dir.entries()) {
     const path = prefix ? `${prefix}/${name}` : name;
+    if (KB_STORE_PATHS.includes(path)) continue;
     if (handle.kind === "directory") {
       await walk(handle as FileSystemDirectoryHandle, path, out);
       continue;
     }
-    if (path === KB_STORE_PATH) continue;
     try {
       const file = await (handle as FileSystemFileHandle).getFile();
       out.push({ path, bytes: new Uint8Array(await file.arrayBuffer()) });

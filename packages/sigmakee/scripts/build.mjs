@@ -230,7 +230,14 @@ if (engine.fingerprint !== engineIdentity().fingerprint)
     "Engine sources changed during the WASM build; rebuild before publishing.",
   );
 writeFileSync(join(OUT_DIR, "build-info.json"), JSON.stringify(engine) + "\n");
-for (const f of ["sdk.mjs", "sdk.d.ts", "node.mjs", "node.d.ts"]) {
+for (const f of [
+  "sdk.mjs",
+  "sdk.d.ts",
+  "node.mjs",
+  "node.d.ts",
+  "opfs.mjs",
+  "opfs.d.ts",
+]) {
   copyFileSync(join(PKG_DIR, "src", f), join(OUT_DIR, f));
 }
 if (existsSync(join(WORKSPACE_ROOT, "LICENSE"))) {

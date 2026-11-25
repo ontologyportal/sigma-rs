@@ -36,6 +36,10 @@ ask = ["sigmakee-rs-sdk/ask", "sigmakee-rs-sdk/native-prover"]
 # and native-proof binding extraction.
 integrated-prover = ["ask", "sigmakee-rs-sdk/integrated-vampire"]
 
+# Experimental: compile in the directory record store.  `SIGMAKEE_STORE=lsm`
+# then keeps `--db` in it instead of LMDB.
+lsm-store = ["sigmakee-rs-sdk/lsm-store"]
+
 # The strategy-sweep subcommand: un-migrated, still drives the core crate
 # directly (the only remaining direct core dependency).  Off by default —
 # its dispatch arm predates the Session migration.

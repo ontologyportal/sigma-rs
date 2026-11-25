@@ -3,8 +3,8 @@
  * `Session` / `Source` / `Backend` / `Config` for the browser.
  */
 import { Config, Session as WasmSession } from "./engine";
-import type { StoreFileHandle } from "./engine";
-export type { StoreFileHandle } from "./engine";
+import type { StoreDirHandle, StoreFileHandle } from "./engine";
+export type { StoreDirHandle, StoreFileHandle } from "./engine";
 
 export { Config };
 /** The raw wasm binding behind {@link Session.kb}. */
@@ -765,7 +765,14 @@ export class Session {
    * Native backend only.
    */
   openStore(file: StoreFileHandle): void;
-  /** Detach from the opened store, leaving this session empty. Required before the file is truncated, closed or reopened. */
+  /**
+   * Replace this session with the store kept in `dir` and stay attached to
+   * it; sentences are read on demand and a save writes only what changed.
+   * `dir` is `(await opfsStoreDir(handle)).dir` from `sigmakee/opfs` or
+   * `storeDir(path)` from `sigmakee/node`. Native backend only.
+   */
+  openStoreDir(dir: StoreDirHandle): void;
+  /** Detach from the opened store, leaving this session empty. Required before the store's files are closed or reopened. */
   closeStore(): void;
   /** Write every change since the last `persist` back to the opened store. */
   persist(): void;

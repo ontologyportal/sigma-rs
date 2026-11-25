@@ -324,6 +324,8 @@ pub(crate) enum PersistenceEngine<'a> {
     Lmdb(LmdbBackend<'a>),
     #[cfg(feature = "file-store")]
     File(Box<super::FileBackend<'a>>),
+    #[cfg(feature = "lsm-store")]
+    Lsm(Box<super::LsmBackend<'a>>),
 }
 
 #[allow(dead_code)]
@@ -352,6 +354,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Lmdb(l) => l.put_with(key, len, write),
             #[cfg(feature = "file-store")]
             Self::File(f) => f.put_with(key, len, write),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(l) => l.put_with(key, len, write),
         }
     }
     fn get(&self, key: &str) -> DiagResult<Option<Vec<u8>>> {
@@ -362,6 +366,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Lmdb(l) => l.get(key),
             #[cfg(feature = "file-store")]
             Self::File(f) => f.get(key),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(l) => l.get(key),
         }
     }
     fn remove(&mut self, key: &str) -> DiagResult<()> {
@@ -372,6 +378,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Lmdb(l) => l.remove(key),
             #[cfg(feature = "file-store")]
             Self::File(f) => f.remove(key),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(l) => l.remove(key),
         }
     }
     fn put_record(&mut self, table: &str, key: &[u8], value: &[u8]) -> DiagResult<()> {
@@ -382,6 +390,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Lmdb(l) => l.put_record(table, key, value),
             #[cfg(feature = "file-store")]
             Self::File(f) => f.put_record(table, key, value),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(l) => l.put_record(table, key, value),
         }
     }
     fn delete_record(&mut self, table: &str, key: &[u8]) -> DiagResult<()> {
@@ -392,6 +402,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Lmdb(l) => l.delete_record(table, key),
             #[cfg(feature = "file-store")]
             Self::File(f) => f.delete_record(table, key),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(l) => l.delete_record(table, key),
         }
     }
     fn clear_records(&mut self, table: &str) -> DiagResult<()> {
@@ -402,6 +414,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Lmdb(l) => l.clear_records(table),
             #[cfg(feature = "file-store")]
             Self::File(f) => f.clear_records(table),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(l) => l.clear_records(table),
         }
     }
     fn commit(&mut self) -> DiagResult<()> {
@@ -412,6 +426,8 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Lmdb(l) => l.commit(),
             #[cfg(feature = "file-store")]
             Self::File(f) => f.commit(),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(l) => l.commit(),
         }
     }
 }

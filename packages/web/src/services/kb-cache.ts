@@ -3,8 +3,8 @@
  *
  * Boot's expensive work is re-fetching every 'sumo'-origin file over HTTP and
  * re-running ingest+promote+validate from scratch. The engine can keep its KB
- * in a file instead (session.openStore()/persist()), reading sentences from
- * it on demand; this cache pairs that store with a cached copy of each
+ * in a store directory instead (session.openStoreDir()/persist()), reading
+ * sentences from it on demand; this cache pairs that store with a cached copy of each
  * 'sumo' file's text
  * (needed for the Edit tab / file-size display, which read `constituents[i]
  * .text` regardless of how the KB itself got built) so a matching boot can
@@ -39,9 +39,10 @@ import { useWordNetStore } from "../stores/wordnet";
 
 const SUMO_CACHE_DIR = "sumo-cache";
 const SUMO_CACHE_META = "meta.json";
-const SUMO_CACHE_STORE = "kb.store";
-// The whole-KB snapshot this cache kept before the store; removed on save.
-const LEGACY_SNAPSHOT = "snapshot.bin";
+const SUMO_CACHE_STORE = "kb.lsm";
+// What this cache kept the KB in before the store directory: a whole-KB
+// snapshot, then a single store file. Removed on save.
+const LEGACY_STORES = ["snapshot.bin", "kb.store"];
 
 // Folded into the fingerprint. The store holds each constituent under its
 // engine name, which `engineFile` derives rather than `saved` recording -- so
@@ -261,9 +262,10 @@ async function save() {
       cachedText.set(name, text);
     }
     await call("persist");
-    await dir.removeEntry(LEGACY_SNAPSHOT).catch(() => {
-      /* already gone */
-    });
+    for (const legacy of LEGACY_STORES)
+      await dir.removeEntry(legacy).catch(() => {
+        /* already gone */
+      });
     const stale = Object.fromEntries(
       useKBStore()
         .constituents.filter((c) => c.stale)
@@ -322,8 +324,9 @@ export function installFlushOnHide(): () => void {
  *  exercises the change. */
 export async function clearCache(): Promise<void> {
   try {
-    // The store file is open in the worker and cannot be removed under it;
-    // without the metadata beside it the next boot rebuilds it from scratch.
+    // The store's files are open in the worker and cannot be removed under
+    // it; without the metadata beside it the next boot rebuilds it from
+    // scratch.
     const dir = await getSumoCacheDir();
     const names: string[] = [];
     for await (const name of dir.keys())

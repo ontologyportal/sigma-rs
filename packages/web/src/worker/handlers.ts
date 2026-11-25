@@ -40,8 +40,12 @@ import type {
   WordNetSense,
   WordNetMappingKind,
   Capped,
-  StoreFileHandle,
 } from "sigmakee/sdk";
+import {
+  opfsStoreDir,
+  removeOpfsStore,
+  type OpfsStoreDir,
+} from "sigmakee/opfs";
 import { WasmLsp } from "sigmakee";
 import { verifyReportSources, type ReportFile } from "../utils/auditReplay";
 import { AuditRecheckTracker, type RecheckTarget } from "../utils/auditReplay";
@@ -73,10 +77,24 @@ export interface ProverConfig {
 }
 
 let session: Session | null = null;
-// The OPFS file the session's KB lives in, once `openStore` has opened it.
-// The browser grants one open handle per file, so it is kept for the worker's
-// lifetime and handed to each session that replaces the last.
-let store: StoreFileHandle | null = null;
+// The OPFS directory the session's KB lives in, once `openStore` has opened
+// it. The browser grants one open handle per file, so the pool of handles is
+// kept for the worker's lifetime and handed to each session that replaces the
+// last.
+let store: OpfsStoreDir | null = null;
+let storeFolder: FileSystemDirectoryHandle | null = null;
+
+// Files a save may need beyond those the store already holds: its new run,
+// its blobs, and the output of a merge.
+const SPARE_STORE_FILES = 8;
+
+/** Delete the store's contents and reopen its (now empty) directory. */
+async function emptyStore(): Promise<void> {
+  if (!store || !storeFolder) return;
+  store.close();
+  await removeOpfsStore(storeFolder);
+  store = await opfsStoreDir(storeFolder);
+}
 // Language-server facade over the SAME knowledge base as `session` (the
 // shared-KB seam: `new WasmLsp(active().kb)` clones the KB Arc). Lazily
 // (re)built by the `lsp` handler, dropped whenever the session is replaced.
@@ -194,16 +212,14 @@ export const handlers = {
     return { symbols: sumoSymbols() };
   },
   // Drop the session and start fresh (the page re-ingests every constituent).
-  newSession(): { ok: true } {
+  async newSession(): Promise<{ ok: true }> {
     recheck = null;
     recheckRevision++;
     // The store must be released before it is emptied for the new session.
     if (store) session?.closeStore();
+    await emptyStore();
     session = newSession();
-    if (store) {
-      store.truncate(0);
-      session.openStore(store);
-    }
+    if (store) session.openStoreDir(store.dir);
     return { ok: true };
   },
 
@@ -277,12 +293,12 @@ export const handlers = {
   },
 
   /**
-   * Put the session's KB in the OPFS file `dir/name` (the page's boot cache,
-   * see services/kb-cache.ts) and report how many source files it holds.
-   * `reset` empties the file first. Sentences are then read from the file on
-   * demand. Rejects when the file cannot be opened for writing -- OPFS
-   * unavailable, or another tab already holds it -- leaving the session in
-   * memory only.
+   * Put the session's KB in the OPFS directory `dir/name` (the page's boot
+   * cache, see services/kb-cache.ts) and report how many source files it
+   * holds. `reset` empties the store first. Sentences are then read from it
+   * on demand. Rejects when the directory cannot be opened for writing --
+   * OPFS unavailable, or another tab already holds it -- leaving the session
+   * in memory only.
    */
   async openStore({
     dir,
@@ -298,22 +314,19 @@ export const handlers = {
     if (!store) {
       const root = await navigator.storage.getDirectory();
       const folder = await root.getDirectoryHandle(dir, { create: true });
-      const file = await folder.getFileHandle(name, { create: true });
-      // Declared only in the WebWorker lib; this file compiles under both.
-      store = await (
-        file as unknown as {
-          createSyncAccessHandle(): Promise<StoreFileHandle>;
-        }
-      ).createSyncAccessHandle();
+      storeFolder = await folder.getDirectoryHandle(name, { create: true });
+      store = await opfsStoreDir(storeFolder);
     }
     const s = active();
     s.closeStore();
-    if (reset) store.truncate(0);
-    s.openStore(store);
+    if (reset) await emptyStore();
+    s.openStoreDir(store.dir);
     return { files: s.kb.stats().files };
   },
   /** Write the KB's changes since the last call back to the opened store. */
-  persist(): { ok: true } {
+  async persist(): Promise<{ ok: true }> {
+    // The engine creates files synchronously, so they must exist beforehand.
+    await store?.reserve(SPARE_STORE_FILES);
     active().persist();
     return { ok: true };
   },

@@ -53,7 +53,7 @@ pub struct KnowledgeBase<L = TranslationLayer> {
     pub(crate) layer: L,
 
     /// The attached record store. None = purely in-memory.
-    #[cfg(any(feature = "persist", feature = "file-store"))]
+    #[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
     pub(in crate::kb) db: Option<crate::persist::Store>,
 
     /// Optional progress sink. When set, the KB's internal instrumentation
@@ -101,7 +101,7 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
     pub(in crate::kb) fn from_layer(layer: L) -> Self {
         Self {
             layer,
-            #[cfg(any(feature = "persist", feature = "file-store"))]
+            #[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
             db: None,
             progress: None,
         }

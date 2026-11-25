@@ -18,9 +18,8 @@ pub(crate) mod backend;
 mod env;
 #[cfg(feature = "file-store")]
 mod file;
-
-#[cfg(all(test, feature = "persist"))]
-mod key_layout_experiment;
+#[cfg(feature = "lsm-store")]
+mod lsm;
 
 // -- backend abstraction (always available) ---------------------------------
 pub(crate) use backend::{PersistenceBackend, RecordSource};
@@ -43,23 +42,29 @@ pub use file::StoreFile;
 #[cfg(feature = "file-store")]
 pub(crate) use file::{FileBackend, FileStore};
 
+// -- directory storage (lsm-store feature only) -----------------------------
+#[cfg(feature = "lsm-store")]
+pub(crate) use lsm::{LsmBackend, LsmStore};
+
 /// On-disk format revision shared by every record store.  Bump on an
 /// incompatible change to any persisted cache's serialized shape; a mismatched
 /// stamp means "ignore the persisted blobs and rebuild from a cold load".
-#[cfg(any(feature = "persist", feature = "file-store"))]
+#[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
 pub(crate) const FORMAT_VERSION: u64 = 13;
 
 /// The record store a knowledge base is attached to.
-#[cfg(any(feature = "persist", feature = "file-store"))]
+#[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
 #[derive(Clone)]
 pub(crate) enum Store {
     #[cfg(feature = "persist")]
     Lmdb(std::sync::Arc<LmdbEnv>),
     #[cfg(feature = "file-store")]
     File(std::sync::Arc<FileStore>),
+    #[cfg(feature = "lsm-store")]
+    Lsm(std::sync::Arc<LsmStore>),
 }
 
-#[cfg(any(feature = "persist", feature = "file-store"))]
+#[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
 impl Store {
     /// Read access to the store's records, for caches that page from it.
     pub(crate) fn records(&self) -> std::sync::Arc<dyn RecordSource> {
@@ -68,6 +73,8 @@ impl Store {
             Self::Lmdb(env) => env.clone(),
             #[cfg(feature = "file-store")]
             Self::File(store) => store.clone(),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(store) => store.clone(),
         }
     }
 
@@ -78,6 +85,8 @@ impl Store {
             Self::Lmdb(env) => PersistenceEngine::lmdb(env),
             #[cfg(feature = "file-store")]
             Self::File(store) => PersistenceEngine::File(Box::new(FileBackend::new(store))),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(store) => PersistenceEngine::Lsm(Box::new(LsmBackend::new(store))),
         }
     }
 }

@@ -50,6 +50,10 @@ pub(crate) use prover::saturate;
 pub(crate) mod persist;
 #[cfg(feature = "file-store")]
 pub use persist::StoreFile;
+/// The storage engine behind [`KnowledgeBase::open_dir`]; its `Dir` is what
+/// a caller supplies to keep a store in.
+#[cfg(feature = "lsm-store")]
+pub use sigmakee_rs_lsm as lsm;
 
 pub(crate) mod kb;
 pub(crate) use kb::progress::{profile_span, with_guard};

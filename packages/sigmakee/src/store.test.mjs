@@ -1,4 +1,4 @@
-// End-to-end check of the file store against a BUILT package: run the build
+// End-to-end check of the directory store against a BUILT package: run the build
 // first, or point SIGMAKEE_DIST at another build directory. Skipped when no
 // build is present.
 import assert from "node:assert/strict";
@@ -18,43 +18,64 @@ const KIF = `
 (instance Rex Dog)
 `;
 
-test("a persisted KB reopens from its store file", { skip: !built }, async () => {
-  const { init, Session, Source } = await import(join(dist, "sdk.mjs"));
-  const { storeFile } = await import(join(dist, "node.mjs"));
-  await init({ module_or_path: await readFile(join(dist, "engine_bg.wasm")) });
+test(
+  "persist without an opened store is an error",
+  { skip: !built },
+  async () => {
+    const { init, Session } = await import(join(dist, "sdk.mjs"));
+    await init({
+      module_or_path: await readFile(join(dist, "engine_bg.wasm")),
+    });
+    assert.throws(() => new Session().persist(), /no database is attached/);
+  },
+);
 
-  const dir = mkdtempSync(join(tmpdir(), "sigmakee-store-"));
-  const path = join(dir, "kb.store");
-  try {
-    const first = storeFile(path);
-    const writer = new Session();
-    writer.openStore(first);
-    const report = await writer.ingest(Source.kif(KIF, "dogs.kif"));
-    assert.deepEqual(report.errors, []);
-    writer.persist();
-    writer.closeStore();
-    first.close();
-    assert.ok(statSync(path).size > 0);
+test(
+  "a persisted KB reopens from its store directory",
+  { skip: !built },
+  async () => {
+    const { init, Session, Source } = await import(join(dist, "sdk.mjs"));
+    const { storeDir } = await import(join(dist, "node.mjs"));
+    await init({
+      module_or_path: await readFile(join(dist, "engine_bg.wasm")),
+    });
 
-    const second = storeFile(path);
-    const reader = new Session();
-    reader.openStore(second);
-    const hits = reader.search("loyal");
-    assert.deepEqual(
-      hits.map((h) => h.symbol),
-      ["Dog"],
-    );
-    assert.ok(reader.manpage("Rex"), "a term from the store resolves");
-    reader.closeStore();
-    assert.deepEqual(reader.search("loyal"), [], "a closed session is empty");
-    second.close();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+    const dir = mkdtempSync(join(tmpdir(), "sigmakee-store-dir-"));
+    try {
+      const first = storeDir(dir);
+      const writer = new Session();
+      writer.openStoreDir(first);
+      const report = await writer.ingest(Source.kif(KIF, "dogs.kif"));
+      assert.deepEqual(report.errors, []);
+      writer.persist();
+      writer.closeStore();
+      first.closeAll();
+      assert.ok(statSync(join(dir, "MANIFEST-A")).size > 0);
 
-test("persist without an opened store is an error", { skip: !built }, async () => {
-  const { init, Session } = await import(join(dist, "sdk.mjs"));
-  await init({ module_or_path: await readFile(join(dist, "engine_bg.wasm")) });
-  assert.throws(() => new Session().persist(), /no database is attached/);
-});
+      const second = storeDir(dir);
+      const reader = new Session();
+      reader.openStoreDir(second);
+      assert.deepEqual(
+        reader.search("loyal").map((h) => h.symbol),
+        ["Dog"],
+      );
+      assert.ok(reader.manpage("Rex"), "a term from the store resolves");
+      const more = await reader.ingest(
+        Source.kif("(instance Fido Dog)", "more.kif"),
+      );
+      assert.deepEqual(more.errors, []);
+      reader.persist();
+      reader.closeStore();
+      second.closeAll();
+
+      const third = storeDir(dir);
+      const again = new Session();
+      again.openStoreDir(third);
+      assert.ok(again.manpage("Fido"), "a later save is kept");
+      again.closeStore();
+      third.closeAll();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

@@ -103,6 +103,8 @@ pub use freshness::{
 pub use session::man::{
     parse_doc_spans, view_from_manpage, DocBlock, DocSpan, ManPageView, ReferenceSet, SignatureView,
 };
+#[cfg(feature = "lsm-store")]
+pub use sigmakee_rs_core::lsm;
 #[cfg(feature = "file-store")]
 pub use sigmakee_rs_core::StoreFile;
 pub use sigmakee_rs_core::{DynSink, LogLevel, ProgressEvent, ProgressSink};
