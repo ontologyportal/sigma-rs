@@ -14,7 +14,7 @@ use crate::layer::TopLayer;
 use crate::persist::LmdbEnv;
 use crate::persist::PersistenceEngine;
 #[cfg(any(feature = "persist", feature = "lsm-store"))]
-use crate::persist::Store;
+use crate::persist::{PersistenceBackend, Store};
 #[cfg(any(feature = "persist", feature = "lsm-store"))]
 use crate::progress::{DynSink, SinkGuard};
 use crate::semantics::SemanticLayer;
@@ -233,7 +233,12 @@ impl<L: TopLayer> KnowledgeBase<L> {
         self.layer.semantic().syntactic.sine_current(|_| ());
         let mut backend = store.backend();
         profile_span!(self, "persist: write caches to the store");
-        self.layer.flush_caches(&mut backend)
+        loop {
+            let written = self.layer.flush_caches(&mut backend);
+            if written.is_ok() || !backend.recover()? {
+                return written;
+            }
+        }
     }
 }
 
@@ -289,6 +294,33 @@ mod round_trip_tests {
             std::process::id()
         ));
         p
+    }
+
+    #[test]
+    fn persist_grows_a_full_map_and_writes_everything() {
+        let dir = tmp_dir("grow");
+        let _ = std::fs::remove_dir_all(&dir);
+        let kif: String = (0..2000)
+            .map(|i| format!("(subclass C{i} C{})\n", i + 1))
+            .collect();
+        {
+            let env = std::sync::Arc::new(LmdbEnv::open_small(&dir).expect("open"));
+            let floor = env.env.info().map_size;
+            let mut kb =
+                KnowledgeBase::<TranslationLayer>::open_from(None, Store::Lmdb(env.clone()), None)
+                    .expect("attach");
+            let r = kb.reload_kif(&kif, &std::path::PathBuf::from("grow.kif"), "s1");
+            assert!(r.ok, "ingest failed: {:?}", r.diagnostics);
+            kb.make_session_axiomatic("s1").expect("promote");
+            kb.persist().expect("persist through a full map");
+            let map = env.env.info().map_size;
+            assert!(map > floor, "the map grew past {floor}: {map}");
+        }
+        let env = std::sync::Arc::new(LmdbEnv::open_small(&dir).expect("reopen"));
+        let kb = KnowledgeBase::<TranslationLayer>::open_from(None, Store::Lmdb(env), None)
+            .expect("reattach");
+        assert_eq!(kb.layer.semantic.syntactic.root_sids().len(), 2000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

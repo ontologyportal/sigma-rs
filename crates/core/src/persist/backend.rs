@@ -71,6 +71,13 @@ pub(crate) trait PersistenceBackend {
     /// Make all staged writes durable atomically.  No-op for backends that
     /// write eagerly (e.g. the in-memory one).
     fn commit(&mut self) -> DiagResult<()>;
+    /// After a write or commit failed: drop what is staged and ready the
+    /// store to take it again, returning whether to repeat the whole write.
+    /// By default every failure is final.
+    #[cfg_attr(not(any(feature = "persist", feature = "lsm-store")), allow(dead_code))]
+    fn recover(&mut self) -> DiagResult<bool> {
+        Ok(false)
+    }
 }
 
 /// Shared, read-only access to the committed records of a keyed store.  A
@@ -202,10 +209,17 @@ impl PersistenceBackend for MemoryBackend {
 #[cfg(feature = "persist")]
 pub(crate) struct LmdbBackend<'a> {
     env: &'a super::LmdbEnv,
-    wtxn: Option<heed::RwTxn<'a>>,
+    wtxn: Option<super::env::Txn<'a, heed::RwTxn<'a>>>,
     /// Record tables this backend's transaction created; shared with the
     /// environment once it commits.
     created: HashMap<String, heed::Database<heed::types::Bytes, heed::types::Bytes>>,
+    /// The environment's writer lock, from the first write until the commit
+    /// or the drop.  Declared after `wtxn`, so the transaction ends first.
+    writing: Option<std::sync::MutexGuard<'a, ()>>,
+    /// A write or commit failed for want of room in the map.
+    map_full: bool,
+    /// Times [`PersistenceBackend::recover`] has grown the map.
+    grows: u32,
 }
 
 #[cfg(feature = "persist")]
@@ -216,7 +230,18 @@ impl<'a> LmdbBackend<'a> {
             env,
             wtxn: None,
             created: HashMap::new(),
+            writing: None,
+            map_full: false,
+            grows: 0,
         }
+    }
+
+    /// `result` as a diagnostic, noting a failure for want of map.
+    fn check<T>(&mut self, result: heed::Result<T>) -> DiagResult<T> {
+        if matches!(result, Err(heed::Error::Mdb(heed::MdbError::MapFull))) {
+            self.map_full = true;
+        }
+        Ok(result.map_err(Diagnostic::from)?)
     }
 
     /// The record table `name`, created if it does not exist yet -- inside
@@ -236,16 +261,21 @@ impl<'a> LmdbBackend<'a> {
             return self.env.table(name);
         }
         let env = self.env;
-        let db = env.create_table_in(self.wtxn()?, name)?;
+        let created = env.create_table_in(self.wtxn()?, name);
+        let db = self.check(created)?;
         self.created.insert(name.to_owned(), db);
         Ok(db)
     }
 
     fn wtxn(&mut self) -> DiagResult<&mut heed::RwTxn<'a>> {
         if self.wtxn.is_none() {
+            if self.writing.is_none() {
+                self.writing = Some(self.env.lock_writer());
+            }
+            self.env.make_room()?;
             self.wtxn = Some(self.env.write_txn()?);
         }
-        Ok(self.wtxn.as_mut().expect("opened above"))
+        Ok(&mut **self.wtxn.as_mut().expect("opened above"))
     }
 }
 
@@ -253,20 +283,17 @@ impl<'a> LmdbBackend<'a> {
 impl PersistenceBackend for LmdbBackend<'_> {
     fn put_with(&mut self, key: &str, len: usize, write: ValueWriter<'_>) -> DiagResult<()> {
         let caches = self.env.caches;
-        let wtxn = self.wtxn()?;
-        caches
-            .put_reserved(wtxn, key, len, |reserved| {
-                write(reserved)?;
-                if reserved.remaining() != 0 {
-                    return Err(std::io::Error::other(format!(
-                        "{key}: declared {len} bytes, left {} unwritten",
-                        reserved.remaining()
-                    )));
-                }
-                Ok(())
-            })
-            .map_err(Diagnostic::from)?;
-        Ok(())
+        let written = caches.put_reserved(self.wtxn()?, key, len, |reserved| {
+            write(reserved)?;
+            if reserved.remaining() != 0 {
+                return Err(std::io::Error::other(format!(
+                    "{key}: declared {len} bytes, left {} unwritten",
+                    reserved.remaining()
+                )));
+            }
+            Ok(())
+        });
+        self.check(written)
     }
     fn get(&self, key: &str) -> DiagResult<Option<Vec<u8>>> {
         let caches = self.env.caches;
@@ -278,37 +305,51 @@ impl PersistenceBackend for LmdbBackend<'_> {
         };
         match &self.wtxn {
             Some(wtxn) => read(wtxn),
-            None => read(&self.env.read_txn()?),
+            None => read(&*self.env.read_txn()?),
         }
     }
     fn remove(&mut self, key: &str) -> DiagResult<()> {
         let caches = self.env.caches;
-        caches.delete(self.wtxn()?, key).map_err(Diagnostic::from)?;
-        Ok(())
+        let removed = caches.delete(self.wtxn()?, key);
+        self.check(removed).map(drop)
     }
     fn put_record(&mut self, table: &str, key: &[u8], value: &[u8]) -> DiagResult<()> {
         let db = self.table(table)?;
-        db.put(self.wtxn()?, key, value).map_err(Diagnostic::from)?;
-        Ok(())
+        let written = db.put(self.wtxn()?, key, value);
+        self.check(written)
     }
     fn delete_record(&mut self, table: &str, key: &[u8]) -> DiagResult<()> {
         let db = self.table(table)?;
-        db.delete(self.wtxn()?, key).map_err(Diagnostic::from)?;
-        Ok(())
+        let removed = db.delete(self.wtxn()?, key);
+        self.check(removed).map(drop)
     }
     fn clear_records(&mut self, table: &str) -> DiagResult<()> {
         let db = self.table(table)?;
-        db.clear(self.wtxn()?).map_err(Diagnostic::from)?;
-        Ok(())
+        let cleared = db.clear(self.wtxn()?);
+        self.check(cleared)
     }
     fn commit(&mut self) -> DiagResult<()> {
         if let Some(wtxn) = self.wtxn.take() {
-            wtxn.commit().map_err(Diagnostic::from)?;
+            let committed = wtxn.commit();
+            self.check(committed)?;
             for (name, db) in self.created.drain() {
                 self.env.adopt_table(name, db);
             }
         }
+        self.writing = None;
         Ok(())
+    }
+    /// A write that ran out of map is dropped, the map doubled, and the
+    /// write repeated, up to [`MAX_GROWS`](super::env::MAX_GROWS) times.
+    fn recover(&mut self) -> DiagResult<bool> {
+        if !std::mem::take(&mut self.map_full) || self.grows >= super::env::MAX_GROWS {
+            return Ok(false);
+        }
+        self.wtxn = None;
+        self.created.clear();
+        self.grows += 1;
+        self.env.grow()?;
+        Ok(true)
     }
 }
 
@@ -412,6 +453,16 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Lmdb(l) => l.commit(),
             #[cfg(feature = "lsm-store")]
             Self::Lsm(l) => l.commit(),
+        }
+    }
+    fn recover(&mut self) -> DiagResult<bool> {
+        match self {
+            Self::Noop(_) => Ok(false),
+            Self::Memory(m) => m.recover(),
+            #[cfg(feature = "persist")]
+            Self::Lmdb(l) => l.recover(),
+            #[cfg(feature = "lsm-store")]
+            Self::Lsm(l) => l.recover(),
         }
     }
 }

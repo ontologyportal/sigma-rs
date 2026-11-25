@@ -19,8 +19,9 @@
 // table for a cold rebuild.
 
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
-use std::sync::RwLock;
+use std::sync::{Condvar, Mutex, MutexGuard, RwLock};
 
 use heed::types::{Bytes, DecodeIgnore, Str};
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn};
@@ -37,7 +38,11 @@ impl From<heed::Error> for Diagnostic {
 }
 
 const MAX_DBS: u32 = 64;
-const MAP_SIZE: usize = 10 * 1024 * 1024 * 1024; // 10 GiB virtual
+/// The smallest memory map, and the step map sizes are rounded up to: a
+/// multiple of every page size LMDB runs with.
+const MAP_STEP: usize = 64 * 1024 * 1024;
+/// How many times one write-back may grow the map and start over.
+pub(crate) const MAX_GROWS: u32 = 12;
 
 const DB_CACHES: &str = "caches"; // cache NAME -> bincode blob
 const DB_META: &str = "meta"; // "format_version" -> 8-byte LE u64
@@ -54,9 +59,95 @@ pub(crate) struct LmdbEnv {
     pub meta: Database<Str, Bytes>,
     /// Record tables opened so far, by name (see [`Self::table`]).
     tables: RwLock<HashMap<String, Database<Bytes, Bytes>>>,
+    /// Bytes per page of the store.
+    page: usize,
+    /// The smallest map, which map sizes are a multiple of.
+    floor: usize,
+    /// Keeps the map from being resized under an open transaction.
+    gate: MapGate,
+    /// Held by a backend from its first write until it commits or drops, so
+    /// one backend writes at a time and only it resizes the map.
+    writer: Mutex<()>,
     /// Declared last, so the environment is closed before its slot frees.
     #[cfg(test)]
     _slot: open_limit::Slot,
+}
+
+/// Counts this process's open transactions so the map is resized only
+/// between them.  A pending resize never holds back a new transaction, as an
+/// `RwLock` writer would, so a thread may open one transaction inside another
+/// (a read inside the write-back's write) without deadlocking against it.
+#[derive(Default)]
+struct MapGate {
+    open: Mutex<usize>,
+    closed: Condvar,
+}
+
+impl MapGate {
+    fn open(&self) -> MutexGuard<'_, usize> {
+        self.open.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn enter(&self) -> GateHold<'_> {
+        *self.open() += 1;
+        GateHold(self)
+    }
+
+    /// Run `resize` once no transaction is open, keeping new ones out until
+    /// it returns.
+    fn exclusive<R>(&self, resize: impl FnOnce() -> R) -> R {
+        let mut open = self.open();
+        while *open > 0 {
+            open = self.closed.wait(open).unwrap_or_else(|e| e.into_inner());
+        }
+        resize()
+    }
+
+    /// [`Self::exclusive`], or `None` without waiting if a transaction is open.
+    fn try_exclusive<R>(&self, resize: impl FnOnce() -> R) -> Option<R> {
+        let open = self.open();
+        (*open == 0).then(resize)
+    }
+}
+
+/// One open transaction's place in a [`MapGate`], given up on drop.
+struct GateHold<'g>(&'g MapGate);
+
+impl Drop for GateHold<'_> {
+    fn drop(&mut self) {
+        let mut open = self.0.open();
+        *open -= 1;
+        if *open == 0 {
+            self.0.closed.notify_all();
+        }
+    }
+}
+
+/// A transaction of an [`LmdbEnv`]; the map is not resized until it ends.
+pub(crate) struct Txn<'e, T> {
+    txn: T,
+    /// Declared after `txn`, so the transaction ends before the hold does.
+    _hold: GateHold<'e>,
+}
+
+impl<T> Deref for Txn<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.txn
+    }
+}
+
+impl<T> DerefMut for Txn<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.txn
+    }
+}
+
+impl<'e> Txn<'e, RwTxn<'e>> {
+    pub(crate) fn commit(self) -> heed::Result<()> {
+        let Txn { txn, _hold } = self;
+        txn.commit()
+    }
 }
 
 /// A cap on the environments the test process holds open at once.  macOS
@@ -98,6 +189,16 @@ impl LmdbEnv {
     /// Open an LMDB environment or create a new one if it does not already
     /// exist
     pub(crate) fn open(path: &Path) -> DiagResult<Self> {
+        Self::open_sized(path, MAP_STEP)
+    }
+
+    /// [`Self::open`] with a 1 MiB map floor, so small stores outgrow it.
+    #[cfg(test)]
+    pub(crate) fn open_small(path: &Path) -> DiagResult<Self> {
+        Self::open_sized(path, 1024 * 1024)
+    }
+
+    fn open_sized(path: &Path, floor: usize) -> DiagResult<Self> {
         crate::log!(
             Info,
             "sigmakee_rs_core::persist",
@@ -114,11 +215,14 @@ impl LmdbEnv {
         #[cfg(test)]
         let slot = open_limit::Slot::take();
         let mut options = EnvOpenOptions::new();
-        options.max_dbs(MAX_DBS).map_size(MAP_SIZE);
+        // LMDB raises a map smaller than the data already stored to fit it.
+        options.max_dbs(MAX_DBS).map_size(floor);
         // Without `WRITE_MAP` LMDB copies every page a transaction dirties
         // onto the heap and keeps that pool after the commit; content-hash
         // keys dirty pages across the whole store, so the pool grows with the
-        // store.  Not on Windows, where it allocates the full map size on disk.
+        // store.  With it the data file is as long as the map: sparse on
+        // Linux and macOS, allocated in full on Windows, which goes without.
+        // So the map starts small and grows with the store (`make_room`).
         // SAFETY: the store is only written through heed, never through raw
         // pointers into the map, and no nested write transactions are opened.
         #[cfg(not(windows))]
@@ -133,6 +237,19 @@ impl LmdbEnv {
                 format!("cannot open LMDB at {}: {}", path.display(), e),
             )
         })?;
+        let page = {
+            let rtxn = env.read_txn().map_err(Diagnostic::from)?;
+            let main: Database<DecodeIgnore, DecodeIgnore> = env
+                .open_database(&rtxn, None)
+                .map_err(Diagnostic::from)?
+                .ok_or_else(|| Diagnostic::new_error("db", "error", "LMDB has no main database"))?;
+            main.stat(&rtxn).map_err(Diagnostic::from)?.page_size as usize
+        };
+        let wanted = room_for(&env.info(), page, floor);
+        if wanted > env.info().map_size {
+            // SAFETY: no transaction is open; the environment is not shared yet.
+            unsafe { env.resize(wanted) }.map_err(Diagnostic::from)?;
+        }
 
         let mut wtxn = env.write_txn().map_err(Diagnostic::from)?;
         let caches: Database<Str, Bytes> = env
@@ -193,9 +310,55 @@ impl LmdbEnv {
             caches,
             meta,
             tables: RwLock::new(HashMap::new()),
+            page,
+            floor,
+            gate: MapGate::default(),
+            writer: Mutex::new(()),
             #[cfg(test)]
             _slot: slot,
         })
+    }
+
+    /// Exclusive right to write, held until the guard drops.
+    pub(crate) fn lock_writer(&self) -> MutexGuard<'_, ()> {
+        self.writer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Grow the map ahead of a write if the store has outgrown half of it.
+    /// Call holding [`Self::lock_writer`] with no write transaction open.
+    /// Best effort: it gives way to open reads, and a write that still runs
+    /// out of map grows it and starts over (see [`Self::grow`]).
+    pub(crate) fn make_room(&self) -> DiagResult<()> {
+        let info = self.env.info();
+        let wanted = room_for(&info, self.page, self.floor);
+        if wanted <= info.map_size {
+            return Ok(());
+        }
+        // SAFETY: the gate admits the resize only while no transaction of
+        // this process is open, and holds new ones off until it is done.
+        if let Some(resized) = self
+            .gate
+            .try_exclusive(|| unsafe { self.env.resize(wanted) })
+        {
+            resized.map_err(Diagnostic::from)?;
+        }
+        Ok(())
+    }
+
+    /// Double the map after a write ran out of it.  Call holding
+    /// [`Self::lock_writer`] with no transaction open on this thread.
+    pub(crate) fn grow(&self) -> DiagResult<()> {
+        let size = (2 * self.env.info().map_size).next_multiple_of(self.floor);
+        crate::log!(
+            Info,
+            "sigmakee_rs_core::persist",
+            format!("LMDB map full; growing it to {} MiB", size >> 20)
+        );
+        // SAFETY: as in `make_room`.
+        self.gate
+            .exclusive(|| unsafe { self.env.resize(size) })
+            .map_err(Diagnostic::from)?;
+        Ok(())
     }
 
     /// The record table `name`, created on first use.  Creation commits its
@@ -214,7 +377,7 @@ impl LmdbEnv {
         if let Some(db) = tables.get(name) {
             return Ok(*db);
         }
-        let mut wtxn = self.env.write_txn().map_err(Diagnostic::from)?;
+        let mut wtxn = self.write_txn()?;
         let db: Database<Bytes, Bytes> = self
             .env
             .create_database(&mut wtxn, Some(name))
@@ -240,11 +403,8 @@ impl LmdbEnv {
         &self,
         wtxn: &mut RwTxn<'_>,
         name: &str,
-    ) -> DiagResult<Database<Bytes, Bytes>> {
-        Ok(self
-            .env
-            .create_database(wtxn, Some(name))
-            .map_err(Diagnostic::from)?)
+    ) -> heed::Result<Database<Bytes, Bytes>> {
+        self.env.create_database(wtxn, Some(name))
     }
 
     /// Share a table handle created by a transaction that has committed.
@@ -255,13 +415,32 @@ impl LmdbEnv {
             .insert(name, db);
     }
 
-    pub(crate) fn read_txn(&self) -> DiagResult<RoTxn<'_>> {
-        Ok(self.env.read_txn().map_err(Diagnostic::from)?)
+    pub(crate) fn read_txn(&self) -> DiagResult<Txn<'_, RoTxn<'_>>> {
+        let hold = self.gate.enter();
+        Ok(Txn {
+            txn: self.env.read_txn().map_err(Diagnostic::from)?,
+            _hold: hold,
+        })
     }
 
-    pub(crate) fn write_txn(&self) -> DiagResult<RwTxn<'_>> {
-        Ok(self.env.write_txn().map_err(Diagnostic::from)?)
+    pub(crate) fn write_txn(&self) -> DiagResult<Txn<'_, RwTxn<'_>>> {
+        let hold = self.gate.enter();
+        Ok(Txn {
+            txn: self.env.write_txn().map_err(Diagnostic::from)?,
+            _hold: hold,
+        })
     }
+}
+
+/// The map to give a store described by `info` so it fills at most half of
+/// it, rounded up to a multiple of `floor` and leaving room to grow by half
+/// before the next resize; the current map when the store already does.
+fn room_for(info: &heed::EnvInfo, page: usize, floor: usize) -> usize {
+    let used = (info.last_page_number + 1) * page;
+    if info.map_size >= 2 * used {
+        return info.map_size;
+    }
+    (3 * used).max(floor).next_multiple_of(floor)
 }
 
 impl super::backend::RecordSource for LmdbEnv {
@@ -357,6 +536,97 @@ mod tests {
             env.get_record("t", b"k").unwrap(),
             None,
             "stale records cleared"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn used(env: &LmdbEnv) -> usize {
+        (env.env.info().last_page_number + 1) * env.page
+    }
+
+    /// Write `rows` records of `len` bytes as one write-back, starting over
+    /// as `persist` does, and return how many attempts it took.
+    fn write_back(env: &LmdbEnv, rows: u32, len: usize) -> u32 {
+        use crate::persist::backend::{LmdbBackend, PersistenceBackend};
+
+        let mut backend = LmdbBackend::new(env);
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let written = (0..rows)
+                .try_for_each(|i| backend.put_record("t", &i.to_be_bytes(), &vec![i as u8; len]))
+                .and_then(|()| backend.commit());
+            if written.is_ok() || !backend.recover().expect("recover") {
+                written.expect("write-back");
+                return attempts;
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_back_that_overflows_the_map_grows_it_and_starts_over() {
+        use super::super::backend::RecordSource;
+
+        let dir = std::env::temp_dir().join(format!("sigma_env_grow_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let env = LmdbEnv::open_small(&dir).expect("open");
+        let before = env.env.info().map_size;
+        assert!(before <= 1024 * 1024, "starts small: {before}");
+
+        assert!(
+            write_back(&env, 256, 16 * 1024) > 1,
+            "overflowed and retried"
+        );
+        let map = env.env.info().map_size;
+        assert!(
+            map > before && map >= used(&env),
+            "{map} holds {}",
+            used(&env)
+        );
+        assert_eq!(
+            env.get_record("t", &255u32.to_be_bytes()).unwrap(),
+            Some(vec![255; 16 * 1024])
+        );
+
+        assert_eq!(write_back(&env, 1, 8), 1, "a small write fits");
+        assert!(
+            env.env.info().map_size >= 2 * used(&env),
+            "grown ahead of the write to leave room"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopening_shrinks_an_oversized_map_to_the_store() {
+        use super::super::backend::RecordSource;
+
+        let dir = std::env::temp_dir().join(format!("sigma_env_shrink_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let huge = 1024 * 1024 * 1024;
+        {
+            let env = LmdbEnv::open_small(&dir).expect("open");
+            write_back(&env, 4, 1024);
+            env.gate
+                .exclusive(|| unsafe { env.env.resize(huge) })
+                .expect("resize");
+            // heed keeps an environment open until told to close it.
+            let closed = env.env.clone().prepare_for_closing();
+            drop(env);
+            closed.wait();
+        }
+        let env = LmdbEnv::open_small(&dir).expect("reopen");
+        let map = env.env.info().map_size;
+        assert!(map < huge, "map shrank: {map}");
+        assert!(map >= 2 * used(&env));
+        #[cfg(not(windows))]
+        assert_eq!(
+            std::fs::metadata(dir.join("data.mdb")).unwrap().len(),
+            map as u64,
+            "the file is as long as the map"
+        );
+        assert_eq!(
+            env.get_record("t", &3u32.to_be_bytes()).unwrap(),
+            Some(vec![3; 1024])
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
