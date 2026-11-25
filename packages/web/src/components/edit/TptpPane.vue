@@ -187,7 +187,7 @@ defineExpose({ refresh, scheduleRefresh });
 }
 /* Fullscreen flips the pane to the side: equal halves, fluid height, the
    divider moves from the top edge to the left edge. */
-:global(body.edit-fullscreen) .tptp-pane {
+body.edit-fullscreen .tptp-pane {
   flex: 1 1 0;
   height: auto;
   border-top: none;

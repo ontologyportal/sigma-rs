@@ -1478,7 +1478,7 @@ a.jump-diag:hover {
    end states; the browser interpolates the geometry morph between them);
    toggling the class directly is still correct with no transition library
    on browsers that lack it. */
-:global(body.edit-fullscreen) .edit-tab {
+body.edit-fullscreen .edit-tab {
   position: fixed;
   inset: 0;
   z-index: 200;
@@ -1491,13 +1491,13 @@ a.jump-diag:hover {
   flex-direction: column;
   gap: 12px;
 }
-:global(body.edit-fullscreen) .edit-pane {
+body.edit-fullscreen .edit-pane {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
-:global(body.edit-fullscreen) .editor-container {
+body.edit-fullscreen .editor-container {
   flex: 1 1 auto;
   height: auto;
   min-height: 0;
@@ -1506,10 +1506,10 @@ a.jump-diag:hover {
 }
 /* Fullscreen flips the pane to the side: row layout, equal halves, both
    columns fluid-height. */
-:global(body.edit-fullscreen) .edit-pane.split {
+body.edit-fullscreen .edit-pane.split {
   flex-direction: row;
 }
-:global(body.edit-fullscreen) .edit-pane.split .editor-container {
+body.edit-fullscreen .edit-pane.split .editor-container {
   flex: 1 1 0;
   height: auto;
 }
