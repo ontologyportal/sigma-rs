@@ -41,6 +41,8 @@ export const LIBRARY_KEY = "sumoLibrary";
 export const EDITS_KEY = "sumoBrowserEdits";
 export const THEME_KEY = "sumoBrowserTheme";
 export const LAYOUT_KEY = "sumoBrowserLayout";
+/** The IDE layout's pane arrangement (a dockview `toJSON()` snapshot). */
+export const IDE_LAYOUT_KEY = "sumoBrowserIdeLayout";
 export const SEEN_VERSION_KEY = "sumoBrowserSeenVersion";
 /** The `file` query value of the Edit tab's last-opened file, reopened when
  *  the tab is entered without one; absent means a new file. */
@@ -80,10 +82,11 @@ export const PROMOTE_TABS: readonly TabName[] = [
   "audit",
 ];
 
-export const AVAILABLE_LAYOUTS = <const>["comfortable", "classic"];
+export const AVAILABLE_LAYOUTS = <const>["comfortable", "classic", "ide"];
 /** Below this width, "classic" mode's multi-column Row/Col grids (Row
- *  defaults to `wrap: "nowrap"`) no longer have room to render usably, so
- *  the shell store forces "comfortable" regardless of the saved preference
+ *  defaults to `wrap: "nowrap"`) and the "ide" layout's side-by-side panes
+ *  no longer have room to render usably, so the shell store forces
+ *  "comfortable" regardless of the saved preference
  *  (see `useShellStore.effectiveLayout`). Same breakpoint TabNav already
  *  treats as "phone width" for its own tier switch, so the app agrees on
  *  one definition of "narrow". */
@@ -104,3 +107,42 @@ export const TABS = [
   "wordnet",
 ] as const;
 export type TabName = (typeof TABS)[number];
+
+/** The tab navigation, grouped by activity: `[routeName, label]` pairs.
+ *  The IDE layout reuses it: Develop's Edit tab is the centered editor,
+ *  Manage opens as a dialog, every other tab is a pane view. */
+export const TAB_GROUPS: {
+  label: string;
+  tabs: readonly (readonly [TabName, string])[];
+}[] = [
+  {
+    label: "Explore",
+    tabs: [
+      ["browse", "Browse"],
+      ["visualize", "Visualize"],
+      ["translate", "Translate"],
+    ],
+  },
+  {
+    label: "Reason",
+    tabs: [
+      ["prover", "Ask/Tell"],
+      ["audit", "Audit"],
+    ],
+  },
+  {
+    label: "Develop",
+    tabs: [
+      ["edit", "Edit"],
+      ["wordnet", "WordNet"],
+      ["diagnostics", "Diagnostics"],
+    ],
+  },
+  {
+    label: "Manage",
+    tabs: [
+      ["kb", "Knowledge base"],
+      ["problems", "Inference Tests"],
+    ],
+  },
+];

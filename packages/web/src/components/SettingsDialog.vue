@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import AppFooter from "./AppFooter.vue";
 import BaseDialog from "./BaseDialog.vue";
 import GitLabLogin from "./GitLabLogin.vue";
 import { clearCache } from "../services/kb-cache";
@@ -7,11 +8,16 @@ import { downloadBackup } from "../services/backup";
 import { useKBStore } from "../stores/kb";
 import { useShellStore } from "../stores/shell";
 import { AVAILABLE_LAYOUTS } from "../constants/index.ts";
+import { TAB_FOCUS_KEY } from "../services/monaco";
 import { errMsg } from "../utils/format";
+import { IDE_KEYS, IDE_KEY_HELP } from "../utils/ideLayout";
 
 const kb = useKBStore();
 const shell = useShellStore();
 const gitlabBusy = ref(false);
+
+const layoutLabel = (l: string) =>
+  l === "ide" ? "IDE" : l[0].toUpperCase() + l.slice(1);
 
 const languageOptions = computed(() =>
   kb.languages.length
@@ -85,19 +91,31 @@ async function onBackup() {
         :disabled="shell.layoutNarrow"
         :title="
           shell.layoutNarrow
-            ? 'Classic needs more width -- using Comfortable until the window is wider'
+            ? 'This layout needs more width -- using Comfortable until the window is wider'
             : undefined
         "
         @change="shell.changeLayout(shell.layout)"
         v-model="shell.layout"
       >
         <option v-for="l in AVAILABLE_LAYOUTS" :key="l" :value="l">
-          {{ String(l[0]).toUpperCase() + String(l).slice(1) }}
+          {{ layoutLabel(l) }}
         </option>
       </select>
     </div>
     <div v-if="shell.layoutNarrow" class="hint layout-narrow-note">
       Layout settings unavailable on smaller screens
+    </div>
+    <div v-else-if="shell.layout === 'ide'" class="settings-row">
+      <label for="resetPanes">IDE panes</label>
+      <button
+        id="resetPanes"
+        class="btn ghost"
+        type="button"
+        title="Close every pane and restore the editor with one empty pane"
+        @click="shell.resetPanes()"
+      >
+        Reset panes
+      </button>
     </div>
     <div class="settings-row">
       <label for="genericVarsToggle">Generic paraphrase variables</label>
@@ -116,6 +134,25 @@ async function onBackup() {
         </option>
       </select>
     </div>
+    <fieldset class="keyboard">
+      <legend>Keyboard</legend>
+      <dl>
+        <dt>
+          <kbd>{{ TAB_FOCUS_KEY }}</kbd>
+        </dt>
+        <dd>
+          In a code editor: switch Tab between typing a tab and moving focus
+        </dd>
+        <template v-if="shell.effectiveLayout === 'ide'">
+          <template v-for="[command, help] in IDE_KEY_HELP" :key="command">
+            <dt>
+              <kbd>{{ IDE_KEYS[command] }}</kbd>
+            </dt>
+            <dd>{{ help }}</dd>
+          </template>
+        </template>
+      </dl>
+    </fieldset>
     <fieldset class="external-provider">
       <legend>Sign in with an external provider</legend>
       <GitLabLogin
@@ -163,6 +200,9 @@ async function onBackup() {
         Close
       </button>
     </template>
+    <template v-if="shell.effectiveLayout === 'ide'" #footer>
+      <AppFooter class="settings-footer" />
+    </template>
   </BaseDialog>
 </template>
 
@@ -196,17 +236,42 @@ async function onBackup() {
   margin: -10px 0 18px;
   font-size: 12px;
 }
-.external-provider {
+.external-provider,
+.keyboard {
   min-width: 0;
   margin: 0 0 18px;
   padding: 0 12px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
 }
-.external-provider legend {
+.external-provider legend,
+.keyboard legend {
   padding: 0 4px;
   font-size: 12px;
   font-weight: 600;
+}
+.keyboard dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 12px;
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.keyboard dt,
+.keyboard dd {
+  margin: 0;
+}
+.keyboard dd {
+  color: var(--muted);
+}
+.keyboard kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--card);
+  white-space: nowrap;
 }
 .maintenance {
   display: flex;
@@ -222,6 +287,14 @@ async function onBackup() {
 .maintenance .hint {
   flex: 1 0 100%;
   font-size: 12px;
+}
+.settings-footer {
+  display: block;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  color: var(--muted);
 }
 .version {
   font-size: 11px;

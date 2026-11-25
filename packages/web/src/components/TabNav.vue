@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRoute, type LocationQuery } from "vue-router";
-import { PROMOTE_TABS } from "../constants";
-import { navigate, type TabName } from "../router";
+import { useRoute } from "vue-router";
+import { PROMOTE_TABS, TAB_GROUPS } from "../constants";
+import { revisit, type TabName } from "../router";
 import { useKBStore } from "../stores/kb";
 import { fmtCount, fmtNum } from "../utils/format";
 import DropMenu from "./DropMenu.vue";
@@ -16,41 +16,7 @@ import DropMenu from "./DropMenu.vue";
 const kb = useKBStore();
 const route = useRoute();
 
-type TabGroup = { label: string; tabs: [TabName, string][] };
-
-/** The nav, grouped by activity: `[routeName, label]` pairs. */
-const TAB_GROUPS: TabGroup[] = [
-  {
-    label: "Explore",
-    tabs: [
-      ["browse", "Browse"],
-      ["visualize", "Visualize"],
-      ["translate", "Translate"],
-    ],
-  },
-  {
-    label: "Reason",
-    tabs: [
-      ["prover", "Ask/Tell"],
-      ["audit", "Audit"],
-    ],
-  },
-  {
-    label: "Develop",
-    tabs: [
-      ["edit", "Edit"],
-      ["wordnet", "WordNet"],
-      ["diagnostics", "Diagnostics"],
-    ],
-  },
-  {
-    label: "Manage",
-    tabs: [
-      ["kb", "Knowledge base"],
-      ["problems", "Inference Tests"],
-    ],
-  },
-];
+type TabGroup = (typeof TAB_GROUPS)[number];
 
 const errorCount = computed(
   () => kb.diagnostics.filter((d) => d.severity === "error").length,
@@ -103,19 +69,10 @@ function toggleGroup(group: TabGroup) {
   openGroup.value = openGroup.value === group.label ? null : group.label;
 }
 
-// The tab bar returns to where each tab was left (its last query), so a
-// visit elsewhere never resets a man page, a filter, or an open file.
-const lastQuery = new Map<TabName, LocationQuery>();
-watch(
-  () => route.fullPath,
-  () => lastQuery.set(currentTab.value, { ...route.query }),
-  { immediate: true },
-);
-
 function go(name: TabName) {
   openGroup.value = null;
   if (gated(name) || name === currentTab.value) return;
-  navigate(name, lastQuery.get(name));
+  revisit(name);
 }
 
 function onSelect(e: Event) {

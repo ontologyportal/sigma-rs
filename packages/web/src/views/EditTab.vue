@@ -17,6 +17,7 @@ import {
 import type * as Monaco from "monaco-editor/esm/vs/editor/editor.api.js";
 import Card from "../components/Card.vue";
 import DropMenu from "../components/DropMenu.vue";
+import FullscreenIcon from "../components/FullscreenIcon.vue";
 import MonacoEditor from "../components/MonacoEditor.vue";
 import StatusLine from "../components/StatusLine.vue";
 import ContributePanel from "../components/edit/ContributePanel.vue";
@@ -49,15 +50,6 @@ import { downloadText, errMsg } from "../utils/format";
 import type { Diagnostic } from "../stores/kb";
 
 const NEW_FILE_TEXT = "; New KIF file\n";
-
-// Two icon variants for the one button: outward corner-brackets to enter,
-// inward ones to exit -- the same visual language most fullscreen toggles use.
-const FULLSCREEN_ENTER_PATH =
-  "M2 5.5V2.75A.75.75 0 0 1 2.75 2h2.75M2 10.5v2.75c0 .414.336.75.75.75h2.75" +
-  "M14 5.5V2.75a.75.75 0 0 0-.75-.75h-2.75M14 10.5v2.75a.75.75 0 0 1-.75.75h-2.75";
-const FULLSCREEN_EXIT_PATH =
-  "M5.5 2v2.75a.75.75 0 0 1-.75.75H2M10.5 2v2.75c0 .414.336.75.75.75H14" +
-  "M5.5 14v-2.75a.75.75 0 0 0-.75-.75H2M10.5 14v-2.75c0-.414.336-.75.75-.75H14";
 
 const kb = useKBStore();
 const tests = useTestsStore();
@@ -859,9 +851,6 @@ watch(tptpOpen, async () => {
 const fullscreenTitle = computed(() =>
   fullscreen.value ? "Exit fullscreen editor" : "Toggle fullscreen editor",
 );
-const fullscreenIconPath = computed(() =>
-  fullscreen.value ? FULLSCREEN_EXIT_PATH : FULLSCREEN_ENTER_PATH,
-);
 
 function setFullscreen(on: boolean) {
   if (on === fullscreen.value) return;
@@ -940,7 +929,7 @@ function onJump({ line, col }: { line: number; col: number }) {
 
 <template>
   <div class="edit-tab">
-    <Card>
+    <Card class="edit-toolbar-card">
       <div class="edit-toolbar">
         <div class="btn-group" role="toolbar" aria-label="Editor actions">
           <button
@@ -1102,24 +1091,13 @@ function onJump({ line, col }: { line: number; col: number }) {
           </button>
           <button
             type="button"
+            class="fullscreen-btn"
             :aria-pressed="fullscreen"
             :title="fullscreenTitle"
             aria-label="Toggle fullscreen editor"
             @click="setFullscreen(!fullscreen)"
           >
-            <svg
-              viewBox="0 0 16 16"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path :d="fullscreenIconPath" />
-            </svg>
+            <FullscreenIcon :exit="fullscreen" />
           </button>
           <button
             v-show="!editingTest"
@@ -1300,6 +1278,22 @@ function onJump({ line, col }: { line: number; col: number }) {
 </template>
 
 <style scoped>
+/* The toolbar is the editor's header: its card joins the editor card below
+   it into one bordered block, split by a single divider. */
+.edit-toolbar-card {
+  margin-bottom: 0;
+  padding: 8px 10px;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.edit-toolbar-card + .edit-pane {
+  border-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.edit-toolbar-card :deep(.status-line:empty) {
+  display: none;
+}
 /* Edit tab: one compact toolbar row -- filename on the left, status + actions
    pushed right; wraps gracefully when narrow. */
 .edit-toolbar {
@@ -1489,7 +1483,6 @@ body.edit-fullscreen .edit-tab {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
 }
 body.edit-fullscreen .edit-pane {
   flex: 1 1 auto;
@@ -1512,5 +1505,35 @@ body.edit-fullscreen .edit-pane.split {
 body.edit-fullscreen .edit-pane.split .editor-container {
   flex: 1 1 0;
   height: auto;
+}
+
+/* IDE layout: the tab fills its centered panel, laid out as in fullscreen;
+   the panel is already the whole workspace, so there is no fullscreen. */
+:root[data-layout="ide"] .edit-tab {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+:root[data-layout="ide"] .edit-pane {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+:root[data-layout="ide"] .editor-container {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 240px;
+  resize: none;
+  padding-bottom: 0;
+}
+:root[data-layout="ide"] .edit-pane.split {
+  flex-direction: row;
+}
+:root[data-layout="ide"] .edit-pane.split .editor-container {
+  flex: 1 1 0;
+  height: auto;
+}
+:root[data-layout="ide"] .fullscreen-btn {
+  display: none;
 }
 </style>

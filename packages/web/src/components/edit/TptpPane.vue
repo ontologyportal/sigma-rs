@@ -193,4 +193,12 @@ body.edit-fullscreen .tptp-pane {
   border-top: none;
   border-left: 1px solid var(--line);
 }
+/* The IDE layout's editor is always side by side, as in fullscreen. */
+:root[data-layout="ide"] .tptp-pane {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+  border-top: none;
+  border-left: 1px solid var(--line);
+}
 </style>

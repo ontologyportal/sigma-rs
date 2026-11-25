@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import { useRoute, type LocationQuery } from "vue-router";
 import LoadingScreen from "./components/LoadingScreen.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
@@ -9,13 +16,15 @@ import VersionDialog from "./components/VersionDialog.vue";
 import ReleaseHistoryDialog from "./components/ReleaseHistoryDialog.vue";
 import SourcesChangedDialog from "./components/SourcesChangedDialog.vue";
 import TabNav from "./components/TabNav.vue";
+import AppFooter from "./components/AppFooter.vue";
 import { PROMOTE_TABS } from "./constants";
-import { navigate, router, type TabName } from "./router";
+import { navigate, revisit, router, type TabName } from "./router";
 import { installFlushOnHide } from "./services/kb-cache";
 import { useAuthStore } from "./stores/auth";
 import { useBootStore } from "./stores/boot";
 import { useKBStore } from "./stores/kb";
 import { useShellStore } from "./stores/shell";
+import { IDE_KEYS } from "./utils/ideLayout";
 
 const kb = useKBStore();
 const boot = useBootStore();
@@ -26,6 +35,16 @@ const logoSrc = computed(
     `${import.meta.env.BASE_URL}${shell.isDark ? "logo-darkmode.png" : "logo.png"}`,
 );
 const route = useRoute();
+
+/** The IDE layout: a thin app bar over a dock of panes around the editor.
+ *  Loaded on demand, so the tabbed layouts never fetch the dock. */
+const ide = computed(() => shell.effectiveLayout === "ide");
+const IdeDock = defineAsyncComponent(
+  () => import("./components/ide/IdeDock.vue"),
+);
+const ManageDialog = defineAsyncComponent(
+  () => import("./components/ide/ManageDialog.vue"),
+);
 
 const currentTab = computed(() => (route.name as TabName) ?? "browse");
 const onSources = computed(
@@ -52,12 +71,13 @@ const sourceNotice = computed(() => {
 // A promote-gated tab that is showing when promotion starts is evicted to
 // Browse and restored once the KB is usable again. `router.replace`, not
 // `push`: an automatic eviction is not a navigation the user should have to
-// hit Back through.
+// hit Back through. IDE panes gate their own views instead.
 let evicted: { name: TabName; query: LocationQuery } | null = null;
 
 watch(
   () => kb.promoting,
   (promoting) => {
+    if (ide.value) return;
     const current = currentTab.value;
     if (promoting) {
       if (PROMOTE_TABS.includes(current)) {
@@ -104,8 +124,8 @@ onBeforeUnmount(() => {
 <template>
   <LoadingScreen v-if="!boot.finished" />
   <template v-else>
-    <main>
-      <header>
+    <main :class="{ ide }">
+      <header :class="{ 'app-bar': ide }">
         <router-link
           :to="{ name: 'browse' }"
           class="brand"
@@ -114,11 +134,30 @@ onBeforeUnmount(() => {
           <img :src="logoSrc" alt="SigmaKEE logo" />
           <div class="brand-text">
             <h1>SigmaKEE</h1>
-            <p class="sub">
+            <p v-if="!ide" class="sub">
               Explore the Suggested Upper Merged Ontology (SUMO)
             </p>
           </div>
         </router-link>
+        <div v-if="ide" class="ide-actions">
+          <button
+            class="head-btn"
+            type="button"
+            :title="`Add an empty pane beside the focused one (${IDE_KEYS.addPane})`"
+            @click="shell.requestPane()"
+          >
+            + Pane
+          </button>
+          <button
+            class="head-btn"
+            type="button"
+            title="Knowledge base and Inference Tests"
+            aria-haspopup="dialog"
+            @click="revisit('kb')"
+          >
+            Manage
+          </button>
+        </div>
         <div class="head-meta">
           <div class="head-controls">
             <button
@@ -222,25 +261,23 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <TabNav />
+      <template v-if="ide">
+        <IdeDock />
+        <ManageDialog />
+      </template>
+      <template v-else>
+        <TabNav />
 
-      <router-view v-slot="{ Component }">
-        <keep-alive>
-          <component :is="Component" />
-        </keep-alive>
-      </router-view>
+        <router-view v-slot="{ Component }">
+          <keep-alive>
+            <component :is="Component" />
+          </keep-alive>
+        </router-view>
+      </template>
     </main>
 
-    <footer>
-      <small>
-        <a href="https://ontologyportal.github.io/sigma-rs"
-          >Latest Inference Tests</a
-        >
-        -- <a href="https://ontologyportal.org">ontologyportal.org</a> --
-        <a href="https://github.com/ontologyportal/sigma-rs/blob/main/LICENSE"
-          >GPL-3.0</a
-        >
-      </small>
+    <footer v-if="!ide">
+      <AppFooter />
     </footer>
 
     <div class="toast" v-show="kb.promoting" role="status">
@@ -372,6 +409,56 @@ header {
    icons beside it (bug report) or the avatar (signed in) -- bump it alone. */
 .settings-btn {
   font-size: 20px;
+}
+
+/* IDE layout: the header shrinks to a 50px app bar over the dock, which
+   takes the rest of the viewport. */
+main.ide {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  max-width: none;
+  padding: 0;
+  overflow: hidden;
+}
+header.app-bar {
+  flex: 0 0 50px;
+  height: 50px;
+  align-items: center;
+  flex-wrap: nowrap;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+header.app-bar .brand {
+  gap: 8px;
+}
+header.app-bar .brand img {
+  width: 30px;
+}
+header.app-bar h1 {
+  margin: 0;
+  font-size: 16px;
+}
+header.app-bar .head-meta {
+  margin-left: auto;
+}
+header.app-bar .head-controls {
+  margin-top: 0;
+}
+header.app-bar .head-btn {
+  height: 30px;
+}
+.ide-actions {
+  display: flex;
+  gap: 4px;
+  margin-left: 12px;
+}
+main.ide .recover-banner {
+  flex: 0 0 auto;
+  margin: 0;
+  border-radius: 0;
+  padding: 4px 12px;
 }
 
 .toast {

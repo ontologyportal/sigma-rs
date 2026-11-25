@@ -53,6 +53,7 @@ onMounted(() => sync(props.modelValue));
     <div v-if="$slots.actions" class="dialog-actions">
       <slot name="actions" />
     </div>
+    <slot name="footer" />
   </dialog>
 </template>
 

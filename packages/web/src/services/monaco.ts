@@ -61,6 +61,20 @@ export function monacoNs(): MonacoNs | null {
   return monaco;
 }
 
+const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "");
+
+/** The "Tab moves focus" toggle's keys on this platform: Monaco's (and VS
+ *  Code's) own binding, which `tabFocusKeybinding` takes over. */
+export const TAB_FOCUS_KEY = IS_MAC ? "Ctrl+Shift+M" : "Ctrl+M";
+
+/** `TAB_FOCUS_KEY` as a Monaco keybinding. Bound per editor so the app owns
+ *  the mode: Monaco's own toggle flips a private flag nothing can observe. */
+export function tabFocusKeybinding(m: MonacoNs): number {
+  return IS_MAC
+    ? m.KeyMod.WinCtrl | m.KeyMod.Shift | m.KeyCode.KeyM
+    : m.KeyMod.CtrlCmd | m.KeyCode.KeyM;
+}
+
 /** The theme id matching the page's light/dark state. */
 export function themeName(dark: boolean): "kif-dark" | "kif-light" {
   return dark ? "kif-dark" : "kif-light";

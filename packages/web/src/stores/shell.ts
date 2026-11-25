@@ -92,12 +92,19 @@ export const useShellStore = defineStore("shell", {
     },
     /** Bumped by `requestSearchFocus`; the Browse view watches it. */
     searchFocusRequest: 0,
+    /** Bumped by `requestPane`; the IDE dock adds an empty pane. */
+    paneRequest: 0,
+    /** Bumped by `resetPanes`; the IDE dock rebuilds its default panes. */
+    paneResetRequest: 0,
+    /** Monaco's page-wide "Tab moves focus" mode (TAB_FOCUS_KEY toggles it):
+     *  when on, Tab leaves a code editor instead of typing a tab. */
+    tabMovesFocus: false,
     /** A confirmed report to load and replay in the Audit tab. */
     auditReportRequest: null as SharedProofReport | null,
     /** The saved layout preference (SettingsDialog); may not be what's
      *  actually applied -- see `effectiveLayout`. */
     layout: "comfortable" as Layout,
-    /** True while the viewport is too narrow for "classic" mode, kept live
+    /** True while the viewport is too narrow for "classic" or "ide", kept live
      *  via matchMedia. Drives `effectiveLayout`; never itself written to
      *  localStorage. */
     layoutNarrow: false,
@@ -112,17 +119,17 @@ export const useShellStore = defineStore("shell", {
     isDark: (state): boolean =>
       state.theme ? state.theme === "dark" : state.systemDark,
     /** The layout actually applied: `layout` (the saved preference),
-     *  unless the viewport is currently too narrow for "classic" to render
-     *  usably, in which case "comfortable" is forced without touching the
-     *  saved preference -- widening the viewport again reverts to it with
-     *  no further action. Every view branching on comfortable-vs-classic
+     *  unless the viewport is currently too narrow for "classic" or "ide"
+     *  to render usably, in which case "comfortable" is forced without
+     *  touching the saved preference -- widening the viewport again reverts
+     *  to it with no further action. Everything branching on the layout
      *  reads this, never `layout` directly. */
     effectiveLayout: (state): Layout =>
       state.layoutNarrow ? "comfortable" : state.layout,
-    /** The comfortable layout is in effect: views stack their side panels
-     *  into toggles instead of columns. */
+    /** Views stack their side panels into toggles instead of columns: in
+     *  the comfortable layout, and in the IDE layout's panes. */
     isCompact(): boolean {
-      return this.effectiveLayout === "comfortable";
+      return this.effectiveLayout !== "classic";
     },
   },
   actions: {
@@ -322,6 +329,14 @@ export const useShellStore = defineStore("shell", {
 
     requestSearchFocus() {
       this.searchFocusRequest += 1;
+    },
+
+    requestPane() {
+      this.paneRequest += 1;
+    },
+
+    resetPanes() {
+      this.paneResetRequest += 1;
     },
   },
 });

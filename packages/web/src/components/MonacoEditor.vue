@@ -6,6 +6,8 @@ import {
   loadMonaco,
   lspEditor,
   setLspEditor,
+  TAB_FOCUS_KEY,
+  tabFocusKeybinding,
   themeName,
   type MonacoNs,
 } from "../services/monaco";
@@ -95,6 +97,8 @@ function constructionOptions(): Monaco.editor.IStandaloneEditorConstructionOptio
     fixedOverflowWidgets: true,
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     fontSize: 13,
+    tabFocusMode: shell.tabMovesFocus,
+    ariaLabel: `Editor content. Press ${TAB_FOCUS_KEY} to make Tab move focus out of the editor.`,
     wordBasedSuggestions: props.wordBasedSuggestions ? "allDocuments" : "off",
     // The default ('configuredByTheme') would silently no-op unless a
     // theme opts in; force it on so the LSP's KB-aware semantic tokens
@@ -136,9 +140,41 @@ onMounted(async () => {
       column: e.position.column,
     });
   });
+  ed.addCommand(tabFocusKeybinding(m), toggleTabFocus);
   if (props.lsp) setLspEditor(ed);
   emit("ready", ed, m);
 });
+
+/** Spoken by the focused editor's live region when the mode changes, as
+ *  Monaco's own toggle announces it. */
+const tabFocusNotice = ref("");
+
+// A keybinding added with editor.addCommand runs the most recently created
+// editor's handler whichever editor has focus, so the handler only flips the
+// shared mode and each editor reacts to it.
+function toggleTabFocus(): void {
+  shell.tabMovesFocus = !shell.tabMovesFocus;
+}
+
+watch(
+  () => shell.tabMovesFocus,
+  (tabFocusMode) => {
+    const ed = editor.value;
+    if (!ed) return;
+    ed.updateOptions({ tabFocusMode });
+    tabFocusNotice.value = !ed.hasWidgetFocus()
+      ? ""
+      : tabFocusMode
+        ? "Pressing Tab will now move focus to the next focusable element"
+        : "Pressing Tab will now insert the tab character";
+  },
+);
+
+/** The badge's click: turn the mode off and return to this editor. */
+function typeTabs(): void {
+  editor.value?.focus();
+  toggleTabFocus();
+}
 
 onBeforeUnmount(() => {
   unmounted = true;
@@ -291,6 +327,16 @@ defineExpose({
     </div>
     <div v-else-if="!ready" class="placeholder">{{ placeholder }}</div>
     <div ref="mount" class="mount"></div>
+    <button
+      v-if="ready && shell.tabMovesFocus"
+      type="button"
+      class="tab-focus"
+      :title="`Tab moves focus out of code editors. Press ${TAB_FOCUS_KEY} or click to type tabs again.`"
+      @click="typeTabs"
+    >
+      Tab moves focus
+    </button>
+    <span class="tab-focus-notice" role="status">{{ tabFocusNotice }}</span>
   </div>
 </template>
 
@@ -321,6 +367,31 @@ defineExpose({
   position: absolute;
   inset: 0;
   z-index: 1;
+}
+
+/* VS Code's status-bar "Tab Moves Focus" indicator, as a corner badge. */
+.tab-focus {
+  position: absolute;
+  right: 18px;
+  bottom: 6px;
+  z-index: 2;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--accent);
+  cursor: pointer;
+}
+/* Heard, not seen. */
+.tab-focus-notice {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .fallback textarea {
