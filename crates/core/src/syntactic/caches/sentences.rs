@@ -647,7 +647,7 @@ impl EagerMap<SentenceCache> {
         }
     }
 
-    /// The set of symbol ids still referenced by some stored sentence — the
+    /// The set of symbol ids still referenced by some stored sentence -- the
     /// symbol store uses it to evict orphans after a removal batch.  Read off
     /// the maintained reference counts, so it never walks the sentences.
     pub(crate) fn referenced_symbols(&self) -> HashSet<SymbolId> {

@@ -742,3 +742,76 @@ fn a_store_opens_under_different_options_than_it_was_written_with() {
     commit_sorted(&store, "t", &entries(500, 500, 30));
     assert_eq!(contents(&open(&dir, &small()), "t").len(), 1000);
 }
+
+/// A directory that notes when it and the files it opened are dropped.
+struct Watched {
+    files: MemDir,
+    log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+struct WatchedFile {
+    file: std::sync::Arc<dyn sigmakee_rs_lsm::ReadFile>,
+    log: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.log.lock().unwrap().push("dir");
+    }
+}
+
+impl Drop for WatchedFile {
+    fn drop(&mut self) {
+        self.log.lock().unwrap().push("file");
+    }
+}
+
+impl sigmakee_rs_lsm::ReadFile for WatchedFile {
+    fn len(&self) -> sigmakee_rs_lsm::Result<u64> {
+        self.file.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> sigmakee_rs_lsm::Result<()> {
+        self.file.read_at(offset, buf)
+    }
+}
+
+impl Dir for Watched {
+    fn create(&self, name: &str) -> sigmakee_rs_lsm::Result<Box<dyn sigmakee_rs_lsm::AppendFile>> {
+        self.files.create(name)
+    }
+    fn open(
+        &self,
+        name: &str,
+    ) -> sigmakee_rs_lsm::Result<std::sync::Arc<dyn sigmakee_rs_lsm::ReadFile>> {
+        Ok(std::sync::Arc::new(WatchedFile {
+            file: self.files.open(name)?,
+            log: self.log.clone(),
+        }))
+    }
+    fn remove(&self, name: &str) -> sigmakee_rs_lsm::Result<()> {
+        self.files.remove(name)
+    }
+    fn list(&self) -> sigmakee_rs_lsm::Result<Vec<String>> {
+        self.files.list()
+    }
+}
+
+#[test]
+fn a_dropped_store_closes_its_files_before_its_directory() {
+    let files = MemDir::new();
+    {
+        let store = open(&files, &small());
+        commit_sorted(&store, "t", &entries(0, 10, 8));
+    }
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let dir = Watched {
+        files,
+        log: log.clone(),
+    };
+    let store = Store::open(std::sync::Arc::new(dir), small()).unwrap();
+    assert_eq!(store.get("t", &key(3)).unwrap().map(|v| v.len()), Some(8));
+    drop(store);
+    let log = log.lock().unwrap();
+    assert_eq!(log.last(), Some(&"dir"), "{log:?}");
+    assert!(log.contains(&"file"), "{log:?}");
+}

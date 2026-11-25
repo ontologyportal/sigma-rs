@@ -28,8 +28,18 @@ const FILE_PREFIX = "slot-";
  * @returns {Promise<import("./opfs").OpfsStoreDir>}
  */
 export async function opfsStoreDir(directory, { capacity = 24 } = {}) {
-  /** @type {{ handle: any, name: string | null, size: number }[]} */
+  /**
+   * `removals` counts the files removed from a pooled file, so a handle to
+   * one of them is told apart from a handle to the file that reuses it.
+   * @type {{ handle: any, name: string | null, size: number, removals: number }[]}
+   */
   const slots = [];
+  /**
+   * The engine's numbers for the files it has created or opened.
+   * @type {Map<number, { index: number, removals: number }>}
+   */
+  const handles = new Map();
+  let nextHandle = 1;
   /** @type {Map<string, number>} */
   const byName = new Map();
   /** @type {number[]} */
@@ -52,18 +62,23 @@ export async function opfsStoreDir(directory, { capacity = 24 } = {}) {
   const adopt = async (entryName, create) => {
     const file = await directory.getFileHandle(entryName, { create });
     const handle = await file.createSyncAccessHandle();
-    const slot = { handle, name: null, size: 0 };
-    if (handle.getSize() >= HEADER_BYTES) {
-      handle.read(header, { at: 0 });
-      const length = header[0] | (header[1] << 8);
-      if (length > 0 && length <= HEADER_BYTES - 2) {
-        slot.name = decoder.decode(header.subarray(2, 2 + length));
-        slot.size = handle.getSize() - HEADER_BYTES;
+    const slot = { handle, name: null, size: 0, removals: 0 };
+    try {
+      if (handle.getSize() >= HEADER_BYTES) {
+        handle.read(header, { at: 0 });
+        const length = header[0] | (header[1] << 8);
+        if (length > 0 && length <= HEADER_BYTES - 2) {
+          slot.name = decoder.decode(header.subarray(2, 2 + length));
+          slot.size = handle.getSize() - HEADER_BYTES;
+        }
       }
-    }
-    if (slot.name === null) {
-      handle.truncate(0);
-      writeHeader(slot, null);
+      if (slot.name === null) {
+        handle.truncate(0);
+        writeHeader(slot, null);
+      }
+    } catch (e) {
+      handle.close();
+      throw e;
     }
     const index = slots.push(slot) - 1;
     if (slot.name === null) free.push(index);
@@ -76,7 +91,6 @@ export async function opfsStoreDir(directory, { capacity = 24 } = {}) {
       existing.push(entryName);
   }
   existing.sort();
-  for (const entryName of existing) await adopt(entryName, false);
   let created = existing.reduce(
     (most, n) => Math.max(most, Number(n.slice(FILE_PREFIX.length)) + 1),
     0,
@@ -86,13 +100,32 @@ export async function opfsStoreDir(directory, { capacity = 24 } = {}) {
     while (free.length < spare)
       await adopt(`${FILE_PREFIX}${String(created++).padStart(6, "0")}`, true);
   };
-  await reserve(Math.max(4, capacity - byName.size));
+  try {
+    for (const entryName of existing) await adopt(entryName, false);
+    await reserve(Math.max(4, capacity - byName.size));
+  } catch (e) {
+    // A handle left open would keep its file locked for this worker too.
+    for (const slot of slots) slot.handle.close();
+    throw e;
+  }
 
+  const handleFor = (index) => {
+    handles.set(nextHandle, { index, removals: slots[index].removals });
+    return nextHandle++;
+  };
   const slotOf = (file) => {
-    const slot = slots[file];
-    if (!slot || slot.name === null)
+    const held = handles.get(file);
+    const slot = held && slots[held.index];
+    if (!slot || slot.name === null || slot.removals !== held.removals)
       throw new Error(`NotFound: no open file ${file}`);
     return slot;
+  };
+  const readSlot = (slot, buffer, at) => {
+    const got = slot.handle.read(buffer, { at: HEADER_BYTES + at });
+    if (got !== buffer.length)
+      throw new Error(
+        `read ${got} of ${buffer.length} bytes from ${slot.name}`,
+      );
   };
 
   const dir = {
@@ -113,12 +146,12 @@ export async function opfsStoreDir(directory, { capacity = 24 } = {}) {
       slot.size = 0;
       writeHeader(slot, name);
       slot.handle.truncate(HEADER_BYTES);
-      return index;
+      return handleFor(index);
     },
     open(name) {
       const index = byName.get(name);
       if (index === undefined) throw new Error(`NotFound: no file ${name}`);
-      return index;
+      return handleFor(index);
     },
     remove(name) {
       const index = byName.get(name);
@@ -129,6 +162,7 @@ export async function opfsStoreDir(directory, { capacity = 24 } = {}) {
       slot.handle.flush();
       slot.name = null;
       slot.size = 0;
+      slot.removals++;
       byName.delete(name);
       free.push(index);
     },
@@ -143,15 +177,8 @@ export async function opfsStoreDir(directory, { capacity = 24 } = {}) {
     },
     sync: (file) => slotOf(file).handle.flush(),
     size: (file) => slotOf(file).size,
-    read(file, buffer, at) {
-      const slot = slotOf(file);
-      const got = slot.handle.read(buffer, { at: HEADER_BYTES + at });
-      if (got !== buffer.length)
-        throw new Error(
-          `read ${got} of ${buffer.length} bytes from ${slot.name}`,
-        );
-    },
-    close() {},
+    read: (file, buffer, at) => readSlot(slotOf(file), buffer, at),
+    close: (file) => handles.delete(file),
   };
 
   return {
@@ -162,11 +189,14 @@ export async function opfsStoreDir(directory, { capacity = 24 } = {}) {
       [...byName].map(([name, index]) => ({ name, size: slots[index].size })),
     /** Bytes `[at, at + buffer.length)` of the live file called `name`. */
     readFile(name, buffer, at) {
-      dir.read(dir.open(name), buffer, at);
+      const index = byName.get(name);
+      if (index === undefined) throw new Error(`NotFound: no file ${name}`);
+      readSlot(slots[index], buffer, at);
     },
     close() {
       for (const slot of slots) slot.handle.close();
       slots.length = 0;
+      handles.clear();
       byName.clear();
       free.length = 0;
     },

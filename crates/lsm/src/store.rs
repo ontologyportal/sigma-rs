@@ -127,7 +127,6 @@ struct Writing {
 /// Reads see the state as of the last commit.  One [`Batch`] may be open at
 /// a time.
 pub struct Store {
-    dir: Arc<dyn Dir>,
     options: Options,
     context: ReadContext,
     version: RwLock<Arc<Version>>,
@@ -135,6 +134,9 @@ pub struct Store {
     next_file: AtomicU64,
     batch_open: AtomicBool,
     merges: AtomicU64,
+    /// Declared last, so the files the store holds open are closed while
+    /// the directory that closes them is still there.
+    dir: Arc<dyn Dir>,
 }
 
 fn check_name(name: &str) -> Result<()> {

@@ -10,7 +10,7 @@
 //                            transaction; `commit` commits it.
 //   - `PersistenceEngine`  — the closed enum of the above, chosen at the call
 //                            site.
-//   - `RecordSource`       — shared read access to a backend's per-table
+//   - `RecordSource`       -- shared read access to a backend's per-table
 //                            records, for caches that fetch entries on demand.
 //
 // The trait, the engine, and the in-memory / no-op backends are always
@@ -43,7 +43,7 @@ pub(crate) trait PersistenceBackend {
     /// Fails if `write` emits a different number of bytes.  Not durable until
     /// `commit`.
     // Only called from `cache/persistence.rs` code that is `cfg(feature =
-    // "snapshot")`, but the impls exist unconditionally — don't cfg out.
+    // "snapshot")`, but the impls exist unconditionally -- don't cfg out.
     #[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
     fn put_with(&mut self, key: &str, len: usize, write: ValueWriter<'_>) -> DiagResult<()>;
     /// Stage a write of `bytes` under `key`.  Not durable until `commit`.

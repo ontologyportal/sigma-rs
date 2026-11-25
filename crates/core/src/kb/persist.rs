@@ -5,8 +5,8 @@
 //! caches keep one record per entry and read entries on demand; the rest
 //! round-trip as whole blobs.  The byte-snapshot and clone paths stay
 //! wholesale (`snapshot_caches` / `restore_caches_from`).  Either way the whole
-//! KB state — source AST, sentences + provenance, symbols, sessions/axiom
-//! status, and the eager indices/taxonomy — goes through the one
+//! KB state -- source AST, sentences + provenance, symbols, sessions/axiom
+//! status, and the eager indices/taxonomy -- goes through the one
 //! backend-agnostic seam.
 
 use crate::layer::TopLayer;

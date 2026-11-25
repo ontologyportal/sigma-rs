@@ -88,10 +88,16 @@ let storeFolder: FileSystemDirectoryHandle | null = null;
 // its blobs, and the output of a merge.
 const SPARE_STORE_FILES = 8;
 
-/** Delete the store's contents and reopen its (now empty) directory. */
+/**
+ * Delete the store's contents and reopen its (now empty) directory. If that
+ * fails the worker is left with no store, so the next `openStore` opens the
+ * directory afresh instead of handing out closed handles.
+ */
 async function emptyStore(): Promise<void> {
   if (!store || !storeFolder) return;
-  store.close();
+  const closing = store;
+  store = null;
+  closing.close();
   await removeOpfsStore(storeFolder);
   store = await opfsStoreDir(storeFolder);
 }
