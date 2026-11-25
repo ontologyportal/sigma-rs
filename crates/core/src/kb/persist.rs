@@ -13,9 +13,9 @@ use crate::layer::TopLayer;
 #[cfg(feature = "persist")]
 use crate::persist::LmdbEnv;
 use crate::persist::PersistenceEngine;
-#[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
+#[cfg(any(feature = "persist", feature = "lsm-store"))]
 use crate::persist::Store;
-#[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
+#[cfg(any(feature = "persist", feature = "lsm-store"))]
 use crate::progress::{DynSink, SinkGuard};
 use crate::semantics::SemanticLayer;
 use crate::{DiagResult, Diagnostic};
@@ -90,25 +90,6 @@ impl<L: TopLayer> KnowledgeBase<L> {
         Self::open_from(Some(&self.layer), Self::native_store(path)?, sink)
     }
 
-    /// Replace this KB's contents with the store kept in `file`, keeping this
-    /// KB's settings and progress sink, and stay attached to it:
-    /// [`persist`](Self::persist) writes back to the same file.  An empty
-    /// file becomes an empty store.  Entries of the paged caches are read
-    /// from the file on demand rather than loaded up front.
-    ///
-    /// A store this KB is already attached to is closed first (see
-    /// [`close_store`](Self::close_store)), so on an error such a KB is left
-    /// empty; a KB with no store keeps its contents.
-    #[cfg(feature = "file-store")]
-    pub fn open_file(&mut self, file: impl crate::persist::StoreFile) -> DiagResult<()> {
-        if self.db.is_some() {
-            self.close_store();
-        }
-        let store = Store::File(std::sync::Arc::new(crate::persist::FileStore::open(file)?));
-        *self = Self::open_from(Some(&self.layer), store, self.progress.clone())?;
-        Ok(())
-    }
-
     /// Replace this KB's contents with the store kept in `dir`, keeping this
     /// KB's settings and progress sink, and stay attached to it:
     /// [`persist`](Self::persist) writes back to the same directory.  An
@@ -134,14 +115,14 @@ impl<L: TopLayer> KnowledgeBase<L> {
     /// empty with its settings.  Nothing unsaved is written: call
     /// [`persist`](Self::persist) first to keep it.  The store's files must
     /// not be truncated, replaced or reopened while a KB is still attached.
-    #[cfg(any(feature = "file-store", feature = "lsm-store"))]
+    #[cfg(feature = "lsm-store")]
     pub fn close_store(&mut self) {
         let mut empty = Self::from_layer(Self::empty_layer(Some(&self.layer)));
         empty.progress = self.progress.clone();
         *self = empty;
     }
 
-    #[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
+    #[cfg(any(feature = "persist", feature = "lsm-store"))]
     fn open_from(template: Option<&L>, store: Store, sink: Option<DynSink>) -> DiagResult<Self> {
         let _sink_guard = SinkGuard::install(sink.clone());
         let layer = Self::empty_layer(template);
@@ -237,7 +218,7 @@ impl<L: TopLayer> KnowledgeBase<L> {
     /// Fails when no database is attached (the KB was not built with
     /// [`Self::open`] or attached with `open_dir`): nothing would reach
     /// disk, so reporting success would be a lie.
-    #[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
+    #[cfg(any(feature = "persist", feature = "lsm-store"))]
     pub fn persist(&self) -> DiagResult<()> {
         with_guard!(self);
         let Some(store) = &self.db else {
@@ -850,7 +831,7 @@ mod round_trip_tests {
 
 /// The tests every attachable store must pass: `$open` attaches a KB to a
 /// `$Handle`, whose clones share one store.
-#[cfg(all(test, any(feature = "file-store", feature = "lsm-store")))]
+#[cfg(all(test, feature = "lsm-store"))]
 macro_rules! attached_store_tests {
     ($Handle:ty, $open:ident) => {
         use crate::TranslationLayer;
@@ -1119,13 +1100,6 @@ macro_rules! attached_store_tests {
             assert_eq!(roots(&back).len(), 4);
         }
     };
-}
-
-#[cfg(all(test, feature = "file-store"))]
-mod file_store_tests {
-    use crate::persist::MemoryFile;
-
-    attached_store_tests!(MemoryFile, open_file);
 }
 
 #[cfg(all(test, feature = "lsm-store"))]

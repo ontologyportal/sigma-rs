@@ -14,9 +14,6 @@ snapshot = ["dep:bincode"]
 # LMDB-backed persistence. Pulls in heed and, transitively, the bincode
 # serialization the snapshot layer provides.
 persist = ["dep:heed", "snapshot"]
-# Single-file record store over a caller-supplied random-access file (redb).
-# Pure Rust and wasm32-safe: the on-disk store for targets LMDB cannot reach.
-file-store = ["dep:redb", "snapshot"]
 # Directory record store over a caller-supplied set of files (sigmakee-rs-lsm).
 lsm-store = ["dep:sigmakee-rs-lsm", "snapshot"]
 # The external-prover LAYER: `ExternalProverLayer`, the `ProverRunner`
@@ -99,8 +96,6 @@ web-time                     = "1.1"
 # persist feature
 heed    = { version = "0.20", features = ["serde-bincode"], optional = true }
 bincode = { version = "1",                                  optional = true }
-# file-store feature
-redb    = { version = "5",                                  optional = true }
 # lsm-store feature
 sigmakee-rs-lsm = { path = "../lsm",                        optional = true }
 

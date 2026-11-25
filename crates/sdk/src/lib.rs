@@ -105,8 +105,6 @@ pub use session::man::{
 };
 #[cfg(feature = "lsm-store")]
 pub use sigmakee_rs_core::lsm;
-#[cfg(feature = "file-store")]
-pub use sigmakee_rs_core::StoreFile;
 pub use sigmakee_rs_core::{DynSink, LogLevel, ProgressEvent, ProgressSink};
 
 // FFI-safe view projections (see `session::views`): boundary-safe serde

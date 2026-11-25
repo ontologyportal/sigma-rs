@@ -35,7 +35,6 @@ default            = ["persist", "ask", "parallel", "http", "git", "lexicon"]
 # API surface (e.g. `ask` adds AskOp / TestOp).
 persist            = ["snapshot", "sigmakee-rs-core/persist"]
 snapshot           = ["sigmakee-rs-core/snapshot"]
-file-store         = ["snapshot", "sigmakee-rs-core/file-store"]
 lsm-store          = ["snapshot", "sigmakee-rs-core/lsm-store"]
 external-prover    = ["sigmakee-rs-core/external-prover"]
 ask                = ["external-prover", "sigmakee-rs-core/ask"]

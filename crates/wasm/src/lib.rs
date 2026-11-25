@@ -15,11 +15,9 @@ pub mod external_prover;
 pub mod lsp;
 pub mod session;
 mod store_dir;
-mod store_file;
 pub mod types;
 
 pub use config::*;
 pub use lsp::*;
 pub use session::*;
 pub use store_dir::StoreDirHandle;
-pub use store_file::StoreFileHandle;

@@ -3,8 +3,8 @@
  * `Session` / `Source` / `Backend` / `Config` for the browser.
  */
 import { Config, Session as WasmSession } from "./engine";
-import type { StoreDirHandle, StoreFileHandle } from "./engine";
-export type { StoreDirHandle, StoreFileHandle } from "./engine";
+import type { StoreDirHandle } from "./engine";
+export type { StoreDirHandle } from "./engine";
 
 export { Config };
 /** The raw wasm binding behind {@link Session.kb}. */
@@ -758,13 +758,6 @@ export class Session {
   snapshot(): Uint8Array<ArrayBuffer>;
   /** Thaw a KB frozen by {@link Session.snapshot}, replacing this session in place. Native backend only. */
   restore(bytes: Uint8Array): void;
-  /**
-   * Replace this session with the store kept in `file` and stay attached to
-   * it; sentences are read from the file on demand. `file` is an OPFS
-   * `FileSystemSyncAccessHandle` or `storeFile(path)` from `sigmakee/node`.
-   * Native backend only.
-   */
-  openStore(file: StoreFileHandle): void;
   /**
    * Replace this session with the store kept in `dir` and stay attached to
    * it; sentences are read on demand and a save writes only what changed.

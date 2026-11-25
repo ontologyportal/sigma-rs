@@ -186,7 +186,7 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
     /// (see [`Self::ingest_in_batches`]): retract the formulas it had added
     /// so far, restoring each source to its last finished contents, and make
     /// that durable.  A no-op when no ingest was left unfinished.
-    #[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
+    #[cfg(any(feature = "persist", feature = "lsm-store"))]
     pub(in crate::kb) fn discard_unfinished_ingests(&self) -> crate::DiagResult<()> {
         let side = self.layer.semantic().syntactic.source.side();
         let unfinished = side.unfinished();
@@ -286,7 +286,7 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
             );
             let step = self.layer.cascade(vec![part(nodes, SourcePart::Batch)]);
             merge(&mut outcome, step);
-            #[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
+            #[cfg(any(feature = "persist", feature = "lsm-store"))]
             if save_each {
                 if let Err(e) = self.persist() {
                     outcome.errors.push(*e);
@@ -294,7 +294,7 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
                 }
             }
         }
-        #[cfg(not(any(feature = "persist", feature = "file-store", feature = "lsm-store")))]
+        #[cfg(not(any(feature = "persist", feature = "lsm-store")))]
         let _ = save_each;
         let step = self
             .layer
@@ -352,7 +352,7 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
             && source.prebuilt.is_none()
             && matches!(source.parser, crate::Parser::Kif { .. })
         {
-            #[cfg(any(feature = "persist", feature = "file-store", feature = "lsm-store"))]
+            #[cfg(any(feature = "persist", feature = "lsm-store"))]
             {
                 let batch = self.layer.cache_config().ingest_batch();
                 if batch > 0 && self.db.is_some() {

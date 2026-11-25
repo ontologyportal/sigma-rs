@@ -322,8 +322,6 @@ pub(crate) enum PersistenceEngine<'a> {
     /// LMDB on disk.
     #[cfg(feature = "persist")]
     Lmdb(LmdbBackend<'a>),
-    #[cfg(feature = "file-store")]
-    File(Box<super::FileBackend<'a>>),
     #[cfg(feature = "lsm-store")]
     Lsm(Box<super::LsmBackend<'a>>),
 }
@@ -352,8 +350,6 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.put_with(key, len, write),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.put_with(key, len, write),
-            #[cfg(feature = "file-store")]
-            Self::File(f) => f.put_with(key, len, write),
             #[cfg(feature = "lsm-store")]
             Self::Lsm(l) => l.put_with(key, len, write),
         }
@@ -364,8 +360,6 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.get(key),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.get(key),
-            #[cfg(feature = "file-store")]
-            Self::File(f) => f.get(key),
             #[cfg(feature = "lsm-store")]
             Self::Lsm(l) => l.get(key),
         }
@@ -376,8 +370,6 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.remove(key),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.remove(key),
-            #[cfg(feature = "file-store")]
-            Self::File(f) => f.remove(key),
             #[cfg(feature = "lsm-store")]
             Self::Lsm(l) => l.remove(key),
         }
@@ -388,8 +380,6 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.put_record(table, key, value),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.put_record(table, key, value),
-            #[cfg(feature = "file-store")]
-            Self::File(f) => f.put_record(table, key, value),
             #[cfg(feature = "lsm-store")]
             Self::Lsm(l) => l.put_record(table, key, value),
         }
@@ -400,8 +390,6 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.delete_record(table, key),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.delete_record(table, key),
-            #[cfg(feature = "file-store")]
-            Self::File(f) => f.delete_record(table, key),
             #[cfg(feature = "lsm-store")]
             Self::Lsm(l) => l.delete_record(table, key),
         }
@@ -412,8 +400,6 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.clear_records(table),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.clear_records(table),
-            #[cfg(feature = "file-store")]
-            Self::File(f) => f.clear_records(table),
             #[cfg(feature = "lsm-store")]
             Self::Lsm(l) => l.clear_records(table),
         }
@@ -424,8 +410,6 @@ impl PersistenceBackend for PersistenceEngine<'_> {
             Self::Memory(m) => m.commit(),
             #[cfg(feature = "persist")]
             Self::Lmdb(l) => l.commit(),
-            #[cfg(feature = "file-store")]
-            Self::File(f) => f.commit(),
             #[cfg(feature = "lsm-store")]
             Self::Lsm(l) => l.commit(),
         }

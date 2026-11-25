@@ -94,25 +94,6 @@ impl Session {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
-    /// Replace this instance's contents with the store kept in `file` and
-    /// stay attached to it: [`persist`](Session::persist) writes back to the
-    /// same file.  An empty file becomes an empty store.  Unlike
-    /// [`restore`](Session::restore), sentences are read from the file as
-    /// they are needed, so the store's size does not count against wasm
-    /// memory.  The active [`Config`](crate::Config) is preserved.
-    ///
-    /// `file` is an OPFS `FileSystemSyncAccessHandle` or any object with the
-    /// same `getSize` / `read` / `write` / `truncate` / `flush` methods.  It
-    /// must stay open for as long as the session uses it.
-    #[wasm_bindgen(js_name = openStore)]
-    pub fn open_store(&mut self, file: crate::store_file::StoreFileHandle) -> Result<(), JsValue> {
-        self.session
-            .write()
-            .expect("kb lock not poisoned")
-            .open_file(crate::store_file::JsStoreFile::register(file))
-            .map_err(|e| JsValue::from_str(&e.to_string()))
-    }
-
     /// Replace this instance's KB with the store kept in `dir` and stay
     /// attached to it: [`persist`](Session::persist) writes back to the same
     /// directory.  An empty directory becomes an empty store.  Sentences are
