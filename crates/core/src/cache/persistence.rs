@@ -134,6 +134,12 @@ where
         encode: encode_record::<K, V>,
         decode: Arc::new(decode_record::<K, V>),
         decode_key: decode_record_key::<K>,
+        spill: Some(super::backends::SpillCodec {
+            encode_head: |head| bincode::serialize(head).map_err(codec_error),
+            decode_head: |bytes| bincode::deserialize(bytes).map_err(codec_error),
+            encode_delta: |delta| bincode::serialize(delta).map_err(codec_error),
+            decode_delta: |bytes| bincode::deserialize(bytes).map_err(codec_error),
+        }),
     }
 }
 
@@ -170,13 +176,61 @@ where
                 })
             });
         }
+        let limits = self.entries().config();
         self.entries()
-            .attach_cold(ColdTier::new(Arc::clone(records), B::NAME, codec));
+            .attach_cold(ColdTier::new(Arc::clone(records), B::NAME, codec, limits));
+        for (table, side_table) in self.side_tables() {
+            side_table.attach_table(records, table, limits);
+        }
         if let Some(side) = thaw_value::<B::SideSnapshot>(backend, &side_key(B::NAME))? {
             self.restore_side(side);
         }
         Ok(())
     }
+}
+
+impl<K, V> super::backends::RecordTable for super::EntryCache<K, V>
+where
+    K: Serialize + DeserializeOwned + Eq + Hash + Clone + Send + Sync + 'static,
+    V: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
+{
+    #[cfg(feature = "snapshot")]
+    fn attach_table(
+        &self,
+        records: &Arc<dyn RecordSource>,
+        table: &'static str,
+        limits: &super::CacheConfig,
+    ) {
+        self.attach_cold(ColdTier::new(
+            Arc::clone(records),
+            table,
+            record_codec(),
+            limits,
+        ));
+    }
+    #[cfg(feature = "snapshot")]
+    fn flush_table(&self, backend: &mut dyn PersistenceBackend, table: &str) -> DiagResult<()> {
+        self.write_records(backend, table, &record_codec())
+    }
+    #[cfg(feature = "snapshot")]
+    fn mark_table_clean(&self) {
+        self.mark_clean();
+    }
+
+    #[cfg(not(feature = "snapshot"))]
+    fn attach_table(
+        &self,
+        _records: &Arc<dyn RecordSource>,
+        _table: &'static str,
+        _limits: &super::CacheConfig,
+    ) {
+    }
+    #[cfg(not(feature = "snapshot"))]
+    fn flush_table(&self, _backend: &mut dyn PersistenceBackend, _table: &str) -> DiagResult<()> {
+        Ok(())
+    }
+    #[cfg(not(feature = "snapshot"))]
+    fn mark_table_clean(&self) {}
 }
 
 /// Blob key for the side state of a paged cache (its entries are records).
@@ -277,12 +331,18 @@ where
         }
         self.entries()
             .write_records(backend, B::NAME, &record_codec())?;
-        freeze_value(backend, &side_key(B::NAME), &self.snapshot_side())
+        for (table, side_table) in self.side_tables() {
+            side_table.flush_table(backend, table)?;
+        }
+        freeze_value(backend, &side_key(B::NAME), &self.snapshot_resident_side())
     }
     #[cfg(feature = "snapshot")]
     fn mark_clean(&self) {
         if B::PAGED {
             self.entries().mark_clean();
+            for (_, side_table) in self.side_tables() {
+                side_table.mark_table_clean();
+            }
         }
     }
 }

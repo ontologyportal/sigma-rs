@@ -355,6 +355,39 @@ export class Session {
   }
 
   /**
+   * Replace this session's contents with the store kept in `dir` and stay
+   * attached to it (native backend): {@link Session#persist} writes back to
+   * the same directory. An empty directory becomes an empty store. Sentences
+   * are read from the store as they are needed, and a save writes only what
+   * changed, to new files.
+   *
+   * `dir` is `(await opfsStoreDir(handle)).dir` from `sigmakee/opfs` (workers
+   * only) or, in Node, the result of `storeDir(path)` from `sigmakee/node`.
+   * @param {import("./engine.js").StoreDirHandle} dir
+   */
+  openStoreDir(dir) {
+    return this.#kb.openStoreDir(dir);
+  }
+
+  /**
+   * Detach from the store opened with {@link Session#openStoreDir}, leaving
+   * this session empty with its {@link Config}. Nothing unsaved is written.
+   * Call this before closing or reopening the store's files: they must not
+   * change under an attached session.
+   */
+  closeStore() {
+    return this.#kb.closeStore();
+  }
+
+  /**
+   * Write every change since the last `persist` back to the store opened
+   * with {@link Session#openStoreDir}, atomically.
+   */
+  persist() {
+    return this.#kb.persist();
+  }
+
+  /**
    * Assert one formula into an in-memory session (default "default").
    * @param {string} text
    * @param {string} [session]

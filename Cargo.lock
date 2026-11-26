@@ -2578,12 +2578,21 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sigmakee-rs-lsm",
  "smallvec",
  "thiserror",
  "vampire-prover",
  "vampire-sys",
  "web-time",
  "winnow",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "sigmakee-rs-lsm"
+version = "2.3.1"
+dependencies = [
+ "heed",
  "xxhash-rust",
 ]
 

@@ -446,6 +446,16 @@ pub enum Cmd {
         /// loads and you want to start clean.
         #[arg(long)]
         flush: bool,
+
+        /// Experimental. Load KIF files N top-level formulas at a time,
+        /// saving each batch to the database before reading the next,
+        /// instead of parsing and holding each whole file first.  A batched
+        /// load that fails or is interrupted is undone the next time the
+        /// database is opened, restoring each file's previously loaded
+        /// contents.  Uses less memory than an ordinary load, but is slower
+        /// and writes a larger database.
+        #[arg(long, value_name = "N")]
+        batch: Option<usize>,
     },
 
     /// Show documentation, signatures, and taxonomy for a symbol -- the

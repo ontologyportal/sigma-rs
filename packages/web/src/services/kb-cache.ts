@@ -1,10 +1,11 @@
 /**
- * KB snapshot cache (OPFS).
+ * KB boot cache (OPFS).
  *
  * Boot's expensive work is re-fetching every 'sumo'-origin file over HTTP and
- * re-running ingest+promote+validate from scratch. The core KB has its own
- * freeze/thaw seam (session.snapshot()/restore()) built exactly for this; this
- * cache pairs a frozen snapshot with a cached copy of each 'sumo' file's text
+ * re-running ingest+promote+validate from scratch. The engine can keep its KB
+ * in a store directory instead (session.openStoreDir()/persist()), reading
+ * sentences from it on demand; this cache pairs that store with a cached copy of each
+ * 'sumo' file's text
  * (needed for the Edit tab / file-size display, which read `constituents[i]
  * .text` regardless of how the KB itself got built) so a matching boot can
  * skip BOTH the network fetch and the ingest+promote -- not just one of them.
@@ -13,16 +14,15 @@
  * (`sumo`-origin content is pinned to a commit, not versioned per-file), and
  * a fingerprint of the exact (name, origin) set loaded -- plus each tracked
  * local edit's content -- must match (a different file set, or a different
- * edit on top of it, obviously needs a different snapshot). `file`-origin
+ * edit on top of it, obviously needs a different store). `file`-origin
  * text has no commit to pin to, so its cache freshness instead relies on
  * every mutation path (ingest/update/remove/reset) funnelling through
  * promoteAndValidate, which rewrites the cache after every successful
  * promote -- there is no separate "invalidate" step, just "always keep the
  * cache as fresh as the last successful promote".
  *
- * In the native apps the snapshot itself stays with the engine, on disk;
- * what is cached here in its place is the engine's receipt for it (see
- * worker/native-engine.ts).
+ * In the native apps the engine keeps the store among the app's own files
+ * (crates/desktop/src/engine.rs) rather than in OPFS.
  *
  * `url`-origin constituents have no version signal at all (an arbitrary
  * link's content can change with nothing to detect it against), so their
@@ -42,22 +42,30 @@ import { useWordNetStore } from "../stores/wordnet";
 
 const SUMO_CACHE_DIR = "sumo-cache";
 const SUMO_CACHE_META = "meta.json";
-const SUMO_CACHE_SNAPSHOT = "snapshot.bin";
+const SUMO_CACHE_STORE = "kb.lsm";
+// What this cache kept the KB in before the store directory: a whole-KB
+// snapshot, then a single store file. Removed on save.
+const LEGACY_STORES = ["snapshot.bin", "kb.store"];
 
-// Folded into the fingerprint. A snapshot holds each constituent under its
+// Folded into the fingerprint. The store holds each constituent under its
 // engine name, which `engineFile` derives rather than `saved` recording -- so
 // a change to that derivation leaves `saved` identical and must bump this, or
 // an upgrade restores a session whose names the new code cannot find.
 const ENGINE_NAMES_VERSION = "engine-names-2";
 
-// A snapshot costs hundreds of ms of WORKER time (blocking every query behind
-// it) plus a multi-MB write, and only ever pays off on the next boot -- so a
+// A save costs WORKER time (blocking every query behind it) plus a write of
+// everything that changed, and only ever pays off on the next boot -- so a
 // burst of mutations coalesces into one write instead of one write each.
 const KB_CACHE_SAVE_DELAY_MS = 5000;
 
 // Lazily opened, separate from the top-level OPFS dir 'file'-origin uploads
 // already use.
 let sumoCacheDirHandle: FileSystemDirectoryHandle | null = null;
+
+// Whether the worker's session is attached to the store file. False when the
+// file could not be opened (OPFS unavailable, or another tab holds it): the
+// session then lives in memory only and nothing is cached.
+let storeAttached = false;
 
 // name -> the exact text last written to the cache this session.
 const cachedText = new Map<string, string>();
@@ -121,7 +129,7 @@ function kbCacheEligible(): boolean {
 }
 
 /**
- * Attempt a cache-hit boot: restore the KB from a cached snapshot and
+ * Attempt a cache-hit boot: open the KB from the cached store and
  * populate `kb.constituents` from cached ('sumo') / OPFS ('file') text,
  * skipping the fetch+ingest+promote loop entirely.
  *
@@ -165,14 +173,17 @@ export async function tryRestore(
     if (meta.stale && Object.keys(meta.stale).length) return false;
 
     onProgress("Restoring from cache...");
-    const bytes = new Uint8Array(
-      await (
-        await (await dir.getFileHandle(SUMO_CACHE_SNAPSHOT)).getFile()
-      ).arrayBuffer(),
-    );
-    await call("restore", { bytes }, [bytes.buffer]);
-    // The snapshot covers the KB itself, not the lexicon (a separate sidecar,
-    // never part of the snapshot), so it's fetched fresh here too.
+    const { files } = await call("openStore", {
+      dir: SUMO_CACHE_DIR,
+      name: SUMO_CACHE_STORE,
+      reset: false,
+    });
+    storeAttached = true;
+    // The metadata can outlive the store it describes (a restored backup, a
+    // store emptied for a rebuild that never finished).
+    if (files === 0) return false;
+    // The store covers the KB itself, not the lexicon (a separate sidecar,
+    // never part of the store), so it's fetched fresh here too.
     onProgress("Fetching WordNet lexicon...");
     await useWordNetStore().install();
     onProgress("Loading WordNet lexicon...");
@@ -194,7 +205,26 @@ export async function tryRestore(
     onProgress("Cache restored");
     return true;
   } catch {
-    return false; // no cache dir yet, a missing/corrupt entry, restore() rejected, ...
+    return false; // no cache dir yet, a missing/corrupt entry, openStore rejected, ...
+  }
+}
+
+/**
+ * Start the normal (cache-miss) boot on an empty store, so the KB it builds
+ * can be saved for the next boot. Best effort: when the store cannot be
+ * opened the session stays in memory and saving is skipped.
+ */
+export async function startFreshStore(): Promise<void> {
+  try {
+    await call("openStore", {
+      dir: SUMO_CACHE_DIR,
+      name: SUMO_CACHE_STORE,
+      reset: true,
+    });
+    storeAttached = true;
+  } catch (e) {
+    storeAttached = false;
+    console.warn("KB cache: store unavailable, running in memory", e);
   }
 }
 
@@ -219,7 +249,7 @@ let saveScheduled = false;
  */
 async function save() {
   saveScheduled = false;
-  if (!kbCacheEligible()) return;
+  if (!storeAttached || !kbCacheEligible()) return;
   try {
     // The commit the loaded upstream text is at: the pinned one, else the tip
     // (what an unpinned boot fetched).
@@ -227,7 +257,6 @@ async function save() {
       useKBStore().pinnedRef(GitOrigin.default()) ??
       (await fetchLastCommitInfo())?.sha;
     if (!sha) return;
-    const bytes = (await call("snapshot")).bytes;
     const dir = await getSumoCacheDir();
     for (const { name, origin, text } of useKBStore().constituents) {
       // Upstream text cannot change within a session and a local edit changes
@@ -237,7 +266,11 @@ async function save() {
       await writeOpfsFile(dir, opfsSafeName(name), text);
       cachedText.set(name, text);
     }
-    await writeOpfsFile(dir, SUMO_CACHE_SNAPSHOT, bytes);
+    await call("persist");
+    for (const legacy of LEGACY_STORES)
+      await dir.removeEntry(legacy).catch(() => {
+        /* already gone */
+      });
     const stale = Object.fromEntries(
       useKBStore()
         .constituents.filter((c) => c.stale)
@@ -253,7 +286,7 @@ async function save() {
       }),
     );
   } catch (e) {
-    console.warn("KB snapshot cache: failed to save", e);
+    console.warn("KB cache: failed to save", e);
   }
 }
 
@@ -295,14 +328,17 @@ export function installFlushOnHide(): () => void {
  *  KB is untouched, so a fresh boot (a manual reload) is what actually
  *  exercises the change. */
 export async function clearCache(): Promise<void> {
-  const boot = useBootStore();
   try {
-    if (boot.opfsRoot)
-      await boot.opfsRoot.removeEntry(SUMO_CACHE_DIR, { recursive: true });
+    // The store's files are open in the worker and cannot be removed under
+    // it; without the metadata beside it the next boot rebuilds it from
+    // scratch.
+    const dir = await getSumoCacheDir();
+    const names: string[] = [];
+    for await (const name of dir.keys())
+      if (name !== SUMO_CACHE_STORE) names.push(name);
+    for (const name of names) await dir.removeEntry(name, { recursive: true });
   } catch {
     // Nothing cached yet is not a failure -- either way the cache is now clear.
   }
-  // The lazily-opened handle would otherwise point at a removed directory.
-  sumoCacheDirHandle = null;
   cachedText.clear();
 }

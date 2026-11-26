@@ -9,11 +9,9 @@
 //! message }` -- the value the binding would return, or the message it
 //! would throw.
 //!
-//! One exception: a session's `snapshot` stays on disk, in the file
-//! [`Engine::set_snapshot_file`] names, rather than crossing to the page --
-//! which gets a receipt for it instead (the snapshot's hash), keeps that
-//! where the browser build keeps the snapshot, and hands it back to
-//! `restore`.
+//! One difference: where the browser build hands `openStoreDir` an OPFS
+//! directory, the page here names the store's path among the app's files
+//! (see [`Engine::set_files`]), and the engine opens it on disk.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -28,12 +26,15 @@ use sigmakee_rs_sdk::frontend::{
     audit_document_keys, AuditPosition, AuditRequest, CeltOptions, FirstName, FrontendStack,
     ProverChoice, ProverSettings,
 };
+use sigmakee_rs_sdk::lsm::FsDir;
 use sigmakee_rs_sdk::prover::external::backends::{EproverRunner, VampireRunner};
 use sigmakee_rs_sdk::{
     man_kind_from_str, DiagnosticView, KnowledgeBase, Prover, ScratchValidationView, SearchOpts,
     Session, SineParams, SourceFile, TaxConstraint, TestCaseView, WordNetSenseFilter,
 };
 use sumo_lsp::state::GlobalState;
+
+use crate::native_fs::NativeFs;
 
 /// Session name for the shared desktop KB.
 const DESKTOP_SESSION: &str = "sumo-desktop";
@@ -63,7 +64,7 @@ pub struct Engine {
     sessions: Mutex<HashMap<u32, Arc<EngineSession>>>,
     lsps: Mutex<HashMap<u32, Arc<GlobalState<FrontendStack>>>>,
     prover_paths: RwLock<ProverPaths>,
-    snapshot_file: RwLock<Option<PathBuf>>,
+    files: RwLock<Option<Arc<NativeFs>>>,
 }
 
 #[derive(Deserialize)]
@@ -135,47 +136,64 @@ impl Engine {
         self.prover_paths.read().expect("prover paths").clone()
     }
 
-    /// Keep session snapshots in `path`; until set, `snapshot` fails.
-    pub fn set_snapshot_file(&self, path: PathBuf) {
-        *self.snapshot_file.write().expect("snapshot file") = Some(path);
+    /// Keep session stores among the app's `files`; until set, `openStoreDir`
+    /// fails.
+    pub fn set_files(&self, files: Arc<NativeFs>) {
+        *self.files.write().expect("files") = Some(files);
     }
 
-    /// `snapshot` (write the KB to the snapshot file, reply with its
-    /// receipt) and `restore` (given the receipt, thaw the file if it still
-    /// matches).
-    fn snapshot_call(&self, engine: &EngineSession, method: &str, args: &Args) -> Reply {
-        let path = self
-            .snapshot_file
-            .read()
-            .expect("snapshot file")
-            .clone()
-            .ok_or("this app keeps no knowledge base snapshots")?;
-        let io = |e: std::io::Error| format!("{}: {e}", path.display());
-        if method == "snapshot" {
-            let bytes = engine
-                .session
-                .read()
-                .expect("kb lock not poisoned")
-                .snapshot_bytes()
-                .map_err(|e| e.to_string())?;
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(io)?;
+    /// A session's store: `openStoreDir` (`{ path, reset }`: a directory
+    /// among the app's files, emptied first when `reset`), `closeStore` and
+    /// `persist`.
+    fn store_call(&self, engine: &EngineSession, method: &str, args: &Args) -> Reply {
+        match method {
+            "openStoreDir" => {
+                #[derive(Deserialize)]
+                struct StoreAt {
+                    path: String,
+                    #[serde(default)]
+                    reset: bool,
+                }
+                let at: StoreAt = args.get(0)?;
+                let files = self
+                    .files
+                    .read()
+                    .expect("files")
+                    .clone()
+                    .ok_or("this app keeps no knowledge base store")?;
+                let parts: Vec<String> = at.path.split('/').map(str::to_string).collect();
+                let dir = files.resolve(&parts)?;
+                let io = |e: std::io::Error| format!("{}: {e}", dir.display());
+                let mut session = engine.session.write().expect("kb lock not poisoned");
+                session.close_store();
+                if at.reset {
+                    match std::fs::remove_dir_all(&dir) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(e)),
+                        _ => {}
+                    }
+                }
+                let store = FsDir::new(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                session.open_dir(store).map_err(|e| e.to_string())?;
+                Ok(Value::Null)
             }
-            crate::native_fs::write_atomic(&path, &bytes).map_err(io)?;
-            return Ok(json!(receipt(&bytes)?));
+            "closeStore" => {
+                engine
+                    .session
+                    .write()
+                    .expect("kb lock not poisoned")
+                    .close_store();
+                Ok(Value::Null)
+            }
+            _ => {
+                engine
+                    .session
+                    .read()
+                    .expect("kb lock not poisoned")
+                    .persist()
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::Null)
+            }
         }
-        let expected = args.get::<String>(0)?;
-        let bytes = std::fs::read(&path).map_err(io)?;
-        if receipt(&bytes)? != expected {
-            return Err("the saved knowledge base is not the one this receipt is for".into());
-        }
-        engine
-            .session
-            .write()
-            .expect("kb lock not poisoned")
-            .restore_bytes(&bytes)
-            .map_err(|e| e.to_string())?;
-        Ok(Value::Null)
     }
 
     /// Answer one request body with its JSON reply. With `SIGMA_ENGINE_LOG`
@@ -216,7 +234,9 @@ impl Engine {
                     .cloned()
                     .ok_or("this session was freed")?;
                 match call.method.as_str() {
-                    "snapshot" | "restore" => self.snapshot_call(&session, &call.method, &args),
+                    "openStoreDir" | "closeStore" | "persist" => {
+                        self.store_call(&session, &call.method, &args)
+                    }
                     method => session_call(&session, &self.prover_paths(), method, &args),
                 }
             }
@@ -316,13 +336,6 @@ impl Engine {
             other => Err(format!("unknown engine method {other:?}")),
         }
     }
-}
-
-/// A snapshot's receipt: the git blob id of its bytes.
-fn receipt(bytes: &[u8]) -> Result<String, String> {
-    git2::Oid::hash_object(git2::ObjectType::Blob, bytes)
-        .map(|oid| oid.to_string())
-        .map_err(|e| e.to_string())
 }
 
 fn session_call(engine: &EngineSession, paths: &ProverPaths, method: &str, args: &Args) -> Reply {
@@ -673,32 +686,43 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_stays_on_disk_and_restores_by_its_receipt() {
-        let dir = std::env::temp_dir().join(format!("sigma-snapshot-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_store_on_disk_outlives_its_session() {
+        let root = std::env::temp_dir().join(format!("sigma-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
         let engine = Engine::default();
-        engine.set_snapshot_file(dir.join("kb-snapshot.bin"));
-        let id = session_with(&engine, KB);
-        let receipt = call(&engine, "session", id, "snapshot", json!([])).expect("snapshot");
-        let receipt = receipt.as_str().expect("a receipt").to_string();
-        assert_eq!(receipt.len(), 40, "a blob id, not the snapshot itself");
+        engine.set_files(Arc::new(NativeFs::new(root.clone()).expect("files")));
+        let at = |reset| json!([{ "path": "sumo-cache/kb.lsm", "reset": reset }]);
 
-        let fresh = call(&engine, "engine", 0, "newSession", json!([]))
+        let id = call(&engine, "engine", 0, "newSession", json!([]))
             .expect("session")
             .as_u64()
             .expect("an id") as u32;
-        let wrong = call(
-            &engine,
-            "session",
-            fresh,
-            "restore",
-            json!(["0".repeat(40)]),
+        call(&engine, "session", id, "openStoreDir", at(true)).expect("open");
+        let errors =
+            call(&engine, "session", id, "loadKif", json!([KB, "test.kif"])).expect("load");
+        assert_eq!(errors, json!([]));
+        call(&engine, "session", id, "persist", json!([])).expect("persist");
+        call(&engine, "session", id, "closeStore", json!([])).expect("close");
+        assert!(
+            root.join("sumo-cache/kb.lsm").is_dir(),
+            "kept among the files"
         );
-        assert!(wrong.expect_err("a stale receipt").contains("receipt"));
-        call(&engine, "session", fresh, "restore", json!([receipt])).expect("restore");
-        let page = call(&engine, "session", fresh, "manpage", json!(["Dog"])).expect("manpage");
-        assert!(page.is_object(), "the restored session has the KB");
-        let _ = std::fs::remove_dir_all(&dir);
+
+        let next = call(&engine, "engine", 0, "newSession", json!([]))
+            .expect("session")
+            .as_u64()
+            .expect("an id") as u32;
+        call(&engine, "session", next, "openStoreDir", at(false)).expect("reopen");
+        let page = call(&engine, "session", next, "manpage", json!(["Dog"])).expect("manpage");
+        assert!(page.is_object(), "the reopened store has the KB");
+        call(&engine, "session", next, "closeStore", json!([])).expect("close");
+
+        call(&engine, "session", next, "openStoreDir", at(true)).expect("reset");
+        let stats = call(&engine, "session", next, "stats", json!([])).expect("stats");
+        assert_eq!(stats["files"], 0, "reset empties it");
+        let escape = json!([{ "path": "../outside", "reset": false }]);
+        assert!(call(&engine, "session", next, "openStoreDir", escape).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -715,8 +739,15 @@ mod tests {
         assert!(bad.expect_err("unknown backend").contains("z3"));
         assert!(call(&engine, "session", id, "nope", json!([])).is_err());
         assert!(
-            call(&engine, "session", id, "snapshot", json!([])).is_err(),
-            "no snapshot file is set"
+            call(
+                &engine,
+                "session",
+                id,
+                "openStoreDir",
+                json!([{ "path": "kb" }])
+            )
+            .is_err(),
+            "no store folder is set"
         );
         assert!(call(
             &engine,

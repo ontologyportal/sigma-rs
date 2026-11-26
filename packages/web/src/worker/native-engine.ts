@@ -61,8 +61,8 @@ function sessionId(session: object): number {
 }
 
 /** A knowledge base plus provers, in the native engine. The object the
- *  constructor returns is a proxy forwarding every method but `configure`,
- *  `snapshot`, `restore` and `free` as is. */
+ *  constructor returns is a proxy forwarding every method but `configure`
+ *  and `free` as is. */
 export class Session {
   constructor() {
     const id = engineCall("engine", 0, "newSession", []) as number;
@@ -82,19 +82,6 @@ export class Session {
 
   configure(config: Config): void {
     engineCall("session", sessionId(this), "configure", [{ ...config }]);
-  }
-
-  /** The engine keeps the snapshot on disk; its bytes here are a receipt
-   *  for it, which {@link restore} takes back. */
-  snapshot(): Uint8Array<ArrayBuffer> {
-    const receipt = engineCall("session", sessionId(this), "snapshot", []);
-    return new TextEncoder().encode(receipt as string);
-  }
-
-  restore(receipt: Uint8Array): void {
-    engineCall("session", sessionId(this), "restore", [
-      new TextDecoder().decode(receipt),
-    ]);
   }
 
   free(): void {

@@ -154,7 +154,9 @@ impl NativeFs {
     /// The on-disk path of `path`, refusing anything that would leave the
     /// root: empty, `.`/`..` or separator-bearing components, and symlinks
     /// pointing outside.
-    fn resolve(&self, path: &[String]) -> Result<PathBuf, String> {
+    /// `path` under the storage folder: each part a plain name, and no link
+    /// leading out of the folder.
+    pub fn resolve(&self, path: &[String]) -> Result<PathBuf, String> {
         let mut out = self.root.clone();
         for part in path {
             let bad = part.is_empty()

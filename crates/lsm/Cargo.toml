@@ -1,0 +1,26 @@
+[package]
+name    = "sigmakee-rs-lsm"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Embedded, synchronous log-structured key-value store over a caller-supplied directory; runs natively and on wasm."
+keywords    = ["lsm", "storage", "key-value", "wasm", "embedded"]
+categories  = ["database-implementations", "wasm"]
+readme      = "README.md"
+
+[lib]
+name = "sigmakee_rs_lsm"
+path = "src/lib.rs"
+
+[dependencies]
+xxhash-rust = { version = "0.8.15", features = ["xxh64"] }
+
+[dev-dependencies]
+# Baseline for `benches/workload.rs` only: the store this engine is measured
+# against.
+heed = "0.20"
+
+[[bench]]
+name    = "workload"
+harness = false

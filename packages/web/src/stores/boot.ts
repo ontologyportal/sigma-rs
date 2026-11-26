@@ -6,7 +6,7 @@
 import { defineStore } from "pinia";
 import { nextTick } from "vue";
 import { call, connectVampire, replaceWorker } from "../services/sigma";
-import { tryRestore } from "../services/kb-cache";
+import { startFreshStore, tryRestore } from "../services/kb-cache";
 import { BASE, NATIVE_ENGINE } from "../constants";
 import { useKBStore } from "./kb";
 import { useWordNetStore } from "./wordnet";
@@ -139,6 +139,8 @@ export const useBootStore = defineStore("boot", {
           !project.active && (await tryRestore((msg) => this.progress(msg)));
         if (!restored) {
           const files = project.active ? opened!.files : null;
+          // A project's KB is read from its folder every boot, never kept.
+          if (!files) await startFreshStore();
           this.resetProgress((files ?? kb.saved).length + 2);
           this.progress("Fetching WordNet lexicon...");
           await wordnet.install();

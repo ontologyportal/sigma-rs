@@ -133,6 +133,7 @@ impl<T: HasTranslation + 'static> ExternalProverLayer<T> {
             file: SourceFile::truncate(std::path::PathBuf::from(&tag)),
             session: Arc::new(tag),
             staged: false,
+            part: crate::cache::events::SourcePart::Whole,
         }]);
     }
 }
@@ -222,6 +223,7 @@ impl<T: HasTranslation + 'static> ProvingLayer for ExternalProverLayer<T> {
                 prebuilt: Some(asts),
             },
             staged: false,
+            part: crate::cache::events::SourcePart::Whole,
         }]);
         // Full tag membership (new + content-addressed dups alike), resolved.
         let sents: Vec<_> = syn

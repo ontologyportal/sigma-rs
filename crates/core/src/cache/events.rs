@@ -7,6 +7,21 @@ use crate::{
     Sentence,
 };
 
+/// How much of a source one [`Event::SourceAdded`] carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SourcePart {
+    /// The source's entire new contents: add what is new, retract what it
+    /// dropped.
+    #[default]
+    Whole,
+    /// One batch of a source ingested in pieces: adds only.  The source's
+    /// recorded membership and its dropped formulas are left for `Finish`.
+    Batch,
+    /// Closes a batched ingest: retract what the source dropped and record
+    /// its new membership.  Carries no formulas.
+    Finish,
+}
+
 /// A single typed change event flowing through the reactive graph.
 ///
 /// Batches are passed as `&[Event]`; a reaction returns [`Vec<Event>`] (the
@@ -21,9 +36,17 @@ pub(crate) enum Event {
         session: Arc<String>,
         file: crate::types::SourceFile,
         staged: bool,
+        part: SourcePart,
     },
     /// New formulas parsed in a file/session context. All start as assertions.
-    FormulaAdded { node: u64, session: Arc<String> },
+    ///
+    /// Carries the formula's tree when the emitter holds it, sparing
+    /// consumers a read of the source store.
+    FormulaAdded {
+        node: u64,
+        session: Arc<String>,
+        ast: Option<Arc<crate::AstNode>>,
+    },
     /// Formulas retracted (the API resolves file/session → sids first).
     ///
     /// Carries the removed formula when the emitter still held it, so

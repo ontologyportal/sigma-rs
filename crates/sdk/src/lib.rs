@@ -105,6 +105,8 @@ pub use freshness::{
 pub use session::man::{
     parse_doc_spans, view_from_manpage, DocBlock, DocSpan, ManPageView, ReferenceSet, SignatureView,
 };
+#[cfg(feature = "lsm-store")]
+pub use sigmakee_rs_core::lsm;
 pub use sigmakee_rs_core::{DynSink, LogLevel, ProgressEvent, ProgressSink};
 
 // FFI-safe view projections (see `session::views`): boundary-safe serde

@@ -300,7 +300,9 @@ impl<B: EagerMapBehavior> EagerMap<B> {
     /// Create an index sharing `config`, named by `B::NAME`.
     pub(crate) fn new(config: &CacheConfig, behavior: B) -> Self {
         Self {
-            store: std::sync::Arc::new(EntryCache::new(config, B::NAME)),
+            store: std::sync::Arc::new(
+                EntryCache::new(config, B::NAME).with_member_ops(behavior.member_ops()),
+            ),
             side: B::Side::default(),
             behavior,
         }
@@ -310,6 +312,18 @@ impl<B: EagerMapBehavior> EagerMap<B> {
     /// typed API (e.g. the symbol store's `intern`) over the raw map.
     pub(crate) fn entries(&self) -> &EntryCache<B::Key, B::Value> {
         &self.store
+    }
+
+    /// The side maps stored as record tables (see
+    /// [`EagerMapBehavior::side_tables`]).
+    pub(crate) fn side_tables(&self) -> Vec<(&'static str, &dyn super::backends::RecordTable)> {
+        self.behavior.side_tables(&self.side)
+    }
+
+    /// The side snapshot minus what the side tables store (see
+    /// [`EagerMapBehavior::snapshot_resident_side`]).
+    pub(crate) fn snapshot_resident_side(&self) -> B::SideSnapshot {
+        self.behavior.snapshot_resident_side(&self.side)
     }
 
     /// A shared handle to the keyed store, for code that must reach it

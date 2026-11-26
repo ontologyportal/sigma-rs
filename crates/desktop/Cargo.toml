@@ -32,13 +32,14 @@ serde      = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # The engine, natively: both provers (Vampire and E as subprocesses), the
-# lexicon, rayon threads, and KB snapshots (the boot cache). No remote sources -- the UI fetches.
+# lexicon, rayon threads, and the on-disk KB store (the boot cache). No
+# remote sources -- the UI fetches.
 sigmakee-rs-sdk = { path = "../sdk", default-features = false, features = [
   "ask",
   "native-prover",
   "parallel",
   "lexicon",
-  "snapshot",
+  "lsm-store",
 ] }
 sumo-lsp = { path = "../lsp" }
 

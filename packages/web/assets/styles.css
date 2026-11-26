@@ -372,6 +372,10 @@ ul.results li:last-child {
 .sym {
   font-weight: 600;
   font-family: var(--mono);
+  /* SUMO names run to fifty letters without a break; unbroken they widen the
+     page, and a phone then widens its layout viewport past the screen,
+     which slides the pinned app bar out of view. */
+  overflow-wrap: anywhere;
 }
 .kinds {
   font-size: 11px;

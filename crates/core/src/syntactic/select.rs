@@ -249,7 +249,7 @@ impl SyntacticLayer {
                 let mut scores: HashMap<SentenceId, f64> = HashMap::new();
                 for &s in &work_nonhub {
                     let idf = 1.0 / idx.generality(s) as f64;
-                    for &(_, aid) in idx.axioms_of_symbol(s) {
+                    for &(_, aid) in idx.axioms_of_symbol(s).iter() {
                         if selected.contains(&aid) || in_set.contains(&aid) {
                             continue;
                         }
@@ -308,7 +308,7 @@ impl SyntacticLayer {
                 const FACT_CAP: usize = 256;
                 let mut fact_adds: Vec<SentenceId> = Vec::new();
                 'facts: for &s in &work_nonhub {
-                    for &(_, aid) in idx.axioms_of_symbol(s) {
+                    for &(_, aid) in idx.axioms_of_symbol(s).iter() {
                         if fact_adds.len() >= FACT_CAP {
                             break 'facts;
                         }

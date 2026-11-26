@@ -107,9 +107,9 @@ pub fn run() {
             };
             let auth = GitHubAuth::new(token_store(app)?, Box::new(open));
             app.manage(Arc::new(auth));
-            project_engine.set_snapshot_file(app.path().app_data_dir()?.join("kb-snapshot.bin"));
-            let files = NativeFs::new(app.path().app_data_dir()?.join("files"))?;
-            app.manage(Arc::new(files));
+            let files = Arc::new(NativeFs::new(app.path().app_data_dir()?.join("files"))?);
+            project_engine.set_files(Arc::clone(&files));
+            app.manage(files);
             let project = Project::new(
                 app.path().app_data_dir()?.join("project"),
                 project_engine,

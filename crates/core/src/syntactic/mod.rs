@@ -27,11 +27,11 @@ use crate::DiagResult;
 use caches::axiom_index::AxiomIndex;
 use caches::occurrences::OccurrenceIndex;
 use caches::residue_index::ResidueCache;
+use caches::search_text::SearchText;
 use caches::sentence_symbols::SentenceSymbols;
 use caches::sentence_vars::SentenceVars;
 use caches::sentences::SentenceCache;
 use caches::session::SessionCache;
-use caches::sine_index::SineCache;
 use caches::source::SourceCache;
 use caches::symbol::SymbolCache;
 use caches::term_facts::TermFactsCache;
@@ -82,6 +82,9 @@ pub(crate) struct SyntacticLayer {
     /// unifying head/subject/partial-pattern lookup, with decodable two-word
     /// sketches.  See [`caches::residue_index`].
     pub residue: Eager<ResidueCache>,
+    /// Each symbol's natural-language text (`termFormat` / `documentation` /
+    /// `format`), the table search scans.  See [`caches::search_text`].
+    pub(crate) search_text: EagerMap<SearchText>,
     /// Axiom-occurrence reverse index: symbol -> axiom SentenceIds it appears in.
     pub(crate) axiom_index: EagerMap<AxiomIndex>,
     /// Compute cache listing all symbols inside a sentence (recursive).
@@ -104,8 +107,8 @@ pub(crate) struct SyntacticLayer {
     ///
     /// Use the `sine_add_axiom` / `sine_remove_axiom` / `sine_add_axioms` /
     /// `sine_rebuild` wrapper methods, which handle symbol extraction.
-    /// For read-only access use `sine.with_ref(|opt| …)`.  See [`caches::sine_index`].
-    pub(crate) sine: Eager<SineCache>,
+    /// For reads use [`Self::sine_current`].  See [`caches::sine_index`].
+    pub(crate) sine: sine::SineIndex,
 
     /// Shared cache config (an `Arc`-backed clone every cache here also holds).
     pub(crate) config: CacheConfig,
@@ -158,6 +161,7 @@ impl SyntacticLayer {
             session: std::sync::Arc::new(file.to_owned()),
             file: source,
             staged: false,
+            part: crate::cache::events::SourcePart::Whole,
         }]);
         let errors = outcome.errors;
 
@@ -187,12 +191,13 @@ impl SyntacticLayer {
             sessions: EagerMap::new(cfg, SessionCache),
             occurrences: EagerMap::new(cfg, OccurrenceIndex),
             residue: Eager::new(cfg, ResidueCache),
+            search_text: EagerMap::new(cfg, SearchText),
             axiom_index: EagerMap::new(cfg, AxiomIndex),
             sentence_symbols: Cache::new(cfg, SentenceSymbols),
             sentence_vars: Cache::new(cfg, SentenceVars),
             term_facts: Cache::new(cfg, TermFactsCache),
             synthetic_origin: HashMap::new(),
-            sine: Eager::new(cfg, SineCache),
+            sine: sine::SineIndex::new(cfg),
             config: cfg.clone(),
         }
     }
@@ -327,6 +332,7 @@ impl Layer for SyntacticLayer {
         //   store   FormulaAdded/Removed   -> RootAdded / RootRemoved / SentencesChanged
         //   occurrences / residue_index react to RootAdded/Removed
         //   (residue_index re-emits RelationAdded/Removed for the semantic layer).
+        //   search_text reacts to RelationAdded/Removed.
         //   sessions  SessionAxiomatized -> AxiomsPromoted; RootRemoved cleanup.
         //   axiom_index / sine  react to AxiomsPromoted (add) / RootRemoved (drop).
         vec![
@@ -335,8 +341,9 @@ impl Layer for SyntacticLayer {
             bind(&self.sessions, self),
             bind(&self.occurrences, self),
             bind(&self.residue, self),
+            bind(&self.search_text, self),
             bind(&self.axiom_index, self),
-            bind(&self.sine, self),
+            bind(self.sine.cache(), self),
             bind(&self.term_facts, self),
         ]
     }
@@ -352,8 +359,9 @@ impl Layer for SyntacticLayer {
             &self.sessions,
             &self.occurrences,
             &self.residue,
+            &self.search_text,
             &self.axiom_index,
-            &self.sine,
+            self.sine.cache(),
         ]
     }
 

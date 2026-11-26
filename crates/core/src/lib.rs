@@ -48,6 +48,10 @@ pub(crate) use prover::saturate;
 // Backend-agnostic persistence abstraction; the heed/LMDB internals inside it
 // stay `cfg(feature = "persist")`.
 pub(crate) mod persist;
+/// The storage engine behind [`KnowledgeBase::open_dir`]; its `Dir` is what
+/// a caller supplies to keep a store in.
+#[cfg(feature = "lsm-store")]
+pub use sigmakee_rs_lsm as lsm;
 
 pub(crate) mod kb;
 pub(crate) use kb::progress::{profile_span, with_guard};

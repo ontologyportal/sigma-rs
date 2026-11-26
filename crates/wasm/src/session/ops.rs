@@ -67,6 +67,49 @@ impl Session {
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Replace this instance's KB with the store kept in `dir` and stay
+    /// attached to it: [`persist`](Session::persist) writes back to the same
+    /// directory.  An empty directory becomes an empty store.  Sentences are
+    /// read from the store as they are needed, and a save writes only what
+    /// changed, to new files.  The active [`Config`](crate::Config) is
+    /// preserved.
+    ///
+    /// `dir` is a synchronous directory of append-only files (see
+    /// `StoreDirHandle`).  It must stay usable for as long as the session
+    /// is attached.
+    #[wasm_bindgen(js_name = openStoreDir)]
+    pub fn open_store_dir(&mut self, dir: crate::store_dir::StoreDirHandle) -> Result<(), JsValue> {
+        self.session
+            .write()
+            .expect("kb lock not poisoned")
+            .open_dir(crate::store_dir::JsStoreDir::register(dir))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    /// Detach from the store opened with
+    /// [`openStoreDir`](Session::open_store_dir),
+    /// leaving this instance empty with its [`Config`](crate::Config).
+    /// Nothing unsaved is written.  Call this before truncating, closing or
+    /// reopening its files: they must not change under an attached session.
+    #[wasm_bindgen(js_name = closeStore)]
+    pub fn close_store(&mut self) {
+        self.session
+            .write()
+            .expect("kb lock not poisoned")
+            .close_store();
+    }
+
+    /// Write every change since the last `persist` back to the store opened
+    /// with [`openStoreDir`](Session::open_store_dir), atomically.
+    #[wasm_bindgen]
+    pub fn persist(&self) -> Result<(), JsValue> {
+        self.session
+            .read()
+            .expect("kb lock not poisoned")
+            .persist()
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Run semantic validation over the whole KB. Returns a JS array of
     /// structured diagnostics (empty means clean).
     #[wasm_bindgen]
