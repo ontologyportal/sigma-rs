@@ -19,6 +19,7 @@ function fixture(
   whoami,
   fetch = async () => ({ ok: false }),
   gitlab = async () => ({ user: null }),
+  native = null,
 ) {
   setActivePinia(createPinia());
   const exports = {};
@@ -28,6 +29,14 @@ function fixture(
       if (name === "pinia") return { defineStore };
       if (name === "../api/gitlab") return { gitlabRequest: gitlab };
       if (name === "../api/github") return { whoami };
+      if (name === "../constants") return { NATIVE_ENGINE: native !== null };
+      if (name === "../services/native")
+        return {
+          nativeRequest: async (path, body) => {
+            assert.equal(path, "/github");
+            return native(body);
+          },
+        };
       throw new Error(name);
     },
     fetch,
@@ -238,4 +247,81 @@ test("both sessions restore on startup with the GitHub account in the header", a
   assert.equal(store.accountName, "GitHub user");
   assert.equal(store.gitlabUser.login, "company");
   assert.deepEqual(calls, ["session"]);
+});
+
+const nativeProfile = {
+  token: "device-token",
+  login: "octo",
+  name: "Octo Cat",
+  avatarUrl: "avatar",
+};
+
+test("native apps restore the device-kept GitHub session instead of /api/me", async () => {
+  const calls = [];
+  const store = fixture(
+    () => assert.fail("no web validation"),
+    () => assert.fail("no /api/me"),
+    undefined,
+    async (body) => {
+      calls.push(body.method);
+      return body.method === "me" ? nativeProfile : null;
+    },
+  );
+  await store.initGithub();
+  assert.deepEqual(calls, ["me"]);
+  assert.equal(store.token, "device-token");
+  assert.equal(store.user.name, "Octo Cat");
+  assert.equal(store.githubSignedIn, true);
+});
+
+test("native apps keep a personal token on the device", async () => {
+  const store = fixture(
+    () => assert.fail("the app validates the token"),
+    undefined,
+    undefined,
+    async (body) => {
+      // A vm-realm object: compare its contents.
+      assert.equal(JSON.stringify(body), '{"method":"save","token":"pat"}');
+      return { ...nativeProfile, token: "pat" };
+    },
+  );
+  store.openLoginDialog();
+  await store.loginWithToken("  pat ");
+  assert.equal(store.token, "pat");
+  assert.equal(store.loginDialogOpen, false);
+});
+
+test("a device sign-in signs in only once GitHub approves it", async () => {
+  const replies = [
+    { status: "pending", interval: 5 },
+    { status: "done", profile: nativeProfile },
+  ];
+  const store = fixture(null, undefined, undefined, async (body) => {
+    assert.equal(body.method, "poll");
+    return replies.shift();
+  });
+  store.openLoginDialog();
+  assert.equal((await store.pollDeviceSignIn()).status, "pending");
+  assert.equal(store.githubSignedIn, false);
+  assert.equal((await store.pollDeviceSignIn()).status, "done");
+  assert.equal(store.user.login, "octo");
+  assert.equal(store.loginDialogOpen, false);
+});
+
+test("native sign-out forgets the device token, not a web session", async () => {
+  const calls = [];
+  const store = fixture(
+    null,
+    () => assert.fail("no /api/logout"),
+    undefined,
+    async (body) => {
+      calls.push(body.method);
+      return body.method === "me" ? nativeProfile : null;
+    },
+  );
+  await store.initGithub();
+  await store.logout();
+  assert.deepEqual(calls, ["me", "logout"]);
+  assert.equal(store.githubSignedIn, false);
+  assert.equal(store.token, null);
 });

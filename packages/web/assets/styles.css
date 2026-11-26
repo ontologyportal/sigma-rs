@@ -91,17 +91,23 @@ body {
    spec, leaving width to shrink-to-fit the content instead of filling the
    viewport up to max-width -- visible as the page narrowing on a short
    "no results" message. */
+/* The page runs edge to edge (viewport-fit=cover): under a phone's status
+   bar, notch and home indicator, which the safe-area insets clear. */
 main {
   width: 100%;
   margin: 0 auto;
-  padding: 20px 20px 64px;
+  padding: calc(20px + env(safe-area-inset-top))
+    max(20px, env(safe-area-inset-right)) 64px
+    max(20px, env(safe-area-inset-left));
   flex: 1 0 auto;
 }
 footer {
   width: 100%;
   max-width: 900px;
   margin: 0 auto;
-  padding: 0 20px 24px;
+  padding: 0 max(20px, env(safe-area-inset-right))
+    calc(24px + env(safe-area-inset-bottom))
+    max(20px, env(safe-area-inset-left));
   text-align: center;
   color: var(--muted);
   font-size: 13px;

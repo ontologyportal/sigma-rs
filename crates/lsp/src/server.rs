@@ -219,6 +219,53 @@ pub fn dispatch_message<L: TopLayer + HasTranslation>(
     out
 }
 
+/// [`dispatch_message`] for an embedding transport that speaks JSON text:
+/// one client->server message in, every server->client message out. Also
+/// answers the lifecycle requests a stdio [`run`] loop would (`initialize`,
+/// recording the client's `clientManagesFiles` option, and `shutdown`).
+pub fn handle_message_json<L: TopLayer + HasTranslation>(
+    state: &GlobalState<L>,
+    json: &str,
+) -> std::result::Result<Vec<String>, String> {
+    let msg: Message =
+        serde_json::from_str(json).map_err(|e| format!("malformed LSP message: {e}"))?;
+    if let Message::Request(req) = &msg {
+        let lifecycle = match req.method.as_str() {
+            "initialize" => {
+                if req
+                    .params
+                    .get("initializationOptions")
+                    .and_then(|v| v.get("clientManagesFiles"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    state
+                        .client_manages_files
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                Some(Response::new_ok(req.id.clone(), initialize_result()))
+            }
+            "shutdown" => Some(Response::new_ok(req.id.clone(), serde_json::Value::Null)),
+            _ => None,
+        };
+        if let Some(resp) = lifecycle {
+            return Ok(vec![to_json(&Message::Response(resp))]);
+        }
+    }
+    Ok(dispatch_message(state, msg).iter().map(to_json).collect())
+}
+
+/// [`flush_reloads`] for a JSON-text transport.
+pub fn flush_reloads_json<L: TopLayer>(state: &GlobalState<L>, force: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    flush_reloads(state, &mut out, force);
+    out.iter().map(to_json).collect()
+}
+
+fn to_json(message: &Message) -> String {
+    serde_json::to_string(message).expect("an LSP message serializes")
+}
+
 /// The `InitializeResult` the server answers the `initialize` handshake with.
 /// Public so an embedding transport can perform the same handshake [`run`]
 /// does.

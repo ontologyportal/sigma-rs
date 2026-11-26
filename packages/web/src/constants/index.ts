@@ -94,6 +94,12 @@ export const NARROW_LAYOUT_QUERY = "(max-width: 1000px)";
 
 export const BASE = import.meta.env.BASE_URL;
 
+/** The desktop app's build (`vite build --mode desktop`): the engine runs
+ *  natively behind the worker, so the browser-only machinery around the wasm
+ *  engine -- the Vampire/E wasm workers, the snapshot cache in browser
+ *  storage, the offline asset cache -- stays off. */
+export const NATIVE_ENGINE = import.meta.env.MODE === "desktop";
+
 export const TABS = [
   "browse",
   "visualize",

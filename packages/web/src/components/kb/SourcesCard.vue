@@ -113,7 +113,7 @@ const PREF_TITLE: Record<UpdatePref, string> = {
         <span class="src-label">{{ g.label }}</span>
         <span class="src-count">{{ g.files.length }}</span>
         <button
-          v-if="g.origin.kind !== 'file'"
+          v-if="g.origin.kind === 'sumo' || g.origin.kind === 'url'"
           class="src-pref"
           type="button"
           :class="`src-pref-${kb.prefFor(g.origin)}`"
@@ -123,7 +123,7 @@ const PREF_TITLE: Record<UpdatePref, string> = {
           {{ PREF_LABEL[kb.prefFor(g.origin)] }}
         </button>
         <button
-          v-if="g.origin.kind !== 'file'"
+          v-if="g.origin.kind === 'sumo' || g.origin.kind === 'url'"
           class="src-pref src-update-now"
           type="button"
           :disabled="updating.has(g.key)"

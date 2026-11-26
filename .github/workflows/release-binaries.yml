@@ -36,6 +36,26 @@
 # needs no cross-compilation. It's a separate build from the main release
 # binary above (drops `integrated-prover`; see the script for why) and
 # uploaded as its own release asset, not the same archive.
+#
+# The `android` job builds the Android app (crates/desktop, Tauri) as an
+# arm64 APK, signs it, and uploads it as `sigmakee-X.Y.Z-android-arm64.apk`
+# (+ .sha256). Its version comes from packages/desktop/package.json, which
+# the release.yml bump keeps in step, so each release's versionCode rises.
+# Signing needs these repository secrets (Settings -> Secrets and variables
+# -> Actions):
+#
+#   ANDROID_KEYSTORE_BASE64    the release keystore, `base64 -i release.jks`
+#   ANDROID_KEYSTORE_PASSWORD  its store password
+#   ANDROID_KEY_ALIAS          the key's alias in it
+#   ANDROID_KEY_PASSWORD       optional: the key's own password, for older
+#                              JKS keystores (a PKCS12 keystore, keytool's
+#                              default, has just the store password)
+#
+# and one repository variable, SIGMA_GITHUB_CLIENT_ID: the GitHub OAuth app
+# the app's "Continue with GitHub" sign-in uses (a client id, not a secret).
+# Without the keystore the job still builds -- a release-time check that
+# the app compiles -- but uploads nothing and says why. Every release must
+# be signed with the SAME key: Android refuses an update signed differently.
 
 name: Build Binaries
 
@@ -311,6 +331,109 @@ jobs:
           for i in 1 2 3; do
             if gh release upload "${RELEASE_TAG}" \
                  "${STAREXEC_OUT}" "${STAREXEC_OUT}.sha256" --clobber; then
+              exit 0
+            fi
+            echo "upload attempt $i failed; retrying in 20s" >&2
+            sleep 20
+          done
+          exit 1
+
+  android:
+    name: build / android-arm64
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve release tag
+        run: echo "RELEASE_TAG=${{ inputs.tag || github.ref_name }}" >> "${GITHUB_ENV}"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install the Android NDK and platform
+        # The runner image ships an Android SDK; pin the NDK the app is
+        # developed against rather than whichever one the image has.
+        run: |
+          set -euo pipefail
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;${NDK_VERSION}" "platforms;android-37" > /dev/null
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-android
+          workspaces: |
+            . -> target
+            crates/desktop -> target
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install npm workspace
+        run: npm ci
+
+      - name: Build the sigmakee package
+        # The app's web UI imports the SDK facade from packages/sigmakee/dist
+        # (gitignored), which this build produces.
+        run: npm run build --workspace sigmakee
+
+      - name: Build the APK
+        env:
+          SIGMA_GITHUB_CLIENT_ID: ${{ vars.SIGMA_GITHUB_CLIENT_ID }}
+        run: npm run tauri -- android build --apk --target aarch64 --ci
+
+      - name: Sign the APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64}" ]; then
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set: the APK was built but is not signed or uploaded."
+            exit 0
+          fi
+          export KEY_PASSWORD="${KEY_PASSWORD:-${KEYSTORE_PASSWORD}}"
+          build_tools=$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -1)
+          unsigned=crates/desktop/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          ver="${RELEASE_TAG#sigmakee-v}"
+          out="sigmakee-${ver}-android-arm64.apk"
+          keystore="${RUNNER_TEMP}/release.jks"
+          echo "${KEYSTORE_BASE64}" | base64 -d > "${keystore}"
+          "${build_tools}/zipalign" -f 4 "${unsigned}" "${RUNNER_TEMP}/aligned.apk"
+          "${build_tools}/apksigner" sign \
+            --ks "${keystore}" --ks-key-alias "${KEY_ALIAS}" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "${out}" "${RUNNER_TEMP}/aligned.apk"
+          rm -f "${keystore}"
+          "${build_tools}/apksigner" verify "${out}"
+          shasum -a 256 "${out}" > "${out}.sha256"
+          echo "APK=${out}" >> "${GITHUB_ENV}"
+
+      - name: Upload the APK to the release
+        if: env.APK != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "${RELEASE_TAG}" >/dev/null 2>&1 \
+            || gh release create "${RELEASE_TAG}" --verify-tag \
+                 --title "${RELEASE_TAG}" --generate-notes \
+            || true
+          for i in 1 2 3; do
+            if gh release upload "${RELEASE_TAG}" "${APK}" "${APK}.sha256" --clobber; then
               exit 0
             fi
             echo "upload attempt $i failed; retrying in 20s" >&2

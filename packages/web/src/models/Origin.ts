@@ -1,9 +1,10 @@
 import { SUMO } from "../constants";
 
-/** The three places a constituent's text can come from -- also the string
- *  the worker/localStorage/upstream-fetch code branches on, so every
- *  `Origin` subclass carries the matching literal as `kind`. */
-export type OriginKind = "sumo" | "file" | "url";
+/** The places a constituent's text can come from -- also the string the
+ *  worker/localStorage/upstream-fetch code branches on, so every `Origin`
+ *  subclass carries the matching literal as `kind`. `project` is the desktop
+ *  app's: a file of the KB its config.xml names, on disk. */
+export type OriginKind = "sumo" | "file" | "url" | "project";
 
 /** The persisted shape of an `Origin` (see `serializeOrigin` / `parseOrigin`). */
 export type OriginJson =
@@ -16,7 +17,8 @@ export type OriginJson =
       branch: string;
     }
   | { kind: "file" }
-  | { kind: "url"; url: string };
+  | { kind: "url"; url: string }
+  | { kind: "project" };
 
 export abstract class Origin {
   abstract readonly kind: OriginKind;
@@ -120,6 +122,13 @@ export class RemoteOrigin extends Origin {
   }
 }
 
+/** A file of the desktop app's project KB (services/project.ts), named by
+ *  its path below the config's `kbDir`. Never persisted: config.xml says
+ *  what the project holds. */
+export class ProjectOrigin extends Origin {
+  readonly kind = "project" as const;
+}
+
 /** The inverse of `.kind` -- reconstruct a fresh `Origin` instance from the
  *  discriminant alone (what the saved-tests list carries). */
 export function originForKind(kind: OriginKind): Origin {
@@ -130,6 +139,8 @@ export function originForKind(kind: OriginKind): Origin {
       return new LocalOrigin();
     case "url":
       return new RemoteOrigin();
+    case "project":
+      return new ProjectOrigin();
   }
 }
 
@@ -156,6 +167,8 @@ export function serializeOrigin(o: Origin): OriginJson {
       return { kind: "file" };
     case "url":
       return { kind: "url", url: (o as RemoteOrigin).url };
+    case "project":
+      return { kind: "project" };
   }
 }
 
@@ -201,6 +214,8 @@ export function parseOrigin(
       return new RemoteOrigin(json.url || name);
     case "file":
       return new LocalOrigin();
+    case "project":
+      return new ProjectOrigin();
     default:
       return GitOrigin.default();
   }
@@ -216,6 +231,8 @@ export function sourceLabel(o: Origin): string {
       return "Local";
     case "url":
       return "URL";
+    case "project":
+      return "Project";
   }
 }
 
@@ -238,5 +255,7 @@ export function originId(json: OriginJson | Origin): string {
       return "file";
     case "url":
       return `url:${(json as { url: string }).url}`;
+    case "project":
+      return "project";
   }
 }

@@ -81,6 +81,8 @@ compile_error!(
 
 pub mod error;
 pub mod freshness;
+#[cfg(all(feature = "external-prover", feature = "native-prover"))]
+pub mod frontend;
 #[cfg(feature = "lexicon")]
 pub mod lexicon;
 #[cfg(feature = "lexicon")]
@@ -155,8 +157,8 @@ pub use sigmakee_rs_core::{HasTranslation, TopLayer, TranslationLayer};
 
 // Parsing / AST surface: document parsing, the KIF renderer, and the node types.
 pub use sigmakee_rs_core::{
-    is_tq_directive, parse_document, parse_test_content, AstKif, AstNode, DocEntry, Parser,
-    SourceFile, Span, TestCase,
+    is_tq_directive, parse_document, parse_test_content, parse_tptp_test_content, AstKif, AstNode,
+    DocEntry, Parser, SourceFile, Span, TestCase,
 };
 
 // Editor-tooling surface: the retained parse (spans + per-document findings),

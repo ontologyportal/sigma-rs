@@ -7,7 +7,9 @@
  * holds a wasm object.
  *
  * Profiles, backend and Vampire args are remembered in localStorage as a
- * per-viewer convenience; the page works without it.
+ * per-viewer convenience; the page works without it. In the desktop app the
+ * Ask/Tell profile and the backend also come from, and go back to, the
+ * project's config.xml (stores/project.ts).
  */
 
 import { defineStore } from "pinia";
@@ -22,6 +24,7 @@ import {
   profileChanges,
   profileFromWire,
   resetChange,
+  strategyWire,
   toWireConfig,
   type Backend,
   type Change,
@@ -31,6 +34,18 @@ import {
 } from "../utils/proverOptions";
 
 export type ProfileName = "ask" | "audit" | "test";
+
+/** The SInE knobs the options form sets; config.xml may hold others. */
+const FORM_SELECTION_KEYS = [
+  "auto_budget",
+  "tolerance",
+  "select_all",
+  "depth_limit",
+  "autoscale",
+] as const;
+
+const sameJson = (a: unknown, b: unknown) =>
+  JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /** The plain config object sent to the worker (see worker/handlers.ts). */
 export type ProverConfig = WireConfig;
@@ -205,6 +220,83 @@ export const useProverStore = defineStore("prover", () => {
     Object.assign(profiles[name], profileFromWire(wire, profileDefaults(name)));
   }
 
+  /**
+   * Take config.xml's native prover section (the engine's wire shape) as
+   * the Ask/Tell profile, and its default backend as the backend. The
+   * strategy becomes the keys that differ from the default; a default
+   * selection leaves a percentage budget, which config.xml cannot hold, as
+   * it is; whether to show the proof stays the page's.
+   */
+  async function adoptProjectSettings(
+    native: Record<string, unknown>,
+    choice: Backend,
+  ): Promise<void> {
+    await loadDefaults();
+    backend.value = choice;
+    const base = baseStrategy.value ?? {};
+    const strategy = (native.strategy ?? {}) as Record<string, unknown>;
+    const overrides = Object.fromEntries(
+      Object.entries(strategy).filter(
+        ([k, v]) => k in base && !sameJson(base[k], v),
+      ),
+    );
+    const sel = native.selection as Record<string, unknown> | undefined;
+    const dflt = (defaults.value?.selection ?? {}) as Record<string, unknown>;
+    const defaultSelection =
+      !sel || FORM_SELECTION_KEYS.every((k) => sameJson(sel[k], dflt[k]));
+    const ask = profiles.ask;
+    const next = profileFromWire(
+      {
+        ...native,
+        selection: defaultSelection ? undefined : sel,
+        strategy: undefined,
+      } as WireConfig,
+      profileDefaults("ask"),
+    );
+    next.wantProof = ask.wantProof;
+    next.preset = DEFAULT_PRESET;
+    next.strategy = overrides;
+    if (defaultSelection && ask.selection.mode === "pct")
+      next.selection = ask.selection;
+    Object.assign(ask, next);
+  }
+
+  /** The Ask/Tell profile as config.xml's native prover section: the keys
+   *  the options form sets, so the rest keep their config.xml values. Null
+   *  before {@link loadDefaults}, or while the profile names a missing
+   *  preset. */
+  function projectNative(): Record<string, unknown> | null {
+    const base = baseStrategy.value;
+    const dflt = defaults.value?.selection as
+      Record<string, unknown> | undefined;
+    if (!base || !dflt) return null;
+    let strategy: Record<string, unknown> | undefined;
+    try {
+      strategy = strategyWire(profiles.ask, presets.value);
+    } catch {
+      return null;
+    }
+    const wire = toWireConfig(profiles.ask, {
+      backend: "native",
+      vampireArgs: "",
+      presets: presets.value,
+    });
+    return JSON.parse(
+      JSON.stringify({
+        timeLimitSecs: wire.timeLimitSecs,
+        maxSteps: wire.maxSteps,
+        maxLits: wire.maxLits,
+        forwardClose: wire.forwardClose,
+        profile: wire.profile,
+        selection: {
+          ...Object.fromEntries(FORM_SELECTION_KEYS.map((k) => [k, dflt[k]])),
+          ...wire.selection,
+        },
+        strategy: { ...base, ...strategy },
+      }),
+    );
+  }
+
   return {
     profiles,
     backend,
@@ -224,5 +316,7 @@ export const useProverStore = defineStore("prover", () => {
     resetOne,
     reset,
     adoptConfig,
+    adoptProjectSettings,
+    projectNative,
   };
 });

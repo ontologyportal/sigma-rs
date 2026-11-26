@@ -84,6 +84,25 @@ fn load_with(
     ))
 }
 
+/// Build a [`WordNet`] from the texts of the four mapping files (noun,
+/// verb, adjective, adverb, under their compiled-in default names) and the
+/// optional companions -- for callers that fetch the files themselves, such
+/// as a browser page.
+pub fn from_texts(
+    mappings: [&str; 4],
+    index_sense: Option<&str>,
+    exceptions: Option<&str>,
+) -> WordNet {
+    WordNet::from_texts(
+        DEFAULT_MAPPING_FILES
+            .iter()
+            .zip(mappings)
+            .map(|(&(name, pos), text)| (text, pos, name)),
+        index_sense,
+        exceptions,
+    )
+}
+
 /// Load a [`WordNet`] from a local `WordNetMappings` directory (SigmaKEE
 /// convention: `<kbDir>/WordNetMappings/`).
 ///

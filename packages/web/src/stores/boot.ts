@@ -1,19 +1,22 @@
 /** Startup: boots the worker, opens OPFS, then either restores the KB from
  *  the OPFS snapshot cache or fetches + ingests every saved constituent --
+ *  or, in the desktop app, loads the KB its config.xml names from disk --
  *  driving the LoadingScreen's progress bar until the app is usable. */
 
 import { defineStore } from "pinia";
 import { nextTick } from "vue";
 import { call, connectVampire, replaceWorker } from "../services/sigma";
 import { tryRestore } from "../services/kb-cache";
-import { BASE } from "../constants";
+import { BASE, NATIVE_ENGINE } from "../constants";
 import { useKBStore } from "./kb";
 import { useWordNetStore } from "./wordnet";
 import { useTestsStore } from "./tests";
 import { useChangesStore } from "./changes";
 import { useContradictionsStore } from "./contradictions";
 import { useLibraryStore } from "./library";
+import { useProjectStore } from "./project";
 import { cacheFeatureAssets } from "../services/asset-cache";
+import { nativeFileRoot } from "../services/native-fs";
 
 let recovery: Promise<void> | null = null;
 
@@ -34,7 +37,8 @@ export const useBootStore = defineStore("boot", {
     msg: "Starting the engine...",
     step: 0,
     total: 1,
-    /** OPFS root, opened once at boot. */
+    /** OPFS root, opened once at boot; in the native apps, the app's file
+     *  folder behind the same interface (see services/native-fs.ts). */
     opfsRoot: null as FileSystemDirectoryHandle | null,
     /** True while `recoverWorker` replaces a crashed engine. */
     recovering: false,
@@ -59,7 +63,7 @@ export const useBootStore = defineStore("boot", {
       const kb = useKBStore();
       kb.symbols = symbols;
       kb.uiLanguage = symbols.defaultLanguage;
-      connectVampire(baseUrl);
+      if (!NATIVE_ENGINE) connectVampire(baseUrl);
     },
 
     /** Replace a worker whose wasm instance trapped (a panic, or running out
@@ -108,7 +112,10 @@ export const useBootStore = defineStore("boot", {
         this.loadErrors = [];
         this.msg = "Starting the engine...";
         await this.bootWorker();
-        this.opfsRoot = await navigator.storage.getDirectory();
+        // The native apps keep the same files as ordinary files on disk.
+        this.opfsRoot = NATIVE_ENGINE
+          ? nativeFileRoot()
+          : await navigator.storage.getDirectory();
         await useLibraryStore()
           .adoptLegacy()
           .catch(() => {
@@ -119,20 +126,39 @@ export const useBootStore = defineStore("boot", {
         // install, cache restored); a miss is one step per saved constituent
         // plus two for WordNet.
         await useLibraryStore().recoverSavedRepos();
+        // The desktop app's project KB, when its config.xml names one,
+        // replaces the saved constituents.
+        const project = useProjectStore();
+        const opened = await project.open().catch((e) => {
+          console.warn("the project could not be opened:", e);
+          return null;
+        });
+        await project.syncSettings(opened?.settings ?? null);
         this.resetProgress(4);
-        const restored = await tryRestore((msg) => this.progress(msg));
+        const restored =
+          !project.active && (await tryRestore((msg) => this.progress(msg)));
         if (!restored) {
-          this.resetProgress(kb.saved.length + 2);
+          const files = project.active ? opened!.files : null;
+          this.resetProgress((files ?? kb.saved).length + 2);
           this.progress("Fetching WordNet lexicon...");
           await wordnet.install();
           this.progress("Loading WordNet lexicon...");
-          this.loadErrors = await kb.loadSavedConstituents((name, i, total) => {
-            this.progress(`Fetching ${name} (${i}/${total})`);
-          });
+          const progress =
+            (verb: string) => (name: string, i: number, total: number) =>
+              this.progress(`${verb} ${name} (${i}/${total})`);
+          this.loadErrors = files
+            ? await kb.loadProject(files, progress("Loading"))
+            : await kb.loadSavedConstituents(progress("Fetching"));
         }
+        if (project.active)
+          window.addEventListener("focus", () => {
+            project
+              .refresh()
+              .catch((e) => console.warn("the project was not refreshed:", e));
+          });
 
         this.finished = true;
-        if (import.meta.env.PROD) {
+        if (import.meta.env.PROD && !NATIVE_ENGINE) {
           this.assetCacheState = "caching";
           void nextTick()
             .then(() => cacheFeatureAssets())

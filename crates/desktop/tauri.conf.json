@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SigmaKEE",
+  "version": "../../packages/desktop/package.json",
+  "identifier": "org.ontologyportal.sigmakee",
+  "build": {
+    "frontendDist": "../../packages/web/dist-desktop",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": {
+      "script": "npm run dev:desktop",
+      "cwd": "../../packages/web",
+      "wait": false
+    },
+    "beforeBuildCommand": {
+      "script": "npm run build:desktop",
+      "cwd": "../../packages/web"
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "SigmaKEE",
+        "width": 1400,
+        "height": 900
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

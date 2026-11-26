@@ -484,14 +484,28 @@ watch(
   () => {
     const file = currentStoredFile.value;
     if (
-      file &&
-      current.value &&
-      originId(file.origin) === originId(current.value.origin) &&
-      !saving.value &&
-      text.value === loadedText &&
-      file.text !== loadedText
+      !file ||
+      !current.value ||
+      originId(file.origin) !== originId(current.value.origin) ||
+      saving.value ||
+      file.text === loadedText
     )
+      return;
+    if (text.value === loadedText) {
       void openFile(file);
+      return;
+    }
+    // A project file changed on disk under unsaved edits: the user says
+    // which wins. Keeping theirs means the next save overwrites the file.
+    if (file.origin.kind !== "project") return;
+    if (
+      window.confirm(
+        `${file.name} changed on disk. Discard your unsaved changes and load it?`,
+      )
+    ) {
+      text.value = loadedText;
+      void openFile(file);
+    } else loadedText = file.text;
   },
 );
 
@@ -995,12 +1009,14 @@ function onJump({ line, col }: { line: number; col: number }) {
           <button
             type="button"
             :title="
-              current && current.origin.kind !== 'file'
-                ? 'Rename locally (the original source stays unchanged)'
-                : 'Rename this file'
+              current?.origin.kind === 'project'
+                ? 'Rename project files in the project folder'
+                : current && current.origin.kind !== 'file'
+                  ? 'Rename locally (the original source stays unchanged)'
+                  : 'Rename this file'
             "
             aria-label="Rename"
-            :disabled="saving || !current"
+            :disabled="saving || !current || current.origin.kind === 'project'"
             @click="onRename"
           >
             <svg
@@ -1479,7 +1495,10 @@ body.edit-fullscreen .edit-tab {
   margin: 0;
   max-width: none;
   background: var(--bg);
-  padding: 16px 20px;
+  padding: calc(16px + env(safe-area-inset-top))
+    calc(20px + env(safe-area-inset-right))
+    calc(16px + env(safe-area-inset-bottom))
+    calc(20px + env(safe-area-inset-left));
   overflow-y: auto;
   display: flex;
   flex-direction: column;

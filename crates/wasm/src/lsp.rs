@@ -40,47 +40,7 @@ impl WasmLsp {
     /// notifications (`textDocument/publishDiagnostics`).
     #[wasm_bindgen(js_name = handleMessage)]
     pub fn handle_message(&self, json: &str) -> Result<Vec<String>, JsValue> {
-        let msg: lsp_server::Message = serde_json::from_str(json)
-            .map_err(|e| JsValue::from_str(&format!("malformed LSP message: {e}")))?;
-
-        // Lifecycle handling the stdio shell's `Connection` would otherwise
-        // own.  `initialized` (a notification) and `exit` fall through to
-        // dispatch, which ignores unknown notifications.
-        if let lsp_server::Message::Request(req) = &msg {
-            let lifecycle = match req.method.as_str() {
-                "initialize" => {
-                    if req
-                        .params
-                        .get("initializationOptions")
-                        .and_then(|v| v.get("clientManagesFiles"))
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false)
-                    {
-                        self.state
-                            .client_manages_files
-                            .store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                    Some(lsp_server::Response::new_ok(
-                        req.id.clone(),
-                        sumo_lsp::server::initialize_result(),
-                    ))
-                }
-                "shutdown" => Some(lsp_server::Response::new_ok(
-                    req.id.clone(),
-                    serde_json::Value::Null,
-                )),
-                _ => None,
-            };
-            if let Some(resp) = lifecycle {
-                let out = lsp_server::Message::Response(resp);
-                return Ok(vec![serde_json::to_string(&out).expect("serialisable")]);
-            }
-        }
-
-        Ok(sumo_lsp::server::dispatch_message(&self.state, msg)
-            .into_iter()
-            .map(|m| serde_json::to_string(&m).expect("serialisable"))
-            .collect())
+        sumo_lsp::server::handle_message_json(&self.state, json).map_err(|e| JsValue::from_str(&e))
     }
 
     /// Apply pending debounced KB reloads (a `didChange` defers the
@@ -92,11 +52,7 @@ impl WasmLsp {
     /// own edits and wants the diagnostics for the text it just sent.
     #[wasm_bindgen(js_name = flushReloads)]
     pub fn flush_reloads(&self, force: bool) -> Vec<String> {
-        let mut out = Vec::new();
-        sumo_lsp::server::flush_reloads(&self.state, &mut out, force);
-        out.into_iter()
-            .map(|m| serde_json::to_string(&m).expect("serialisable"))
-            .collect()
+        sumo_lsp::server::flush_reloads_json(&self.state, force)
     }
 }
 

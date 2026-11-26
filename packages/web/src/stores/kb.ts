@@ -17,6 +17,7 @@ import {
   GitOrigin,
   OriginKind,
   OriginJson,
+  ProjectOrigin,
   RemoteOrigin,
   isPersistedRow,
   originId,
@@ -38,6 +39,8 @@ import { errMsg } from "../utils/format";
 import { useWordNetStore } from "./wordnet";
 import { blobSha, useChangesStore } from "./changes";
 import { useLibraryStore } from "./library";
+import { useProjectStore } from "./project";
+import { removeFromProject, type ProjectFile } from "../services/project";
 import { KbStats } from "sigmakee/sdk";
 import type { Diagnostic as EngineDiagnostic, SumoSymbols } from "sigmakee/sdk";
 
@@ -302,7 +305,9 @@ export const useKBStore = defineStore("kb", {
         (u) => !(u.name === name && u.origin.kind === origin.kind),
       );
       useLibraryStore().ensureEntry(name, origin, text.length);
+      // config.xml says what a project holds.
       if (
+        origin.kind !== "project" &&
         !this.saved.some(
           (c) => c.name === name && c.origin.kind === origin.kind,
         )
@@ -316,8 +321,9 @@ export const useKBStore = defineStore("kb", {
     /** Save `text` as constituent `name`/`origin` -- in place if loaded, else
      *  added. `file`-origin text is persisted to the library FIRST (a `file`
      *  entry with no OPFS copy would throw on next boot and abort loading
-     *  every other constituent too); a `sumo`-origin save goes to the
-     *  separate edit store and stays local until pushed. */
+     *  every other constituent too), and a `project` file is written to disk
+     *  first; a `sumo`-origin save goes to the separate edit store and stays
+     *  local until pushed. */
     async updateConstituentText(
       name: string,
       text: string,
@@ -326,6 +332,7 @@ export const useKBStore = defineStore("kb", {
       const changes = useChangesStore();
       if (origin.kind === "file")
         await useLibraryStore().writeLocal(name, text);
+      if (origin.kind === "project") await useProjectStore().save(name, text);
       const idx = this.constituents.findIndex(
         (c) => c.name === name && c.origin.kind === origin.kind,
       );
@@ -416,6 +423,8 @@ export const useKBStore = defineStore("kb", {
       this.saved = this.saved.filter((c) => !gone(c.name, c.origin.kind));
       persistSaved(this.saved);
       for (const { name, kind } of entries) await changes.forget(name, kind);
+      const project = entries.filter((e) => e.kind === "project");
+      if (project.length) await removeFromProject(project.map((e) => e.name));
     },
 
     /** One batched mutation: ingest every `add` (a per-file failure is
@@ -727,6 +736,29 @@ export const useKBStore = defineStore("kb", {
           const reason = errMsg(e);
           this.unavailable.push({ name, origin, reason });
           failed.push(`${name}: ${reason}`);
+        }
+      }
+      return failed;
+    },
+
+    /** Load the project's files (services/project.ts) as the KB; returns
+     *  what failed, as `loadSavedConstituents` does. */
+    async loadProject(
+      files: ProjectFile[],
+      onProgress?: (name: string, index: number, total: number) => void,
+    ): Promise<string[]> {
+      const failed: string[] = [];
+      this.unavailable = [];
+      for (const [i, f] of files.entries()) {
+        onProgress?.(f.name, i + 1, files.length);
+        const origin = new ProjectOrigin();
+        try {
+          if (f.text === null) throw new Error(f.error ?? "unreadable");
+          await this.ingest(f.name, f.text, origin);
+        } catch (e) {
+          const reason = errMsg(e);
+          this.unavailable.push({ name: f.name, origin, reason });
+          failed.push(`${f.name}: ${reason}`);
         }
       }
       return failed;
@@ -1063,7 +1095,8 @@ export const useKBStore = defineStore("kb", {
     async checkForUpdates() {
       const earlier = new Set(this.updateAlerts);
       for (const group of this.sourceGroups) {
-        if (group.origin.kind === "file") continue;
+        if (group.origin.kind === "file" || group.origin.kind === "project")
+          continue;
         const pref = this.prefFor(group.origin);
         if (pref === "no-check") continue;
         if (group.origin.kind === "sumo")

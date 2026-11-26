@@ -20,6 +20,10 @@
  * promote -- there is no separate "invalidate" step, just "always keep the
  * cache as fresh as the last successful promote".
  *
+ * In the native apps the snapshot itself stays with the engine, on disk;
+ * what is cached here in its place is the engine's receipt for it (see
+ * worker/native-engine.ts).
+ *
  * `url`-origin constituents have no version signal at all (an arbitrary
  * link's content can change with nothing to detect it against), so their
  * presence disables caching for that boot entirely rather than risk serving
@@ -102,12 +106,14 @@ function constituentsFingerprint(): string {
 /** `false` when any loaded constituent has no stable version signal to cache
  *  against (`url` origin, or a git repo other than upstream -- only
  *  upstream's commit SHA is checked) -- caching is skipped entirely for that
- *  boot. */
+ *  boot. A desktop project's KB is never cached: it is read from disk, and
+ *  `saved` (what the fingerprint covers) is not what it holds. */
 function kbCacheEligible(): boolean {
-  const { saved } = useKBStore();
+  const { saved, constituents } = useKBStore();
   const upstream = originId(GitOrigin.default());
   return (
     saved.length > 0 &&
+    constituents.every((c) => c.origin.kind !== "project") &&
     saved.every(
       (c) => c.origin.kind === "file" || originId(c.origin) === upstream,
     )

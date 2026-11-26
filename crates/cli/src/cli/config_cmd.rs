@@ -100,16 +100,12 @@ pub fn run_config_write(
     overrides: Vec<(&OptionMeta, serde_json::Value)>,
     constituents: Option<ConstituentEdit>,
 ) -> bool {
-    let mut manager = if target.exists() {
-        match KBManager::from_config_xml_path_lenient(target) {
-            Ok(m) => m,
-            Err(e) => {
-                log::error!("config: cannot parse {}: {e}", target.display());
-                return false;
-            }
+    let mut manager = match KBManager::load_or_default(target) {
+        Ok(m) => m,
+        Err(e) => {
+            log::error!("config: cannot parse {}: {e}", target.display());
+            return false;
         }
-    } else {
-        KBManager::default()
     };
 
     // Snapshot "before" values for the confirmation summary.
@@ -176,15 +172,8 @@ pub fn run_config_write(
         return false;
     }
 
-    let xml = manager.to_config_xml();
-    if let Some(dir) = target.parent() {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            log::error!("config: cannot create {}: {e}", dir.display());
-            return false;
-        }
-    }
-    if let Err(e) = std::fs::write(target, &xml) {
-        log::error!("config: cannot write {}: {e}", target.display());
+    if let Err(e) = manager.save_config_xml(target) {
+        log::error!("config: {e}");
         return false;
     }
 

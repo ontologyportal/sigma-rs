@@ -4,6 +4,7 @@
 import { gitlabText } from "../api/gitlab";
 import type { GitOrigin, Origin, RemoteOrigin } from "../models/Origin";
 import { useChangesStore } from "../stores/changes";
+import { readProjectFile } from "./project";
 import { useLibraryStore } from "../stores/library";
 
 export async function fetchText(url: string): Promise<string> {
@@ -43,6 +44,8 @@ export async function fromOrigin(
     }
     case "file":
       return useLibraryStore().readLocal(name);
+    case "project":
+      return (await readProjectFile(name)).text;
   }
 }
 

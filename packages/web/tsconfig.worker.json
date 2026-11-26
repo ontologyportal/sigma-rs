@@ -20,6 +20,7 @@
     "src/worker/sigma.worker.ts",
     "src/worker/handlers.ts",
     "src/worker/external-prover-bridge.ts",
-    "src/worker/external-prover.worker.ts"
+    "src/worker/external-prover.worker.ts",
+    "src/worker/native-engine.ts"
   ]
 }

@@ -13,6 +13,7 @@ import { Constituent } from "../models/Constituent";
 import { GitOrigin } from "../models/Origin";
 import { useKBStore } from "../stores/kb";
 import { useLibraryStore } from "../stores/library";
+import { useProjectStore } from "../stores/project";
 import { useStatus } from "../composables/useStatus";
 import { useTabQuery } from "../composables/useTabQuery";
 import { updateParams } from "../router";
@@ -30,6 +31,7 @@ import SubTabs from "../components/SubTabs.vue";
 
 const auth = useAuthStore();
 const kb = useKBStore();
+const project = useProjectStore();
 const library = useLibraryStore();
 
 onMounted(() => library.loadCatalogs());
@@ -419,7 +421,7 @@ async function loadPreset(key: string, target?: GitOrigin) {
     class="constituents-card"
     :description="summary"
   >
-    <template #header>
+    <template v-if="!project.active" #header>
       <a
         class="active-repository"
         :href="activeRepository.url"
@@ -432,7 +434,13 @@ async function loadPreset(key: string, target?: GitOrigin) {
         <span>{{ activeRepository.name }}</span>
       </a>
     </template>
-    <div class="constituent-actions">
+    <p v-if="project.active" class="hint project-source">
+      The <strong>{{ project.info?.kb }}</strong> KB of
+      <code>{{ project.info?.config }}</code
+      >, from <code>{{ project.info?.kbDir }}</code
+      >. Choose another project folder in Settings.
+    </p>
+    <div v-else class="constituent-actions">
       <div class="import-actions">
         <button
           class="btn ghost"
@@ -665,6 +673,10 @@ async function loadPreset(key: string, target?: GitOrigin) {
 </template>
 
 <style scoped>
+.project-source {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
 .constituents-card :deep(.card-head) {
   align-items: center;
 }

@@ -455,7 +455,7 @@ fn splice_tptp_includes(path: &Path, contents: String) -> SdkResult<String> {
 /// iff [`Parser::from_filename`] recognizes its name — so an ontology directory
 /// of `*.kif` (or a suite of `*.tq`) comes through while READMEs and other
 /// stray files are skipped.
-fn read_dir_sources(dir: &Path) -> SdkResult<Vec<PathBuf>> {
+pub(crate) fn read_dir_sources(dir: &Path) -> SdkResult<Vec<PathBuf>> {
     let entries = std::fs::read_dir(dir).map_err(|e| SdkError::DirRead {
         path: dir.to_path_buf(),
         message: e.to_string(),

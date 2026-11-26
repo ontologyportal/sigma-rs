@@ -7,8 +7,11 @@
 
 #[cfg(feature = "lexicon")]
 mod lexicon;
+mod locate;
 mod sources;
 mod write;
+
+pub use locate::{default_config_write_path, expand_tilde, home_dir, resolve_config_path};
 // Clap-agnostic option metadata — projects KBManager into a CLI parser.
 pub mod meta;
 

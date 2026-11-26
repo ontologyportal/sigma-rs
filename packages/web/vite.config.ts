@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import vue from "@vitejs/plugin-vue";
 // @ts-expect-error Build-only JS plugin; Node types stay out of the app.
 import assetCache from "./scripts/asset-cache.mjs";
@@ -53,6 +53,7 @@ declare const process: {
   getBuiltinModule(name: "fs"): {
     readFileSync(path: URL, encoding: "utf8"): string;
     readFileSync(path: URL): Uint8Array;
+    rmSync(path: URL, options: { recursive: boolean; force: boolean }): void;
   };
   getBuiltinModule(name: "crypto"): {
     createHash(algorithm: string): {
@@ -61,7 +62,49 @@ declare const process: {
   };
 };
 
-export default defineConfig({
+/** The desktop build (`--mode desktop`, run by the desktop app in
+ *  crates/desktop): the sigmakee wasm module is replaced by
+ *  src/worker/native-engine.ts, which forwards to the app's native engine,
+ *  so the bundle carries no engine wasm. */
+const DESKTOP = "desktop";
+
+function nativeEngine(): Plugin {
+  const shim = new URL("./src/worker/native-engine.ts", import.meta.url)
+    .pathname;
+  return {
+    name: "sigma-native-engine",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (source === "sigmakee") return shim;
+      if (
+        source === "./engine.js" &&
+        importer &&
+        /[\\/]sigmakee[\\/]dist[\\/]sdk\.mjs$/.test(importer)
+      )
+        return shim;
+      return null;
+    },
+  };
+}
+
+/** The browser-only prover builds and Pages headers stay out of the
+ *  desktop bundle: the app runs Vampire and E natively. */
+function pruneBrowserOnly(outDir: string): Plugin {
+  return {
+    name: "sigma-prune-browser-only",
+    apply: "build",
+    closeBundle() {
+      const fs = process.getBuiltinModule("fs");
+      for (const entry of ["vampire", "eprover", "_headers"])
+        fs.rmSync(new URL(`./${outDir}/${entry}`, import.meta.url), {
+          recursive: true,
+          force: true,
+        });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
   define: {
     __AUDIT_ENGINE__: JSON.stringify(auditEngine()),
     __PROVER_BUILDS__: JSON.stringify(proverBuilds()),
@@ -83,13 +126,19 @@ export default defineConfig({
     },
   },
 
-  plugins: [vue(), assetCache()],
+  plugins:
+    mode === DESKTOP
+      ? [vue(), nativeEngine(), pruneBrowserOnly("dist-desktop")]
+      : [vue(), assetCache()],
+
+  build: mode === DESKTOP ? { outDir: "dist-desktop" } : {},
 
   // Serve index.html for unmatched paths: they are client-side routes (see
   // src/router.ts's vue-router instance), not missing assets.
   appType: "spa",
 
   worker: {
-    format: "es",
+    format: "es" as const,
+    plugins: () => (mode === DESKTOP ? [nativeEngine()] : []),
   },
-});
+}));

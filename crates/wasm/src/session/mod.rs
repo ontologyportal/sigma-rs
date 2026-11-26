@@ -18,7 +18,7 @@ mod views;
 
 use std::sync::Arc;
 
-use sigmakee_rs_sdk::{ExternalProverLayer, KnowledgeBase, Prover, ProverLayer, TranslationLayer};
+use sigmakee_rs_sdk::{KnowledgeBase, Prover};
 use wasm_bindgen::prelude::*;
 
 use crate::external_prover::WasmExternalRunner;
@@ -27,7 +27,7 @@ use crate::Config;
 /// The layer stack behind the wasm facade: the external layer (driving the
 /// Vampire bridge) over the native prover over TPTP translation -- both
 /// provers and TPTP export off one shared KB.
-pub(crate) type NativeStack = ExternalProverLayer<ProverLayer<TranslationLayer>>;
+pub(crate) type NativeStack = sigmakee_rs_sdk::frontend::FrontendStack;
 
 /// Session name for the shared in-browser KB.
 const WASM_SESSION: &str = "sumo-wasm";

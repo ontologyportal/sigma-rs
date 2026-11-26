@@ -36,6 +36,7 @@ import {
 } from "../../stores/changes";
 import { GitOrigin, type Origin } from "../../models/Origin";
 import { useKBStore } from "../../stores/kb";
+import { useProjectStore } from "../../stores/project";
 import { errMsg } from "../../utils/format";
 
 const props = defineProps<{
@@ -64,7 +65,13 @@ const selected = reactive(new Set<string>());
 const known = new Set<string>();
 const localPaths = reactive(new Map<string, string>());
 
-const rows = computed(() => changes.rows);
+const rows = computed(() => changes.rows.filter((r) => r.origin !== "project"));
+/** The desktop project's changed files: saved to disk, committed with git
+ *  rather than pushed from here. */
+const projectRows = computed(() =>
+  changes.rows.filter((r) => r.origin === "project"),
+);
+const projectBranch = computed(() => useProjectStore().git?.branch ?? null);
 
 /**
  * Seed the selection for rows appearing for the first time: actionable changes
@@ -109,9 +116,10 @@ const groups = computed(() =>
   ].filter((g) => g.rows.length),
 );
 
-const countText = computed(() =>
-  rows.value.length ? `(${rows.value.length})` : "(none)",
-);
+const countText = computed(() => {
+  const n = rows.value.length + projectRows.value.length;
+  return n ? `(${n})` : "(none)";
+});
 const chosen = computed(() =>
   rows.value.filter((r) => selected.has(rowKey(r))),
 );
@@ -525,7 +533,7 @@ async function submit() {
         <span class="hint">{{ countText }}</span>
       </button>
       <div v-show="listOpen" class="gh-changes-list">
-        <div v-if="!rows.length" class="hint">
+        <div v-if="!rows.length && !projectRows.length" class="hint">
           No changes yet — files you edit and save appear here until they are
           pushed.
         </div>
@@ -586,6 +594,32 @@ async function submit() {
               />
             </div>
           </template>
+        </template>
+        <template v-if="projectRows.length">
+          <div class="gh-group">
+            In the project folder<template v-if="projectBranch">
+              (branch {{ projectBranch }})</template
+            >
+          </div>
+          <div
+            v-for="r in projectRows"
+            :key="rowKey(r)"
+            class="gh-row"
+            :class="{ stale: r.stale }"
+          >
+            <span class="gh-row-name mono">{{ r.name }}</span>
+            <span class="gh-chip" :class="'st-' + r.state">{{
+              STATE_LABEL[r.state]
+            }}</span>
+            <span v-if="r.stale" class="gh-chip st-stale"
+              >upstream changed</span
+            >
+            <span class="gh-row-gap"></span>
+            <a class="gh-act" @click="emit('diff', r)">{{
+              r.stale ? "resolve" : "diff"
+            }}</a>
+          </div>
+          <div class="hint">Saved to disk. Commit them with git.</div>
         </template>
       </div>
     </div>

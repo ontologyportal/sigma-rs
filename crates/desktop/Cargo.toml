@@ -1,0 +1,75 @@
+[package]
+name        = "sigmakee-desktop"
+version     = "2.3.1"
+edition     = "2021"
+license     = "GPL-3.0"
+description = "SUMO browser as a native desktop app: the web UI over the native engine"
+publish     = false
+
+# The app is the library: desktop builds enter it from main.rs, the mobile
+# builds load it as a shared library.
+[lib]
+name       = "sigmakee_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+# Builds serve the bundled frontend; `tauri dev`, which builds with
+# --no-default-features, loads the dev server (`devUrl`) instead.
+[features]
+default         = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+# A workspace of its own, outside the repository's: Tauri pulls in the
+# platform webview stack (and WebKitGTK on Linux), which the main
+# workspace's `--workspace` checks should not have to build.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri      = { version = "2", features = [] }
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The engine, natively: both provers (Vampire and E as subprocesses), the
+# lexicon, rayon threads, and KB snapshots (the boot cache). No remote sources -- the UI fetches.
+sigmakee-rs-sdk = { path = "../sdk", default-features = false, features = [
+  "ask",
+  "native-prover",
+  "parallel",
+  "lexicon",
+  "snapshot",
+] }
+sumo-lsp = { path = "../lsp" }
+
+# Android delivers call bodies percent-encoded in the URL (url_body.rs).
+percent-encoding = "2"
+# File contents cross the JSON channel as base64 (native_fs.rs).
+base64 = "0.22"
+
+# The project's git state: each KB file's blob in HEAD and upstream.
+git2 = { version = "0.21", default-features = false }
+# The project folder picker.
+tauri-plugin-dialog = "2"
+
+# GitHub sign-in: the device flow over HTTPS, the approval page opened in
+# the system browser.
+tauri-plugin-opener = "2"
+ureq                = { version = "3", features = ["json"] }
+
+# The token in the OS credential store (Android keeps it in app storage).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = { version = "3", features = [
+  "apple-native",
+  "windows-native",
+  "sync-secret-service",
+  "crypto-rust",
+] }
+
+[dev-dependencies]
+tiny_http = "0.12"
+
+# The engine is all of this app's work; a debug build of it is too slow to
+# use, so dependencies are optimized even in dev builds.
+[profile.dev.package."*"]
+opt-level = 3

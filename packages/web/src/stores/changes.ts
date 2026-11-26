@@ -14,6 +14,10 @@
  * blob comes to match the saved one, and the record is simply dropped, with
  * no dependence on the PR poll having run.
  *
+ * The desktop app's `project` files keep no records: they are saved to disk,
+ * and their rows come from git -- the blob in `HEAD` as the base, the file on
+ * disk as saved, the branch's upstream as upstream (stores/project.ts).
+ *
  * `sumo`-origin text lives in its own OPFS directory, deliberately NOT in the
  * KB snapshot cache: that cache is discarded wholesale whenever upstream's
  * HEAD moves (see services/kb-cache.ts), which would otherwise take every
@@ -40,6 +44,7 @@ import {
   type SavedTest as SavedTarget,
 } from "./tests";
 import { isWordNetFile, useWordNetStore } from "./wordnet";
+import { useProjectStore } from "./project";
 
 const EDITS_DIR = "edits";
 
@@ -250,6 +255,29 @@ export const useChangesStore = defineStore("changes", {
             : rec.origin === "sumo" || rec.pushed
               ? "modified"
               : "local",
+        });
+      }
+      const git = useProjectStore().git;
+      const disk = useProjectStore().shas;
+      for (const c of git ? kb.constituents : []) {
+        const file = git!.files[c.name];
+        if (c.origin.kind !== "project" || !file) continue;
+        const saved = disk[c.name] ?? null;
+        if (file.head && saved === file.head) continue;
+        rows.push({
+          name: c.name,
+          origin: "project",
+          path: c.name,
+          baseBlobSha: file.head,
+          savedBlobSha: saved,
+          proposed: null,
+          prClosed: null,
+          upstream: file.upstream,
+          stale: Boolean(
+            file.head && file.upstream && file.upstream !== file.head,
+          ),
+          // Never committed: a new file.
+          state: file.head ? "modified" : "local",
         });
       }
       for (const c of files) {
