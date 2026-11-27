@@ -5,13 +5,15 @@
 //! with synchronous requests to `/call` (a worker may block, so the browser
 //! build's synchronous engine calls keep their shape and the UI code above
 //! them is shared unchanged), and the page with requests to `/github` for
-//! GitHub sign-in, `/fs` for its file storage and `/project` for the KB
-//! project (config.xml and the KB's files).
+//! GitHub sign-in, `/fs` for its file storage, `/project` for the KB
+//! project (config.xml and the KB's files) and `/site` for the hosted site's
+//! API.
 
 mod engine;
 mod github_auth;
 mod native_fs;
 mod project;
+mod site;
 mod url_body;
 
 use std::sync::Arc;
@@ -19,12 +21,18 @@ use std::sync::Arc;
 use github_auth::{GitHubAuth, TokenStore};
 use native_fs::NativeFs;
 use project::Project;
+use site::Site;
 use tauri::http::Response;
 use tauri::Manager;
 #[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use url_body::{Body, UrlBodies};
+
+/// The engine spends much of its time allocating; on a phone mimalloc loads
+/// a KB about 20% and proves about 8% faster than Android's system allocator.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// The platform's credential store: the OS keychain on desktop.
 #[cfg(not(target_os = "android"))]
@@ -95,6 +103,7 @@ pub fn run() {
     let engine = Arc::new(engine::Engine::default());
     let bodies = Arc::new(UrlBodies::default());
     let project_engine = Arc::clone(&engine);
+    let site = Arc::new(Site::default());
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -120,6 +129,7 @@ pub fn run() {
         })
         .register_asynchronous_uri_scheme_protocol("engine", move |ctx, request, responder| {
             let engine = Arc::clone(&engine);
+            let site = Arc::clone(&site);
             let auth = Arc::clone(ctx.app_handle().state::<Arc<GitHubAuth>>().inner());
             let files = Arc::clone(ctx.app_handle().state::<Arc<NativeFs>>().inner());
             let project = Arc::clone(ctx.app_handle().state::<Arc<Project>>().inner());
@@ -139,6 +149,7 @@ pub fn run() {
                     "/github" => json_call(&call, "github", |c| auth.call(c)),
                     "/fs" => json_call(&call, "fs", |c| files.call(c)),
                     "/project" => json_call(&call, "project", |c| project.call(c)),
+                    "/site" => json_call(&call, "site", |c| site.call(c)),
                     _ => engine.handle(&call),
                 };
                 responder.respond(reply_with(body));

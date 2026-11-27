@@ -8,6 +8,9 @@
 //! engine calls lives here once, and each front-end only adds its own
 //! transport (JS values or JSON) and its own external-prover runner.
 
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sigmakee_rs_core::{
     AuditSample, ExternalOpts, ExternalProverLayer, NativeOpts, ProverLayer, SentenceForm,
@@ -302,13 +305,16 @@ impl Session<FrontendStack> {
     }
 
     /// Prove `query` with the prover `settings` select. The external path's
-    /// problem text is the runner's to report (`input_tptp`).
+    /// problem text is the runner's to report (`input_tptp`). Raising
+    /// `cancel` stops a native proof early, as its time limit would;
+    /// external provers run to their own limit.
     pub fn ask_with(
         &self,
         settings: &ProverSettings,
         query: &str,
         session: Option<&str>,
         tptp: bool,
+        cancel: Option<Arc<AtomicBool>>,
     ) -> AskResultView {
         let dialect = if tptp {
             crate::Parser::Tptp { options: None }
@@ -320,7 +326,10 @@ impl Session<FrontendStack> {
             ProverChoice::Native => self.ask_view_dialect_native(
                 query,
                 session,
-                settings.to_native_opts(axiom_count),
+                NativeOpts {
+                    cancel,
+                    ..settings.to_native_opts(axiom_count)
+                },
                 dialect,
             ),
             ProverChoice::Vampire | ProverChoice::E => self.ask_view_dialect(

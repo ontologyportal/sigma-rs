@@ -57,6 +57,9 @@ tauri-plugin-dialog = "2"
 # the system browser.
 tauri-plugin-opener = "2"
 ureq                = { version = "3", features = ["json"] }
+# The process allocator: the engine is allocation-bound, and mimalloc beats
+# the system allocators (most of all Android's hardened Scudo).
+mimalloc            = "0.1"
 
 # The token in the OS credential store (Android keeps it in app storage).
 [target.'cfg(not(target_os = "android"))'.dependencies]

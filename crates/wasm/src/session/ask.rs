@@ -82,6 +82,7 @@ impl Session {
             query,
             session.as_deref(),
             tptp.unwrap_or(false),
+            None,
         );
         if self.config.selected_backend() != ProverChoice::Native {
             view.input_tptp = self.runner.last_tptp();

@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::de::DeserializeOwned;
@@ -47,6 +47,9 @@ struct EngineSession {
     session: Shared,
     settings: Mutex<ProverSettings>,
     first_names: Mutex<Vec<FirstName>>,
+    /// Raised by `cancelProofs` to stop the session's native proof in
+    /// flight; lowered when the next proof starts.
+    cancel: Arc<AtomicBool>,
 }
 
 /// Where the external provers are, from the project's config.xml; unset
@@ -276,6 +279,7 @@ impl Engine {
                     ))),
                     settings: Mutex::new(settings),
                     first_names: Mutex::new(Vec::new()),
+                    cancel: Arc::new(AtomicBool::new(false)),
                 };
                 let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
                 self.sessions
@@ -283,6 +287,12 @@ impl Engine {
                     .expect("session table")
                     .insert(id, Arc::new(session));
                 Ok(json!(id))
+            }
+            "cancelProofs" => {
+                for session in self.sessions.lock().expect("session table").values() {
+                    session.cancel.store(true, Ordering::Relaxed);
+                }
+                Ok(Value::Null)
             }
             "freeSession" => {
                 self.sessions
@@ -410,7 +420,14 @@ fn session_call(engine: &EngineSession, paths: &ProverPaths, method: &str, args:
             let session = args.get::<Option<String>>(1)?;
             let tptp = args.get::<Option<bool>>(2)?.unwrap_or(false);
             let settings = engine.settings.lock().expect("settings").clone();
-            to_value(&read().ask_with(&settings, &query, session.as_deref(), tptp))
+            engine.cancel.store(false, Ordering::Relaxed);
+            to_value(&read().ask_with(
+                &settings,
+                &query,
+                session.as_deref(),
+                tptp,
+                Some(Arc::clone(&engine.cancel)),
+            ))
         }
         "auditConsistency" => {
             let request = args.get::<Option<AuditRequest>>(0)?.unwrap_or_default();
@@ -557,6 +574,59 @@ mod tests {
             !result["proof"].as_array().expect("proof steps").is_empty(),
             "wantProof stays on"
         );
+    }
+
+    #[test]
+    fn cancel_proofs_stops_a_proof_in_flight() {
+        // A long chain the query runs against: transitivity keeps deriving
+        // connections, none of them the one asked for.
+        let mut endless = String::from(
+            "(instance Rex Animal)\n\
+             (=> (and (connected ?X ?Y) (connected ?Y ?Z)) (connected ?X ?Z))\n",
+        );
+        for i in 0..300 {
+            endless.push_str(&format!("(connected Node{i} Node{})\n", i + 1));
+        }
+        let engine = Arc::new(Engine::default());
+        let id = session_with(&engine, &endless);
+        call(
+            &engine,
+            "session",
+            id,
+            "configure",
+            json!([{ "timeLimitSecs": 120, "maxSteps": 100_000_000 }]),
+        )
+        .expect("configure");
+        let asking = Arc::clone(&engine);
+        let proof = std::thread::spawn(move || {
+            call(
+                &asking,
+                "session",
+                id,
+                "ask",
+                json!(["(connected Node300 Node0)", null, null]),
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(!proof.is_finished(), "the proof is still running");
+        let cancelled = std::time::Instant::now();
+        call(&engine, "engine", 0, "cancelProofs", json!([])).expect("cancel");
+        let result = proof.join().expect("the proof thread").expect("ask");
+        assert!(
+            cancelled.elapsed().as_secs() < 5,
+            "stopped soon after the cancel"
+        );
+        assert_ne!(result["status"], "Proved", "{result}");
+
+        let next = call(
+            &engine,
+            "session",
+            id,
+            "ask",
+            json!(["(instance Rex Animal)", null, null]),
+        )
+        .expect("ask");
+        assert_eq!(next["status"], "Proved", "the next proof runs: {next}");
     }
 
     #[test]
