@@ -178,7 +178,6 @@ function onKeydown(e: KeyboardEvent) {
       @keydown="onKeydown"
     />
     <div class="inline between actions">
-      <span class="hint">Ctrl/Cmd+Enter to translate</span>
       <BusyButton
         :busy="busy"
         label="Translate"
@@ -221,8 +220,8 @@ function onKeydown(e: KeyboardEvent) {
               id="celt-generic-you"
               v-model.lazy.trim="options.genericYou"
               type="text"
-              placeholder="e.g. Human"
               :disabled="!!options.addressee"
+              placeholder="e.g. Human"
               :title="
                 options.addressee
                   ? 'Ignored while an addressee is set'
@@ -412,7 +411,13 @@ function onKeydown(e: KeyboardEvent) {
   margin-top: 12px;
 }
 .actions {
+  justify-content: flex-end;
   margin-top: 8px;
+}
+@media (max-width: 760px) {
+  .actions > * {
+    flex: 1 1 100%;
+  }
 }
 .sentences {
   list-style: none;

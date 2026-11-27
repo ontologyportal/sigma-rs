@@ -558,7 +558,7 @@ function save() {
 }
 .table-bar {
   position: sticky;
-  top: 0;
+  top: var(--sticky-top);
   z-index: 2;
   margin-top: 12px;
   padding: 8px 0;
@@ -576,7 +576,7 @@ table {
 }
 thead th {
   position: sticky;
-  top: v-bind(headTop);
+  top: calc(var(--sticky-top) + v-bind(headTop));
   z-index: 1;
   background: var(--card);
   /* A collapsed border does not travel with a sticky cell; the shadow does. */

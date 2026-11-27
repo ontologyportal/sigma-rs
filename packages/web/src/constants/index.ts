@@ -44,6 +44,9 @@ export const LAYOUT_KEY = "sumoBrowserLayout";
 /** The IDE layout's pane arrangement (a dockview `toJSON()` snapshot). */
 export const IDE_LAYOUT_KEY = "sumoBrowserIdeLayout";
 export const SEEN_VERSION_KEY = "sumoBrowserSeenVersion";
+/** The signed-in GitHub avatar as `{ url, data }` (a data URL), so the header
+ *  shows it without the network. */
+export const AVATAR_KEY = "sumoBrowserAvatar";
 /** The `file` query value of the Edit tab's last-opened file, reopened when
  *  the tab is entered without one; absent means a new file. */
 export const EDIT_LAST_FILE_KEY = "sumoBrowserEditLastFile";

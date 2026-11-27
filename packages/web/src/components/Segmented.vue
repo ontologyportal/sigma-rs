@@ -63,4 +63,21 @@ button:disabled {
   cursor: default;
   opacity: 0.6;
 }
+/* Phones: the whole row, options of equal width, touch-sized. */
+@media (max-width: 760px) {
+  .segmented {
+    display: flex;
+    width: 100%;
+    height: 46px;
+    border-radius: 12px;
+  }
+  button {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-inline: 4px;
+    font-size: 14px;
+    white-space: nowrap;
+    border-radius: 9px;
+  }
+}
 </style>

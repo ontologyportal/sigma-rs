@@ -1,8 +1,8 @@
 /**
  * The native app's `engine` URI scheme (crates/desktop), as the desktop and
  * mobile builds reach it: the engine at `/call`, GitHub sign-in at
- * `/github`, file storage at `/fs` and the KB project at `/project`. Only
- * meaningful when `NATIVE_ENGINE` is set.
+ * `/github`, file storage at `/fs`, the KB project at `/project` and the
+ * hosted site's API at `/site`. Only meaningful when `NATIVE_ENGINE` is set.
  */
 
 /** Where the scheme is served: `engine://localhost` where the webview takes
@@ -96,4 +96,65 @@ export async function nativeRequest<T>(
     text = await res.text();
   }
   return unwrap<T>(text);
+}
+
+/** A hosted-site API request made by the app (crates/desktop/src/site.rs),
+ *  as `fetch` would answer it: `body` makes it a JSON POST, `token` goes
+ *  as a bearer token. */
+export async function siteFetch(
+  path: string,
+  init: { body?: string; token?: string | null } = {},
+): Promise<Response> {
+  const reply = await nativeRequest<{
+    status: number;
+    body: string;
+    retryAfter: string | null;
+  }>("/site", { path, body: init.body, token: init.token ?? undefined });
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (reply.retryAfter) headers.set("Retry-After", reply.retryAfter);
+  return new Response(reply.body, { status: reply.status, headers });
+}
+
+/** The Android app's `window.SigmaAndroid` (crates/desktop/gen/android,
+ *  MainActivity.Bridge); absent everywhere else. */
+interface AndroidBridge {
+  setBusy(busy: boolean, label: string): void;
+  setDarkTheme(dark: boolean): void;
+}
+
+const androidBridge = () =>
+  (globalThis as { SigmaAndroid?: AndroidBridge }).SigmaAndroid;
+
+/** Match the Android app's status and navigation bar icons to the page's
+ *  theme, which may differ from the phone's. A no-op elsewhere. */
+export function setDarkTheme(dark: boolean): void {
+  androidBridge()?.setDarkTheme(dark);
+}
+
+/** How long the app stays "busy" after the last hold ends, so the gap
+ *  between one test's proof and the next does not end the background work. */
+const BUSY_GRACE_MS = 3000;
+const holds: string[] = [];
+let idle: ReturnType<typeof setTimeout> | undefined;
+
+/** Tell the Android app that `label`'s work (e.g. "Proving") is in flight,
+ *  so it keeps running if the user leaves the app; call the returned
+ *  function when it ends. A no-op outside the Android app. */
+export function holdBusy(label: string): () => void {
+  const bridge = androidBridge();
+  if (!bridge) return () => {};
+  clearTimeout(idle);
+  holds.push(label);
+  bridge.setBusy(true, label);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    holds.splice(holds.indexOf(label), 1);
+    if (holds.length) {
+      bridge.setBusy(true, holds[holds.length - 1]);
+      return;
+    }
+    idle = setTimeout(() => bridge.setBusy(false, label), BUSY_GRACE_MS);
+  };
 }

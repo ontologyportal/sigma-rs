@@ -110,12 +110,12 @@ export const useShellStore = defineStore("shell", {
     layoutNarrow: false,
   }),
   getters: {
-    /** Whether the page currently renders dark: the explicit choice wins,
-     *  the OS preference is the fallback. */
     /** Whether "Load more" has anything left to show in the release history. */
     hasMoreReleases: (state): boolean =>
       state.releaseHistory.nextPage !== null ||
       state.releaseHistory.buffered.length > 0,
+    /** Whether the page currently renders dark: the explicit choice wins,
+     *  the OS preference is the fallback. */
     isDark: (state): boolean =>
       state.theme ? state.theme === "dark" : state.systemDark,
     /** The layout actually applied: `layout` (the saved preference),
@@ -171,15 +171,16 @@ export const useShellStore = defineStore("shell", {
       });
     },
 
-    toggleTheme() {
-      const next: Theme = this.isDark ? "light" : "dark";
-      this.theme = next;
+    /** Choose a theme and remember it; null follows the OS. */
+    setTheme(theme: Theme | null) {
+      this.theme = theme;
       try {
-        localStorage.setItem(THEME_KEY, next);
+        if (theme) localStorage.setItem(THEME_KEY, theme);
+        else localStorage.removeItem(THEME_KEY);
       } catch {
         /* private mode */
       }
-      applyTheme(next);
+      applyTheme(theme);
     },
 
     changeLayout(layout: string | null) {

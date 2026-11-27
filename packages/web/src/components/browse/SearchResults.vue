@@ -109,6 +109,16 @@ function relevantWordnet(
   );
 }
 
+/** A click anywhere on a result row opens its symbol -- unless it landed on
+ *  a control of the row's own (the rank toggle, a WordNet link) or ended a
+ *  text selection, which is the user copying, not navigating. */
+function openRow(h: SearchHit, e: MouseEvent) {
+  const target = e.target as Element | null;
+  if (target?.closest("a, button, [role='button'], summary, input")) return;
+  if (window.getSelection()?.toString()) return;
+  navigate("browse", { q: props.query, sym: h.symbol });
+}
+
 /** Render `&%Symbol` cross-reference markers as bold plain text (no link) --
  *  each row already links to the symbol. */
 function boldifyDoc(text: unknown): string {
@@ -130,7 +140,13 @@ function boldifyDoc(text: unknown): string {
       >{{ langNote }}
     </div>
     <ul ref="listEl" class="results">
-      <li v-for="(h, i) in hits" :key="i" :class="{ selected: i === selected }">
+      <li
+        v-for="(h, i) in hits"
+        :key="i"
+        class="row-link"
+        :class="{ selected: i === selected }"
+        @click="openRow(h, $event)"
+      >
         <a
           class="sym open"
           @click.prevent="navigate('browse', { q: query, sym: h.symbol })"
@@ -175,7 +191,9 @@ function boldifyDoc(text: unknown): string {
           <li
             v-for="(h, i) in symHits"
             :key="i"
+            class="row-link"
             :class="{ selected: i === selected }"
+            @click="openRow(h, $event)"
           >
             <a
               class="sym open"
@@ -224,7 +242,9 @@ function boldifyDoc(text: unknown): string {
           <li
             v-for="(h, i) in relHits"
             :key="i"
+            class="row-link"
             :class="{ selected: i === selected }"
+            @click="openRow(h, $event)"
           >
             <a
               class="sym open"
@@ -288,6 +308,13 @@ function boldifyDoc(text: unknown): string {
 }
 .count {
   margin-bottom: 6px;
+}
+.results li.row-link {
+  cursor: pointer;
+  border-radius: 6px;
+}
+.results li.row-link:hover {
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
 }
 .results li.selected {
   background: color-mix(in srgb, var(--accent) 10%, transparent);

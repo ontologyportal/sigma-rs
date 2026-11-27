@@ -50,6 +50,12 @@ const q = computed(() => str(query.value.q).trim());
 const sym = computed(() => str(query.value.sym));
 const view = computed(() => str(query.value.view));
 
+// A symbol opened from the results starts at the top of its page, not at
+// the results' scroll position.
+watch(sym, (now, before) => {
+  if (now && now !== before) window.scrollTo({ top: 0 });
+});
+
 const inputEl = ref<HTMLInputElement | null>(null);
 const input = ref("");
 const wordnetOnly = ref(false);
@@ -537,16 +543,13 @@ onActivated(() => {
 </script>
 
 <template>
-  <Card>
+  <Card class="search-card" :class="{ pinned: !page && !pageMissing }">
     <form @submit.prevent="onSubmit">
-      <label for="q"
-        >{{
-          mode === "axiom"
-            ? "Find axioms matching a formula"
-            : "Search symbols & documentation"
-        }}
-        <span class="hint kbd-hint">(press <kbd>/</kbd> anywhere)</span></label
-      >
+      <label for="q">{{
+        mode === "axiom"
+          ? "Find axioms matching a formula"
+          : "Search symbols & documentation"
+      }}</label>
       <div class="search-box" :class="{ formula: mode === 'axiom' }">
         <div class="mode-seg seg" role="radiogroup" aria-label="Search mode">
           <button
@@ -564,14 +567,14 @@ onActivated(() => {
         <div class="search-input">
           <input
             id="q"
-            ref="inputEl"
-            v-model="input"
-            type="search"
             :placeholder="
               mode === 'axiom'
                 ? 'e.g. (instance ?X Human)'
                 : 'e.g. Human, Process, part…'
             "
+            ref="inputEl"
+            v-model="input"
+            type="search"
             autocomplete="off"
             :spellcheck="mode !== 'axiom'"
             role="combobox"
@@ -856,9 +859,6 @@ ol.refs li {
 ol.refs li:last-child {
   border-bottom: none;
 }
-.kbd-hint {
-  font-size: 11px;
-}
 label.check.wordnet-only {
   margin-top: 8px;
 }
@@ -869,5 +869,13 @@ label.check.wordnet-only {
 }
 .welcome-p {
   margin: 6px 0 0;
+}
+/* The search stays in reach while the results scroll: pinned to the top of
+   the page, under the phone app bar. Not over a symbol's page, which pins
+   its own header. */
+.search-card.pinned {
+  position: sticky;
+  top: calc(var(--sticky-top) + 8px);
+  z-index: 5;
 }
 </style>

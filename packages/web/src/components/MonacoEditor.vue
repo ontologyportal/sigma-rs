@@ -84,6 +84,40 @@ const COMPACT_OPTIONS: Monaco.editor.IStandaloneEditorConstructionOptions = {
   hideCursorInOverviewRuler: true,
 };
 
+/** Phones: long lines wrap rather than scroll sideways, the gutter is
+ *  narrow, and the text a size up. */
+const PHONE = "(max-width: 760px)";
+const PHONE_OPTIONS: Monaco.editor.IEditorOptions = {
+  wordWrap: "on",
+  lineNumbersMinChars: 3,
+  folding: false,
+  glyphMargin: false,
+  lineDecorationsWidth: 6,
+  fontSize: 14,
+};
+/** Monaco's own defaults for what PHONE_OPTIONS changes, at the app's size. */
+const WIDE_OPTIONS: Monaco.editor.IEditorOptions = {
+  wordWrap: "off",
+  lineNumbersMinChars: 5,
+  folding: true,
+  glyphMargin: true,
+  lineDecorationsWidth: 10,
+  fontSize: 13,
+};
+
+/** The options that follow the screen, then the preset and the caller's. */
+function sizedOptions(phone: boolean): Monaco.editor.IEditorOptions {
+  return {
+    ...(phone ? PHONE_OPTIONS : WIDE_OPTIONS),
+    ...(props.compact ? COMPACT_OPTIONS : {}),
+    ...(props.options as Monaco.editor.IEditorOptions),
+  };
+}
+
+let phone: MediaQueryList | null = null;
+const onPhone = (e: MediaQueryListEvent) =>
+  editor.value?.updateOptions(sizedOptions(e.matches));
+
 function constructionOptions(): Monaco.editor.IStandaloneEditorConstructionOptions {
   return {
     value: props.modelValue,
@@ -96,7 +130,6 @@ function constructionOptions(): Monaco.editor.IStandaloneEditorConstructionOptio
     // container's own border/overflow instead of floating over it (#21).
     fixedOverflowWidgets: true,
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-    fontSize: 13,
     tabFocusMode: shell.tabMovesFocus,
     ariaLabel: `Editor content. Press ${TAB_FOCUS_KEY} to make Tab move focus out of the editor.`,
     wordBasedSuggestions: props.wordBasedSuggestions ? "allDocuments" : "off",
@@ -104,8 +137,7 @@ function constructionOptions(): Monaco.editor.IStandaloneEditorConstructionOptio
     // theme opts in; force it on so the LSP's KB-aware semantic tokens
     // actually render.
     "semanticHighlighting.enabled": true,
-    ...(props.compact ? COMPACT_OPTIONS : {}),
-    ...(props.options as Monaco.editor.IStandaloneEditorConstructionOptions),
+    ...sizedOptions(!!globalThis.matchMedia?.(PHONE).matches),
   };
 }
 
@@ -142,6 +174,8 @@ onMounted(async () => {
   });
   ed.addCommand(tabFocusKeybinding(m), toggleTabFocus);
   if (props.lsp) setLspEditor(ed);
+  phone = globalThis.matchMedia?.(PHONE) ?? null;
+  phone?.addEventListener("change", onPhone);
   emit("ready", ed, m);
 });
 
@@ -178,6 +212,7 @@ function typeTabs(): void {
 
 onBeforeUnmount(() => {
   unmounted = true;
+  phone?.removeEventListener("change", onPhone);
   const ed = editor.value;
   if (!ed) return;
   if (lspEditor() === ed) setLspEditor(null);

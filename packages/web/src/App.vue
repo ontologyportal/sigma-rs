@@ -21,6 +21,7 @@ import AppFooter from "./components/AppFooter.vue";
 import { PROMOTE_TABS } from "./constants";
 import { navigate, router, type TabName } from "./router";
 import { installFlushOnHide } from "./services/kb-cache";
+import { setDarkTheme } from "./services/native";
 import { useAuthStore } from "./stores/auth";
 import { useBootStore } from "./stores/boot";
 import { useKBStore } from "./stores/kb";
@@ -105,6 +106,7 @@ let removeFlush: (() => void) | null = null;
 
 onMounted(() => {
   shell.init();
+  watch(() => shell.isDark, setDarkTheme, { immediate: true });
   shell.loadVersion();
   auth.init();
   removeFlush = installFlushOnHide();

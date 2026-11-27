@@ -37,4 +37,24 @@ const emit = defineEmits<{ "update:modelValue": [value: T] }>();
   border-radius: 999px;
   padding: 5px 14px;
 }
+/* Phones: the whole row; tabs share it evenly, and scroll within it (not
+   the page) when they do not fit. */
+@media (max-width: 760px) {
+  .subtabs {
+    display: flex;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .subtabs::-webkit-scrollbar {
+    display: none;
+  }
+  .subtabs button {
+    flex: 1 0 auto;
+    justify-content: center;
+    min-height: 40px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+}
 </style>

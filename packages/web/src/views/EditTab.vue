@@ -15,6 +15,7 @@ import {
   watch,
 } from "vue";
 import type * as Monaco from "monaco-editor/esm/vs/editor/editor.api.js";
+import BaseDialog from "../components/BaseDialog.vue";
 import Card from "../components/Card.vue";
 import DropMenu from "../components/DropMenu.vue";
 import FullscreenIcon from "../components/FullscreenIcon.vue";
@@ -103,6 +104,24 @@ const fullscreen = ref(false);
 const tptpOpen = ref(false);
 const downloadMenuOpen = ref(false);
 const splitMenuOpen = ref(false);
+/** Phones: the toolbar's less used actions, in one menu. */
+const moreMenuOpen = ref(false);
+/** Phones: the problems list, as a full-screen dialog (the editor takes the
+ *  screen, so the list is not shown beneath it). */
+const problemsOpen = ref(false);
+
+/** A problem picked in the dialog: close it and go to the line. */
+function jumpFromDialog(pos: { line: number; col: number }) {
+  problemsOpen.value = false;
+  onJump(pos);
+}
+const moreBtn = ref<HTMLElement | null>(null);
+
+/** Close the More menu, then run its item. */
+function fromMore(action: () => unknown) {
+  moreMenuOpen.value = false;
+  void action();
+}
 const ghPanelOpen = ref(false);
 const diffOpen = ref(false);
 const diffRow = ref<ChangeRow | null>(null);
@@ -984,6 +1003,7 @@ function onJump({ line, col }: { line: number; col: number }) {
           </button>
           <button
             type="button"
+            class="secondary"
             title="Save As a new local file"
             aria-label="Save As"
             :disabled="saving"
@@ -1015,6 +1035,7 @@ function onJump({ line, col }: { line: number; col: number }) {
                   ? 'Rename locally (the original source stays unchanged)'
                   : 'Rename this file'
             "
+            class="secondary"
             aria-label="Rename"
             :disabled="saving || !current || current.origin.kind === 'project'"
             @click="onRename"
@@ -1056,6 +1077,7 @@ function onJump({ line, col }: { line: number; col: number }) {
           </button>
           <button
             ref="downloadBtn"
+            class="secondary"
             type="button"
             aria-haspopup="menu"
             :aria-expanded="downloadMenuOpen"
@@ -1118,6 +1140,7 @@ function onJump({ line, col }: { line: number; col: number }) {
           <button
             v-show="!editingTest"
             ref="splitBtn"
+            class="secondary"
             type="button"
             :aria-pressed="tptpOpen"
             aria-haspopup="menu"
@@ -1142,12 +1165,35 @@ function onJump({ line, col }: { line: number; col: number }) {
             </svg>
           </button>
           <button
+            class="secondary"
             type="button"
             title="File info: KB footprint and edit history"
             aria-label="File info: KB footprint and edit history"
             @click="infoOpen = true"
           >
             &#9432;
+          </button>
+          <button
+            ref="moreBtn"
+            class="more-btn"
+            type="button"
+            aria-haspopup="menu"
+            :aria-expanded="moreMenuOpen"
+            title="More actions"
+            aria-label="More actions"
+            @click="moreMenuOpen = !moreMenuOpen"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              width="16"
+              height="16"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <circle cx="3" cy="8" r="1.5" />
+              <circle cx="8" cy="8" r="1.5" />
+              <circle cx="13" cy="8" r="1.5" />
+            </svg>
           </button>
         </div>
         <span
@@ -1161,8 +1207,18 @@ function onJump({ line, col }: { line: number; col: number }) {
         >
         <span class="spacer"></span>
         <span class="edit-status hint">
+          <button
+            v-if="diags.length"
+            class="linkish phone-only"
+            type="button"
+            aria-haspopup="dialog"
+            @click="problemsOpen = true"
+          >
+            {{ status }}
+          </button>
           <a
             v-if="statusLink"
+            :class="{ 'wide-only': diags.length }"
             class="jump-diag"
             title="Show these in the Diagnostics tab"
             @click="
@@ -1173,7 +1229,9 @@ function onJump({ line, col }: { line: number; col: number }) {
             "
             >{{ status }}</a
           >
-          <template v-else>{{ status }}</template>
+          <span v-else :class="{ 'wide-only': diags.length }">{{
+            status
+          }}</span>
         </span>
       </div>
       <!-- Local save status and errors stay visible under the toolbar. -->
@@ -1272,6 +1330,32 @@ function onJump({ line, col }: { line: number; col: number }) {
     </Card>
 
     <ProblemsPanel :diags="diags" :file="current?.name" @jump="onJump" />
+    <BaseDialog
+      v-model="problemsOpen"
+      class="problems-sheet"
+      width="100vw"
+      aria-label="Problems"
+    >
+      <template #heading>
+        <div class="problems-sheet-bar">
+          <strong>Problems</strong>
+          <span class="hint">{{ current?.name ?? "New file" }}</span>
+          <button
+            class="problems-sheet-close"
+            type="button"
+            aria-label="Close problems"
+            @click="problemsOpen = false"
+          >
+            &times;
+          </button>
+        </div>
+      </template>
+      <ProblemsPanel
+        :diags="diags"
+        :file="current?.name"
+        @jump="jumpFromDialog"
+      />
+    </BaseDialog>
     <StatusLine :text="log.text" :error="log.error" />
 
     <!-- Both menus live OUTSIDE .btn-group (whose overflow:hidden would clip
@@ -1288,6 +1372,45 @@ function onJump({ line, col }: { line: number; col: number }) {
     <DropMenu v-model="splitMenuOpen" :anchor="splitBtn">
       <button type="button" role="menuitem" @click="onTptpTranslation">
         TPTP Translation
+      </button>
+    </DropMenu>
+    <DropMenu v-model="moreMenuOpen" :anchor="moreBtn">
+      <button
+        type="button"
+        role="menuitem"
+        :disabled="saving"
+        @click="fromMore(onSaveAs)"
+      >
+        Save As...
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        :disabled="saving || !current || current.origin.kind === 'project'"
+        @click="fromMore(onRename)"
+      >
+        Rename...
+      </button>
+      <button type="button" role="menuitem" @click="fromMore(onDownloadKif)">
+        Download this file ({{ language === "tptp" ? "TPTP" : "KIF" }})
+      </button>
+      <button type="button" role="menuitem" @click="fromMore(onDownloadTptp)">
+        Download the knowledge base (TPTP)
+      </button>
+      <button
+        v-if="!editingTest"
+        type="button"
+        role="menuitem"
+        @click="fromMore(() => (tptpOpen = !tptpOpen))"
+      >
+        {{ tptpOpen ? "Hide" : "Show" }} the TPTP translation
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        @click="fromMore(() => (infoOpen = true))"
+      >
+        File info
       </button>
     </DropMenu>
   </div>
@@ -1554,5 +1677,143 @@ body.edit-fullscreen .edit-pane.split .editor-container {
 }
 :root[data-layout="ide"] .fullscreen-btn {
   display: none;
+}
+/* Phones: the toolbar keeps the frequent actions as one even row of touch
+   targets, the rest in the More menu; the editor fills the screen's height
+   (wrapping long lines, see MonacoEditor), and the TPTP pane stacks under
+   it even in fullscreen. */
+.btn-group > .more-btn,
+.phone-only {
+  display: none;
+}
+@media (max-width: 760px) {
+  .btn-group {
+    display: flex;
+    width: 100%;
+  }
+  .btn-group > button {
+    flex: 1 1 0;
+    height: 46px;
+  }
+  .btn-group > button.secondary {
+    display: none;
+  }
+  .btn-group > .more-btn {
+    display: inline-flex;
+  }
+  .phone-only {
+    display: inline;
+  }
+  .wide-only {
+    display: none;
+  }
+  .edit-status .linkish {
+    font-size: inherit;
+  }
+  /* The tab fills the screen under the app bar and does not scroll: the
+     toolbar stays on top, the editor takes the rest and scrolls itself. */
+  .edit-tab {
+    position: fixed;
+    top: var(--sticky-top);
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    padding: 8px calc(var(--page-pad) + env(safe-area-inset-right))
+      calc(8px + env(safe-area-inset-bottom))
+      calc(var(--page-pad) + env(safe-area-inset-left));
+    background: var(--bg);
+  }
+  :global(html:has(.edit-tab)) {
+    overflow: hidden;
+  }
+  .edit-tab > .problems {
+    display: none;
+  }
+  .card.edit-pane {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 0;
+  }
+  .editor-container,
+  .edit-pane.split .editor-container {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+    resize: none;
+    padding-bottom: 0;
+  }
+  .edit-pane.split > .tptp-pane {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+  }
+  .editor-file-tab button {
+    padding: 11px 12px;
+  }
+  .editor-file-tab .close-tab {
+    padding: 11px;
+  }
+  body.edit-fullscreen .edit-pane.split {
+    flex-direction: column;
+  }
+  body.edit-fullscreen .edit-tab {
+    padding-inline: calc(var(--page-pad) + env(safe-area-inset-left))
+      calc(var(--page-pad) + env(safe-area-inset-right));
+  }
+}
+/* The phones' problems dialog: the whole screen, the list scrolling under
+   a title bar. */
+dialog.problems-sheet:modal {
+  inset: 0;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+}
+.problems-sheet-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 56px;
+  padding: 0 6px 0 var(--page-pad);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.problems-sheet-bar strong {
+  font-size: 17px;
+}
+.problems-sheet-close {
+  margin-left: auto;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+.problems-sheet .problems {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+/* The whole list, scrolling with the dialog -- not the panel's short box. */
+.problems-sheet .problems :deep(.list) {
+  max-height: none;
 }
 </style>

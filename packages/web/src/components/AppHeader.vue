@@ -59,15 +59,21 @@ const onPhone = (e: MediaQueryListEvent) => {
 const scrolled = ref(false);
 const onScroll = () => (scrolled.value = window.scrollY > 0);
 
+const onVisible = () => {
+  if (!document.hidden) auth.retryAvatar();
+};
+
 onMounted(() => {
   phone = window.matchMedia(PHONE);
   phone.addEventListener("change", onPhone);
   window.addEventListener("scroll", onScroll, { passive: true });
+  document.addEventListener("visibilitychange", onVisible);
   onScroll();
 });
 onBeforeUnmount(() => {
   phone?.removeEventListener("change", onPhone);
   window.removeEventListener("scroll", onScroll);
+  document.removeEventListener("visibilitychange", onVisible);
 });
 </script>
 
@@ -159,12 +165,13 @@ onBeforeUnmount(() => {
         @click="auth.openLoginDialog()"
       >
         <img
-          v-if="auth.user?.avatarUrl"
-          :src="auth.user.avatarUrl"
+          v-if="auth.avatarSrc"
+          :src="auth.avatarSrc"
           alt=""
           width="20"
           height="20"
           class="user-avatar"
+          @error="auth.avatarFailed(auth.avatarSrc)"
         />
         <span
           v-else-if="auth.githubSignedIn"
@@ -234,10 +241,11 @@ onBeforeUnmount(() => {
         @click="fromSheet(() => auth.openLoginDialog())"
       >
         <img
-          v-if="auth.user?.avatarUrl"
-          :src="auth.user.avatarUrl"
+          v-if="auth.avatarSrc"
+          :src="auth.avatarSrc"
           alt=""
           class="sheet-avatar"
+          @error="auth.avatarFailed(auth.avatarSrc)"
         />
         <span v-else class="sheet-avatar"
           ><ProviderIcon provider="github" :size="20"
@@ -426,8 +434,8 @@ header.app-bar .head-btn {
     align-items: center;
     gap: 6px;
     margin: calc(-20px - env(safe-area-inset-top))
-      calc(-1 * max(20px, env(safe-area-inset-right))) 16px
-      calc(-1 * max(20px, env(safe-area-inset-left)));
+      calc(-1 * max(var(--page-pad), env(safe-area-inset-right))) 16px
+      calc(-1 * max(var(--page-pad), env(safe-area-inset-left)));
     padding: env(safe-area-inset-top) calc(10px + env(safe-area-inset-right)) 0
       calc(6px + env(safe-area-inset-left));
     height: calc(56px + env(safe-area-inset-top));
@@ -566,26 +574,46 @@ dialog.nav-sheet::backdrop {
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
 }
+/* Slides in on open and back out on close: transitions rather than an
+   animation so closing runs too, with `display` and `overlay` held over
+   (allow-discrete) until the slide out ends. Browsers without that close
+   at once. */
+dialog.nav-sheet {
+  transform: translateX(-100%);
+  transition:
+    transform 200ms cubic-bezier(0.4, 0, 1, 1),
+    display 200ms allow-discrete,
+    overlay 200ms allow-discrete;
+}
 dialog.nav-sheet[open] {
-  animation: sheet-in 280ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform: none;
+  transition-duration: 280ms;
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+dialog.nav-sheet::backdrop {
+  opacity: 0;
+  transition:
+    opacity 200ms ease-in,
+    display 200ms allow-discrete,
+    overlay 200ms allow-discrete;
 }
 dialog.nav-sheet[open]::backdrop {
-  animation: fade-in 280ms ease-out;
+  opacity: 1;
+  transition-duration: 280ms;
+  transition-timing-function: ease-out;
 }
-@keyframes sheet-in {
-  from {
+@starting-style {
+  dialog.nav-sheet[open] {
     transform: translateX(-100%);
   }
-}
-@keyframes fade-in {
-  from {
+  dialog.nav-sheet[open]::backdrop {
     opacity: 0;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  dialog.nav-sheet[open],
-  dialog.nav-sheet[open]::backdrop {
-    animation: none;
+  dialog.nav-sheet,
+  dialog.nav-sheet::backdrop {
+    transition: none;
   }
 }
 :global(html:has(dialog.nav-sheet[open])) {

@@ -132,7 +132,7 @@ const subtab = computed<View>(() => {
    formula lists scroll underneath. */
 .man-head {
   position: sticky;
-  top: 0;
+  top: var(--sticky-top);
   z-index: 5;
   background: var(--card);
   margin: -14px -14px 8px;
@@ -145,7 +145,7 @@ const subtab = computed<View>(() => {
    formula lists scroll underneath. */
 .man-head-card {
   position: sticky;
-  top: 0;
+  top: var(--sticky-top);
   z-index: 5;
 }
 

@@ -8,7 +8,7 @@
 import { defineStore } from "pinia";
 import { gitlabRequest } from "../api/gitlab";
 import { whoami } from "../api/github";
-import { NATIVE_ENGINE } from "../constants";
+import { AVATAR_KEY, NATIVE_ENGINE } from "../constants";
 import { nativeRequest } from "../services/native";
 
 export interface GithubUser {
@@ -37,6 +37,38 @@ export type DevicePoll =
   | { status: "expired" }
   | { status: "denied" };
 
+/** A remembered avatar image: `data` is `url`'s image as a data URL. */
+interface StoredAvatar {
+  url: string;
+  data: string;
+}
+
+function readStoredAvatar(): StoredAvatar | null {
+  try {
+    const stored = JSON.parse(localStorage.getItem(AVATAR_KEY) ?? "null");
+    return typeof stored?.url === "string" && typeof stored?.data === "string"
+      ? stored
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `url`'s image as a data URL, at most 96 px across. */
+async function fetchAvatar(url: string): Promise<string> {
+  const sized = new URL(url);
+  sized.searchParams.set("s", "96");
+  const res = await fetch(sized);
+  if (!res.ok) throw new Error(`avatar: HTTP ${res.status}`);
+  const blob = await res.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
 function nativeGithub<T>(method: string, extra: object = {}): Promise<T> {
   return nativeRequest<T>("/github", { method, ...extra });
 }
@@ -49,9 +81,21 @@ export const useAuthStore = defineStore("auth", {
     gitlabUser: null as { login: string; server: string } | null,
     loginDialogOpen: false,
     logoutDialogOpen: false,
+    storedAvatar: readStoredAvatar(),
+    /** An avatar source that failed to load; the initial stands in for it. */
+    brokenAvatar: null as string | null,
   }),
   getters: {
     githubSignedIn: (state) => state.user !== null,
+    /** The avatar to show: the stored copy when it is this user's, so it
+     *  survives a lost network; else the remote URL. */
+    avatarSrc: (state): string | null => {
+      const url = state.user?.avatarUrl;
+      if (!url) return null;
+      const src =
+        state.storedAvatar?.url === url ? state.storedAvatar.data : url;
+      return src === state.brokenAvatar ? null : src;
+    },
     accountName: (state) => state.user?.name || state.user?.login || "",
   },
   actions: {
@@ -69,11 +113,11 @@ export const useAuthStore = defineStore("auth", {
       const user = await whoami(token, signal);
       signal?.throwIfAborted();
       this.token = token;
-      this.user = {
+      this.setUser({
         name: user.name || user.login,
         login: user.login,
         avatarUrl: user.avatar_url,
-      };
+      });
       this.loginDialogOpen = false;
     },
 
@@ -114,11 +158,11 @@ export const useAuthStore = defineStore("auth", {
           const me = await res.json();
           if (this.token) return;
           this.token = me.token ?? null;
-          this.user = {
+          this.setUser({
             name: me.name,
             login: me.login,
             avatarUrl: me.avatarUrl,
-          };
+          });
           return;
         }
       } catch {
@@ -126,7 +170,7 @@ export const useAuthStore = defineStore("auth", {
       }
       if (this.token) return;
       this.token = null;
-      this.user = null;
+      this.setUser(null);
     },
 
     /** Accept a GitLab connection only after server-side validation succeeds. */
@@ -147,11 +191,11 @@ export const useAuthStore = defineStore("auth", {
 
     useNativeProfile(profile: NativeProfile) {
       this.token = profile.token;
-      this.user = {
+      this.setUser({
         name: profile.name,
         login: profile.login,
         avatarUrl: profile.avatarUrl,
-      };
+      });
       this.loginDialogOpen = false;
     },
 
@@ -183,7 +227,7 @@ export const useAuthStore = defineStore("auth", {
       if (NATIVE_ENGINE) await nativeGithub("logout").catch(() => {});
       else await fetch("/api/logout", { method: "POST" }).catch(() => {});
       this.token = null;
-      this.user = null;
+      this.setUser(null);
       this.logoutDialogOpen = false;
       this.loginDialogOpen = false;
     },
@@ -192,6 +236,47 @@ export const useAuthStore = defineStore("auth", {
       const user = this.gitlabUser;
       await gitlabRequest("logout");
       if (this.gitlabUser === user) this.gitlabUser = null;
+    },
+
+    /** Sign in as `user` (null signs out), keeping a copy of the avatar so
+     *  it still shows when the image can't be fetched. */
+    setUser(user: GithubUser | null) {
+      this.user = user;
+      this.brokenAvatar = null;
+      const url = user?.avatarUrl;
+      if (!url) {
+        this.storedAvatar = null;
+        try {
+          localStorage.removeItem(AVATAR_KEY);
+        } catch {
+          /* storage unavailable */
+        }
+        return;
+      }
+      if (this.storedAvatar?.url === url) return;
+      fetchAvatar(url)
+        .then((data) => {
+          if (this.user?.avatarUrl !== url) return;
+          this.storedAvatar = { url, data };
+          try {
+            localStorage.setItem(AVATAR_KEY, JSON.stringify(this.storedAvatar));
+          } catch {
+            /* storage full or unavailable: keep it for this page */
+          }
+        })
+        .catch(() => {
+          /* offline: the remote URL stays in use */
+        });
+    },
+
+    /** The avatar image failed to load: show the initial instead. */
+    avatarFailed(src: string | null) {
+      if (src) this.brokenAvatar = src;
+    },
+
+    /** Try a failed avatar again, e.g. once the app is back in front. */
+    retryAvatar() {
+      if (this.brokenAvatar) this.setUser(this.user);
     },
 
     /** Offer OAuth or a personal token, including after anonymous rate limits. */

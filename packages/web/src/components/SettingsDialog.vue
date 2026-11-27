@@ -26,6 +26,11 @@ const shell = useShellStore();
 const project = useProjectStore();
 const gitlabBusy = ref(false);
 
+function onThemeChange(e: Event) {
+  const v = (e.target as HTMLSelectElement).value;
+  shell.setTheme(v === "light" || v === "dark" ? v : null);
+}
+
 const layoutLabel = (l: string) =>
   l === "ide" ? "IDE" : l[0].toUpperCase() + l.slice(1);
 
@@ -124,16 +129,15 @@ async function onBackup() {
   >
     <div class="settings-row">
       <label for="appTheme">App Theme</label>
-      <button
+      <select
         id="appTheme"
-        class="btn ghost"
-        type="button"
-        title="Toggle light/dark theme"
-        aria-label="Toggle light/dark theme"
-        @click="shell.toggleTheme()"
+        :value="shell.theme ?? 'system'"
+        @change="onThemeChange"
       >
-        ◐ Toggle
-      </button>
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
     </div>
     <div class="settings-row">
       <label for="appLayout">App Layout</label>

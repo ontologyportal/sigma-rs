@@ -13,6 +13,8 @@ import type {
   ExplainRequest,
   ExplainResponse,
 } from "../../functions/_utils/explain";
+import { NATIVE_ENGINE } from "../constants";
+import { siteFetch } from "../services/native";
 
 export {
   LIMITS as EXPLAIN_LIMITS,
@@ -56,9 +58,11 @@ let availability: Promise<boolean> | null = null;
  *  when the API is not deployed (plain `vite` dev answers with the SPA's
  *  HTML) or the model binding is missing. */
 export function explainAvailable(): Promise<boolean> {
-  availability ??= fetch("/api/explain", {
-    headers: { Accept: "application/json" },
-  })
+  availability ??= (
+    NATIVE_ENGINE
+      ? siteFetch("/api/explain")
+      : fetch("/api/explain", { headers: { Accept: "application/json" } })
+  )
     .then(async (res) => {
       if (!res.ok) return false;
       const body = (await res.json()) as ExplainAvailability;
@@ -83,12 +87,14 @@ export async function explainProof(
   if (token) headers.Authorization = `Bearer ${token}`;
   let res: Response;
   try {
-    res = await fetch("/api/explain", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(req),
-      signal,
-    });
+    res = NATIVE_ENGINE
+      ? await siteFetch("/api/explain", { body: JSON.stringify(req), token })
+      : await fetch("/api/explain", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(req),
+          signal,
+        });
   } catch (e) {
     if (signal?.aborted) throw e;
     throw new ExplainError(

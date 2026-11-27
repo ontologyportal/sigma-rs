@@ -9,7 +9,8 @@ import ShareProof from "../components/ShareProof.vue";
 import { proofSummary } from "../utils/contradictionReport";
 import { runWithReport } from "../services/proof-report";
 import type { ProofReport } from "../utils/proofReport";
-import { call } from "../services/sigma";
+import { call, stopProof } from "../services/sigma";
+import { useBootStore } from "../stores/boot";
 import { downloadText, errMsg } from "../utils/format";
 import { profileDefaults, useProverStore } from "../stores/prover";
 import {
@@ -29,6 +30,7 @@ import {
 import TestDetails from "../components/asktell/TestDetails.vue";
 import type { MonacoNs } from "../services/monaco";
 import BusyButton from "../components/BusyButton.vue";
+import StopButton from "../components/StopButton.vue";
 import { useElapsed } from "../composables/useElapsed";
 import Card from "../components/Card.vue";
 import MonacoEditor from "../components/MonacoEditor.vue";
@@ -64,6 +66,9 @@ const queryEd = ref<InstanceType<typeof MonacoEditor> | null>(null);
 const tptpMode = computed(() => prover.proofLang === "tptp");
 
 const proving = ref(false);
+/** Stop was clicked for the proof in flight. */
+const stopping = ref(false);
+const boot = useBootStore();
 const runLimitSecs = ref(0);
 const {
   label: elapsedLabel,
@@ -165,7 +170,7 @@ function onEditorReady(
     label: "Prove",
     keybindings: [m.KeyMod.CtrlCmd | m.KeyCode.Enter],
     run: () => {
-      if (!proving.value) prove();
+      if (!proving.value && !boot.recovering) prove();
     },
   });
   editorReady();
@@ -184,6 +189,7 @@ async function prove() {
   const backend = prover.backendLabel;
   cfgNote.value = "";
   shareReport.value = null;
+  stopping.value = false;
   proving.value = true;
   lastVampireTptp = null;
   showDownloadTptp.value = false;
@@ -231,6 +237,10 @@ async function prove() {
       session: "user-assertions",
     });
     r = response.result;
+    if (stopping.value && !r.proved) {
+      showStopped();
+      return;
+    }
     shareReport.value = response.result.shareReport;
     lastVampireTptp = r?.input_tptp ?? null;
     showDownloadTptp.value = !!lastVampireTptp;
@@ -243,12 +253,34 @@ async function prove() {
     if (testActive.value && expected !== null)
       outcome.value = gradeTest({ expectedProof: expected }, r);
   } catch (e) {
+    if (stopping.value) {
+      showStopped();
+      return;
+    }
     result.value = null;
     resultBackend.value = "";
     error.value = errMsg(e);
     recordRun("", "", "Error", backend);
   } finally {
     proving.value = false;
+    stopping.value = false;
+  }
+}
+
+/** A proof the user stopped: no result, and a note saying so. */
+function showStopped() {
+  result.value = null;
+  resultBackend.value = "";
+  error.value = "";
+  cfgNote.value = "Stopped.";
+}
+
+async function stop() {
+  stopping.value = true;
+  try {
+    await stopProof();
+  } catch (e) {
+    error.value = errMsg(e);
   }
 }
 
@@ -455,15 +487,9 @@ async function saveTest() {
         <div class="pane-label">
           <template v-if="tptpMode">
             <span>TPTP problem</span>
-            <span class="hint"
-              >axioms + an embedded <code>conjecture</code></span
-            >
           </template>
           <template v-else>
             <span>Assertions</span>
-            <span class="hint"
-              ><code>tell</code> — added to the KB for this query</span
-            >
           </template>
         </div>
         <div class="pane-editor" :class="{ 'pane-editor-tall': tptpMode }">
@@ -478,7 +504,6 @@ async function saveTest() {
         <div v-show="!tptpMode">
           <div class="pane-label">
             <span>Query</span>
-            <span class="hint"><code>ask</code></span>
           </div>
           <div class="pane-editor pane-editor-sm">
             <MonacoEditor
@@ -500,14 +525,26 @@ async function saveTest() {
         >
 
         <div class="actions">
-          <BusyButton
-            :busy="proving"
-            label="Prove"
-            :title="`Prove (${proveKey})`"
-            :busy-label="`Proving… ${elapsedLabel(runLimitSecs)}`"
-            :progress="elapsedFraction(runLimitSecs)"
-            @click="prove"
-          />
+          <div class="run-group">
+            <BusyButton
+              :busy="proving || boot.recovering"
+              label="Prove"
+              :title="`Prove (${proveKey})`"
+              :busy-label="
+                proving
+                  ? `Proving… ${elapsedLabel(runLimitSecs)}`
+                  : 'Restarting the engine…'
+              "
+              :progress="proving ? elapsedFraction(runLimitSecs) : null"
+              @click="prove"
+            />
+            <StopButton
+              v-if="proving"
+              :stopping="stopping"
+              title="Stop this proof"
+              @click="stop"
+            />
+          </div>
           <ProverChips
             v-model:open="optionsOpen"
             profile="ask"
@@ -696,5 +733,18 @@ async function saveTest() {
   margin-top: 16px;
   padding-top: 14px;
   border-top: 1px solid var(--line);
+}
+/* Phones: the test buttons fill their row (wrapping when they must); Prove
+   and its Stop span the card (.run-group), with the prover and history
+   toggles under them. */
+@media (max-width: 760px) {
+  .test-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .test-actions > * {
+    flex: 1 1 auto;
+    white-space: nowrap;
+  }
 }
 </style>
