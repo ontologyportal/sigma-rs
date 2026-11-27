@@ -7,7 +7,11 @@ import { clearCache } from "../services/kb-cache";
 import { downloadBackup } from "../services/backup";
 import { useKBStore } from "../stores/kb";
 import { useShellStore } from "../stores/shell";
-import { AVAILABLE_LAYOUTS, NATIVE_ENGINE } from "../constants/index.ts";
+import {
+  AVAILABLE_LAYOUTS,
+  NATIVE_ENGINE,
+  WIDE_LAYOUTS,
+} from "../constants/index.ts";
 import { TAB_FOCUS_KEY } from "../services/monaco";
 import { nativeFileLocation } from "../services/native-fs";
 import {
@@ -143,22 +147,25 @@ async function onBackup() {
       <label for="appLayout">App Layout</label>
       <select
         id="appLayout"
-        :disabled="shell.layoutNarrow"
-        :title="
-          shell.layoutNarrow
-            ? 'This layout needs more width -- using Comfortable until the window is wider'
-            : undefined
-        "
         @change="shell.changeLayout(shell.layout)"
         v-model="shell.layout"
       >
-        <option v-for="l in AVAILABLE_LAYOUTS" :key="l" :value="l">
+        <option
+          v-for="l in AVAILABLE_LAYOUTS"
+          :key="l"
+          :value="l"
+          :disabled="shell.layoutNarrow && WIDE_LAYOUTS.includes(l)"
+        >
           {{ layoutLabel(l) }}
         </option>
       </select>
     </div>
-    <div v-if="shell.layoutNarrow" class="hint layout-narrow-note">
-      Layout settings unavailable on smaller screens
+    <div
+      v-if="shell.effectiveLayout !== shell.layout"
+      class="hint layout-narrow-note"
+    >
+      {{ layoutLabel(shell.layout) }} needs a wider screen; using Comfortable
+      until then
     </div>
     <div v-else-if="shell.layout === 'ide'" class="settings-row">
       <label for="resetPanes">IDE panes</label>
@@ -323,12 +330,6 @@ async function onBackup() {
   flex: 1 1 auto;
   min-width: 0;
   max-width: 100%;
-}
-/* Matches nav.tabs/.diag-pager's own disabled treatment elsewhere in the
-   app -- select has no built-in :disabled look worth relying on. */
-.settings-row select:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 .layout-narrow-note {
   margin: -10px 0 18px;

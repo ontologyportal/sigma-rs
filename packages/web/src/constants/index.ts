@@ -43,6 +43,8 @@ export const THEME_KEY = "sumoBrowserTheme";
 export const LAYOUT_KEY = "sumoBrowserLayout";
 /** The IDE layout's pane arrangement (a dockview `toJSON()` snapshot). */
 export const IDE_LAYOUT_KEY = "sumoBrowserIdeLayout";
+/** The chat layout's conversations (stores/chat.ts). */
+export const CHAT_KEY = "sumoBrowserChats";
 export const SEEN_VERSION_KEY = "sumoBrowserSeenVersion";
 /** The signed-in GitHub avatar as `{ url, data }` (a data URL), so the header
  *  shows it without the network. */
@@ -85,7 +87,12 @@ export const PROMOTE_TABS: readonly TabName[] = [
   "audit",
 ];
 
-export const AVAILABLE_LAYOUTS = <const>["comfortable", "classic", "ide"];
+export const AVAILABLE_LAYOUTS = <const>[
+  "comfortable",
+  "classic",
+  "ide",
+  "chat",
+];
 /** Below this width, "classic" mode's multi-column Row/Col grids (Row
  *  defaults to `wrap: "nowrap"`) and the "ide" layout's side-by-side panes
  *  no longer have room to render usably, so the shell store forces
@@ -94,6 +101,8 @@ export const AVAILABLE_LAYOUTS = <const>["comfortable", "classic", "ide"];
  *  treats as "phone width" for its own tier switch, so the app agrees on
  *  one definition of "narrow". */
 export const NARROW_LAYOUT_QUERY = "(max-width: 1000px)";
+/** The layouts a narrow viewport replaces with "comfortable". */
+export const WIDE_LAYOUTS: readonly string[] = ["classic", "ide"];
 
 export const BASE = import.meta.env.BASE_URL;
 

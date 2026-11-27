@@ -73,6 +73,13 @@ export const router = createRouter({
       path: "/problems",
       component: () => import("../views/ProblemsTab.vue"),
     },
+    // The chat layout's conversation; not a tab (App.vue routes away from it
+    // in the other layouts).
+    {
+      name: "chat",
+      path: "/chat",
+      component: () => import("../views/ChatTab.vue"),
+    },
     { path: "/:pathMatch(.*)*", redirect: { name: "browse" } },
   ],
 });
@@ -130,7 +137,7 @@ export function recentTab(
 const views = new Map<TabName, Component>();
 
 /** `tab`'s view, from its route record, for rendering outside the
- *  `<router-view>` (the IDE layout's panes and Manage dialog). */
+ *  `<router-view>` (the IDE layout's panes and TabDialog). */
 export function viewComponent(tab: TabName): Component {
   let view = views.get(tab);
   if (!view) {

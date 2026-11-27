@@ -18,14 +18,15 @@ import SourcesChangedDialog from "./components/SourcesChangedDialog.vue";
 import TabNav from "./components/TabNav.vue";
 import AppHeader from "./components/AppHeader.vue";
 import AppFooter from "./components/AppFooter.vue";
-import { PROMOTE_TABS } from "./constants";
-import { navigate, router, type TabName } from "./router";
+import { PROMOTE_TABS, TABS } from "./constants";
+import { navigate, recentTab, revisit, router, type TabName } from "./router";
 import { installFlushOnHide } from "./services/kb-cache";
 import { setDarkTheme } from "./services/native";
 import { useAuthStore } from "./stores/auth";
 import { useBootStore } from "./stores/boot";
 import { useKBStore } from "./stores/kb";
 import { useShellStore } from "./stores/shell";
+import { EDITOR_TAB, MANAGE_TABS } from "./utils/ideLayout";
 
 const kb = useKBStore();
 const boot = useBootStore();
@@ -39,9 +40,24 @@ const ide = computed(() => shell.effectiveLayout === "ide");
 const IdeDock = defineAsyncComponent(
   () => import("./components/ide/IdeDock.vue"),
 );
-const ManageDialog = defineAsyncComponent(
-  () => import("./components/ide/ManageDialog.vue"),
+const TabDialog = defineAsyncComponent(
+  () => import("./components/TabDialog.vue"),
 );
+
+/** The chat layout: the conversation fills the page, and every tab opens as
+ *  a dialog over it. */
+const chat = computed(() => shell.effectiveLayout === "chat");
+const ChatTab = defineAsyncComponent(() => import("./views/ChatTab.vue"));
+const openChat = () => router.push({ name: "chat" });
+
+// Entering the chat layout on the home page shows the chat; leaving it on the
+// chat (a route only that layout has) shows Browse.
+function routeForLayout() {
+  if (chat.value && route.name === "browse" && !Object.keys(route.query).length)
+    void router.replace({ name: "chat" });
+  else if (!chat.value && route.name === "chat")
+    void router.replace({ name: "browse" });
+}
 
 const currentTab = computed(() => (route.name as TabName) ?? "browse");
 const onSources = computed(
@@ -74,7 +90,7 @@ let evicted: { name: TabName; query: LocationQuery } | null = null;
 watch(
   () => kb.promoting,
   (promoting) => {
-    if (ide.value) return;
+    if (ide.value || chat.value) return;
     const current = currentTab.value;
     if (promoting) {
       if (PROMOTE_TABS.includes(current)) {
@@ -89,6 +105,7 @@ watch(
 );
 
 function onKeydown(e: KeyboardEvent) {
+  if (chat.value) return;
   const t = e.target;
   const typing =
     t instanceof HTMLInputElement ||
@@ -107,6 +124,11 @@ let removeFlush: (() => void) | null = null;
 onMounted(() => {
   shell.init();
   watch(() => shell.isDark, setDarkTheme, { immediate: true });
+  void router
+    .isReady()
+    .then(() =>
+      watch(() => shell.effectiveLayout, routeForLayout, { immediate: true }),
+    );
   shell.loadVersion();
   auth.init();
   removeFlush = installFlushOnHide();
@@ -122,7 +144,7 @@ onBeforeUnmount(() => {
 <template>
   <LoadingScreen v-if="!boot.finished" />
   <template v-else>
-    <main :class="{ ide }">
+    <main :class="{ ide, chat }">
       <AppHeader />
       <div v-if="boot.assetCacheWarning" class="recover-banner" role="status">
         {{ boot.assetCacheWarning }}
@@ -159,7 +181,15 @@ onBeforeUnmount(() => {
 
       <template v-if="ide">
         <IdeDock />
-        <ManageDialog />
+        <TabDialog
+          title="Manage"
+          :tabs="MANAGE_TABS"
+          @close="revisit(recentTab(MANAGE_TABS, EDITOR_TAB))"
+        />
+      </template>
+      <template v-else-if="chat">
+        <ChatTab />
+        <TabDialog :tabs="TABS" @close="openChat" />
       </template>
       <template v-else>
         <TabNav />
@@ -172,11 +202,11 @@ onBeforeUnmount(() => {
       </template>
     </main>
 
-    <footer v-if="!ide">
+    <footer v-if="!ide && !chat">
       <AppFooter />
     </footer>
 
-    <div class="toast" v-show="kb.promoting" role="status">
+    <div class="toast" :class="{ chat }" v-show="kb.promoting" role="status">
       <span class="spin"></span>
       <span
         >Post-processing — some features may not be available until
@@ -194,18 +224,21 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* IDE layout: a thin app bar over the dock, which takes the rest of the
-   viewport. */
-main.ide {
+/* IDE and chat layouts: a thin app bar over the dock or the conversation,
+   which takes the rest of the viewport. */
+main.ide,
+main.chat {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   max-width: none;
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom)
     env(safe-area-inset-left);
   overflow: hidden;
 }
-main.ide .recover-banner {
+main.ide .recover-banner,
+main.chat .recover-banner {
   flex: 0 0 auto;
   margin: 0;
   border-radius: 0;
@@ -227,6 +260,10 @@ main.ide .recover-banner {
   font-size: 13px;
   color: var(--muted);
   z-index: 50;
+}
+/* Clear of the chat's message box. */
+.toast.chat {
+  bottom: calc(140px + env(safe-area-inset-bottom));
 }
 .toast .spin {
   width: 15px;

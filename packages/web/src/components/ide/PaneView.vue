@@ -1,6 +1,6 @@
 <script setup lang="ts">
-/** One tab's view rendered outside the `<router-view>`: a dock panel or the
- *  Manage dialog's body. The view is kept alive across its panel being
+/** One tab's view rendered outside the `<router-view>`: a dock panel or a
+ *  TabDialog's body. The view is kept alive across its panel being
  *  hidden behind another tab, so it sees the same activate/deactivate
  *  lifecycle as a tab in the tabbed layouts. A promote-gated view waits out
  *  post-processing behind a notice, as the tabbed layouts grey its tab. */

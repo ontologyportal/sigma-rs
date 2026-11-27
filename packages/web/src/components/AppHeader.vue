@@ -12,13 +12,17 @@ import { IDE_KEYS } from "../utils/ideLayout";
 
 /** The page header. Wide: the brand with its tagline, the account, bug
  *  report and settings buttons (the IDE layout's thin app bar adds its pane
- *  actions). Phone-sized: an app bar -- a menu button opening a side sheet
- *  with the sections, bug report and settings; the logo and the section's
- *  name; and the account as an avatar, or a Sign in button. */
+ *  actions). Phone-sized, and in the chat layout: an app bar -- a menu
+ *  button opening a side sheet with the sections, bug report and settings;
+ *  the logo and the section's name; and the account as an avatar, or a Sign
+ *  in button. */
 
 const shell = useShellStore();
 const auth = useAuthStore();
 const ide = computed(() => shell.effectiveLayout === "ide");
+const chat = computed(() => shell.effectiveLayout === "chat");
+/** The IDE and chat layouts' thin app bar, without the tagline. */
+const bar = computed(() => ide.value || chat.value);
 const logoSrc = computed(
   () =>
     `${import.meta.env.BASE_URL}${shell.isDark ? "logo-darkmode.png" : "logo.png"}`,
@@ -97,7 +101,7 @@ onBeforeUnmount(() => {
       <circle cx="12" cy="12" r="3" />
     </symbol>
   </svg>
-  <header :class="{ 'app-bar': ide, scrolled }">
+  <header :class="{ 'app-bar': bar, chat, scrolled }">
     <button
       v-if="!ide"
       class="nav-toggle"
@@ -118,19 +122,19 @@ onBeforeUnmount(() => {
       </svg>
     </button>
     <router-link
-      :to="{ name: 'browse' }"
+      :to="{ name: chat ? 'chat' : 'browse' }"
       class="brand"
       aria-label="Go to home page"
     >
       <img :src="logoSrc" alt="SigmaKEE logo" />
       <div class="brand-text">
-        <h1 :class="{ 'has-section': section && !ide }">SigmaKEE</h1>
-        <p v-if="!ide" class="sub">
+        <h1 :class="{ 'has-section': section && !bar }">SigmaKEE</h1>
+        <p v-if="!bar" class="sub">
           Explore the Suggested Upper Merged Ontology (SUMO)
         </p>
       </div>
     </router-link>
-    <span v-if="section && !ide" class="section-title">{{ section }}</span>
+    <span v-if="section && !bar" class="section-title">{{ section }}</span>
     <div v-if="ide" class="ide-actions">
       <button
         class="head-btn"
@@ -390,14 +394,36 @@ header {
 .section-title {
   display: none;
 }
+.nav-toggle {
+  place-items: center;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: none;
+  color: var(--fg);
+  cursor: pointer;
+  transition: background-color 0.15s;
+}
+.nav-toggle:hover,
+.nav-toggle:active {
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+header.chat .nav-toggle {
+  display: grid;
+}
 
-/* IDE layout: the header shrinks to a 50px app bar over the dock. */
+/* IDE and chat layouts: the header shrinks to a 50px app bar. */
 header.app-bar {
   flex: 0 0 calc(50px + env(safe-area-inset-top));
   height: calc(50px + env(safe-area-inset-top));
   box-sizing: border-box;
   align-items: center;
-  padding: env(safe-area-inset-top) 12px 0;
+  margin: 0;
+  padding: env(safe-area-inset-top) calc(12px + env(safe-area-inset-right)) 0
+    calc(12px + env(safe-area-inset-left));
   border-bottom: 1px solid var(--line);
   background: var(--card);
 }
@@ -456,21 +482,6 @@ header.app-bar .head-btn {
   }
   .nav-toggle {
     display: grid;
-    place-items: center;
-    flex: 0 0 auto;
-    width: 42px;
-    height: 42px;
-    padding: 0;
-    border: none;
-    border-radius: 12px;
-    background: none;
-    color: var(--fg);
-    cursor: pointer;
-    transition: background-color 0.15s;
-  }
-  .nav-toggle:hover,
-  .nav-toggle:active {
-    background: color-mix(in srgb, var(--fg) 7%, transparent);
   }
   .brand {
     gap: 8px;

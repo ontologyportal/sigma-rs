@@ -12,6 +12,7 @@ import {
   LAYOUT_KEY,
   AVAILABLE_LAYOUTS,
   NARROW_LAYOUT_QUERY,
+  WIDE_LAYOUTS,
 } from "../constants";
 import { fetchAppRelease, fetchAppReleases } from "../api/github";
 import { extractReleaseSection } from "../utils/releaseNotes";
@@ -125,7 +126,9 @@ export const useShellStore = defineStore("shell", {
      *  to it with no further action. Everything branching on the layout
      *  reads this, never `layout` directly. */
     effectiveLayout: (state): Layout =>
-      state.layoutNarrow ? "comfortable" : state.layout,
+      state.layoutNarrow && WIDE_LAYOUTS.includes(state.layout)
+        ? "comfortable"
+        : state.layout,
     /** Views stack their side panels into toggles instead of columns: in
      *  the comfortable layout, and in the IDE layout's panes. */
     isCompact(): boolean {
