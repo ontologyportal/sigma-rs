@@ -60,9 +60,13 @@ export const askResults = shallowReactive(new Map<string, AskResult>());
 const newId = () =>
   `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+/** A chat's name until it is renamed or its first message names it. */
+const NEW_TITLE = "New chat";
+const MAX_TITLE = 60;
+
 const emptyChat = (): Chat => ({
   id: newId(),
-  title: "New chat",
+  title: NEW_TITLE,
   messages: [],
   context: [],
 });
@@ -123,13 +127,24 @@ export const useChatStore = defineStore("chat", {
       this.activeId = this.chats[0].id;
       this.persist();
     },
+    /** Rename the current chat; a blank name keeps the old one. */
+    rename(title: string) {
+      const name = title.trim().slice(0, MAX_TITLE);
+      if (!name) return;
+      this.active.title = name;
+      this.persist();
+    },
     /** Add a message to the current chat; the first thing the user says
-     *  names it. Returns the message's id. */
+     *  names it, unless it was renamed first. Returns the message's id. */
     post(message: NewMessage): string {
       const chat = this.active;
       const id = newId();
-      if (message.kind === "user" && !chat.messages.length)
-        chat.title = message.text.slice(0, 60);
+      if (
+        message.kind === "user" &&
+        !chat.messages.length &&
+        chat.title === NEW_TITLE
+      )
+        chat.title = message.text.slice(0, MAX_TITLE);
       chat.messages.push({ ...message, id } as ChatMessage);
       if (chat.messages.length > MAX_MESSAGES)
         for (const m of chat.messages.splice(

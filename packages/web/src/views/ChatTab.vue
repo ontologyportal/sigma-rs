@@ -229,11 +229,7 @@ async function edit(term: string) {
   <div class="chat" :class="{ 'panel-open': panel }">
     <div class="chat-main">
       <div class="chat-bar">
-        <select v-model="chat.activeId" aria-label="Chat" class="chat-pick">
-          <option v-for="c in chat.chats" :key="c.id" :value="c.id">
-            {{ c.title }}
-          </option>
-        </select>
+        <h2 class="chat-title">{{ chat.active.title }}</h2>
         <button
           class="btn ghost small"
           type="button"
@@ -245,18 +241,6 @@ async function edit(term: string) {
             <path d="M12 5v14M5 12h14" />
           </svg>
         </button>
-        <button
-          class="btn ghost small"
-          type="button"
-          title="Delete this chat"
-          aria-label="Delete this chat"
-          @click="chat.removeActive()"
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
-          </svg>
-        </button>
-        <span class="spacer"></span>
         <button
           v-for="o in panelOptions"
           :key="o.value"
@@ -425,9 +409,15 @@ async function edit(term: string) {
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
 }
-.chat-pick {
-  flex: 0 1 260px;
+.chat-title {
+  flex: 1 1 auto;
   min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .chat-bar svg,
 .send svg {
@@ -437,9 +427,6 @@ async function edit(term: string) {
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.spacer {
-  flex: 1 1 auto;
 }
 .log {
   flex: 1 1 auto;

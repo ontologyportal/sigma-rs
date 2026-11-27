@@ -14,7 +14,8 @@ import DropMenu from "./DropMenu.vue";
  *  tab in a list, under its group's name. Either way it returns to the query
  *  each tab was last on, greys promote-gated tabs while the KB is
  *  post-processing, and badges Diagnostics with its count. The sheet lists
- *  its default slot's buttons last, styled as its own rows. */
+ *  its default slot's buttons last, styled as its own rows; a `sections`
+ *  slot takes the tab list's place. */
 
 const props = withDefaults(defineProps<{ variant?: "bar" | "sheet" }>(), {
   variant: "bar",
@@ -179,29 +180,31 @@ watch(() => kb.diagnostics.length, measure, { flush: "post" });
 
 <template>
   <nav v-if="variant === 'sheet'" class="sheet-nav" aria-label="Sections">
-    <section v-for="group in TAB_GROUPS" :key="group.label">
-      <h2>{{ group.label }}</h2>
-      <button
-        v-for="[name, label] in group.tabs"
-        :key="name"
-        type="button"
-        :disabled="gated(name)"
-        :aria-current="currentTab === name ? 'page' : undefined"
-        @click="go(name)"
-      >
-        <svg class="sheet-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <path :d="ICONS[name]" />
-        </svg>
-        <span>{{ label }}</span>
-        <span
-          v-if="name === 'diagnostics' && kb.diagnostics.length"
-          class="tab-badge"
-          :class="{ err: errorCount > 0 }"
-          :title="badgeTitle"
-          >{{ fmtCount(kb.diagnostics.length) }}</span
+    <slot name="sections">
+      <section v-for="group in TAB_GROUPS" :key="group.label">
+        <h2>{{ group.label }}</h2>
+        <button
+          v-for="[name, label] in group.tabs"
+          :key="name"
+          type="button"
+          :disabled="gated(name)"
+          :aria-current="currentTab === name ? 'page' : undefined"
+          @click="go(name)"
         >
-      </button>
-    </section>
+          <svg class="sheet-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path :d="ICONS[name]" />
+          </svg>
+          <span>{{ label }}</span>
+          <span
+            v-if="name === 'diagnostics' && kb.diagnostics.length"
+            class="tab-badge"
+            :class="{ err: errorCount > 0 }"
+            :title="badgeTitle"
+            >{{ fmtCount(kb.diagnostics.length) }}</span
+          >
+        </button>
+      </section>
+    </slot>
     <section v-if="$slots.default" class="sheet-extra">
       <slot />
     </section>

@@ -4,6 +4,7 @@ import { useRoute } from "vue-router";
 import BaseDialog from "./BaseDialog.vue";
 import ProviderIcon from "./ProviderIcon.vue";
 import TabNav from "./TabNav.vue";
+import ChatList from "./chat/ChatList.vue";
 import { TAB_GROUPS } from "../constants";
 import { revisit } from "../router";
 import { useAuthStore } from "../stores/auth";
@@ -15,7 +16,8 @@ import { IDE_KEYS } from "../utils/ideLayout";
  *  actions). Phone-sized, and in the chat layout: an app bar -- a menu
  *  button opening a side sheet with the sections, bug report and settings;
  *  the logo and the section's name; and the account as an avatar, or a Sign
- *  in button. */
+ *  in button. In the chat layout the sheet lists the chats instead, with the
+ *  sections folded under Tools. */
 
 const shell = useShellStore();
 const auth = useAuthStore();
@@ -270,6 +272,13 @@ onBeforeUnmount(() => {
       </button>
     </template>
     <TabNav variant="sheet" @navigate="navOpen = false">
+      <template v-if="chat" #sections>
+        <ChatList @pick="navOpen = false" />
+        <details class="sheet-tools">
+          <summary>Tools</summary>
+          <TabNav variant="sheet" @navigate="navOpen = false" />
+        </details>
+      </template>
       <button type="button" @click="fromSheet(() => shell.openBugReport())">
         <svg class="icon" width="20" height="20" aria-hidden="true">
           <use href="#icon-bug" />
@@ -736,6 +745,42 @@ dialog.nav-sheet[open]::backdrop {
   flex: 0 0 auto;
   margin-left: auto;
   color: var(--muted);
+}
+.sheet-tools {
+  margin-top: 8px;
+}
+.sheet-tools summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  list-style: none;
+  cursor: pointer;
+}
+.sheet-tools summary::-webkit-details-marker {
+  display: none;
+}
+.sheet-tools summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+.sheet-tools[open] summary::after {
+  transform: rotate(45deg);
+}
+.sheet-tools summary:hover {
+  color: var(--fg);
 }
 .sheet-version {
   margin: 16px 14px 0;
