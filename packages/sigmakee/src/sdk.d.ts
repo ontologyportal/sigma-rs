@@ -672,6 +672,8 @@ export interface ManPage {
   wordnet: WordNetMapping[];
   term_format: DocBlock[];
   format: DocBlock[];
+  /** The image URLs of the symbol's `(externalImage sym "url")` facts. */
+  external_images: string[];
   parents: Array<{ relation: string; parent: string }>;
   children: Array<{ relation: string; parent: string }>;
   arity: number | null;
@@ -773,8 +775,14 @@ export class Session {
   tell(text: string, session?: string, tptp?: boolean): TellResult;
   /** Prove with this session's backend (Native or Vampire); TranslationOnly throws. */
   ask(query: string, opts?: AskOpts): AskResult;
-  /** Translate controlled English against the active KB. */
-  translateCelt(text: string, options?: CeltOptions): CeltTranslation;
+  /** Translate controlled English against the active KB; `context` (KIF,
+   *  such as a chat's told statements) is read with it for this translation
+   *  only: its terms, classes and English labels count. */
+  translateCelt(
+    text: string,
+    options?: CeltOptions,
+    context?: string,
+  ): CeltTranslation;
   /** Sampled consistency audit with this session's backend: check `request`'s slice of the KB's seeded sweep, one SInE neighborhood per subproblem. */
   auditConsistency(request?: AuditRequest): AuditResult;
   /** Every contradiction recorded in the KB's findings cache, newest first. */
@@ -813,8 +821,9 @@ export class Session {
    * a word's senses (else the senses of every lemma it prefixes), a synset
    * id (`02084071`, `02084071-n`), or -- with `byTerm` -- every synset
    * anchored to a SUMO term. `kinds` keeps synsets with an anchor of one of
-   * the named kinds, or `"unmapped"` ones; `pos` keeps one part of speech.
-   * Empty without a lexicon. */
+   * the named kinds, or `"unmapped"` ones; `pos` keeps one part of speech;
+   * `exact` keeps a word's own senses only, without the longer lemmas or
+   * nearby spellings looked up when it has none. Empty without a lexicon. */
   wordnetSenses(
     query: string,
     opts?: {
@@ -823,6 +832,7 @@ export class Session {
       pos?: string;
       offset?: number;
       limit?: number;
+      exact?: boolean;
     },
   ): Capped<WordNetSense>;
   /** Load the WordNet-SUMO lexicon from already-fetched mapping-file text

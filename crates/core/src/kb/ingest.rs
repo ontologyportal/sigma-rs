@@ -1252,6 +1252,64 @@ mod tests {
     }
 
     #[test]
+    fn flushing_a_session_drops_a_pre_parsed_source_loaded_into_it() {
+        let mut kb = KnowledgeBase::new();
+        load_file(&mut kb, "base.kif", "(subclass Object Entity)");
+        let doc = crate::parse::parse_document(
+            "parsed elsewhere",
+            "(subclass Aquarium Object)",
+            crate::Parser::Kif { options: None },
+        );
+        let nodes = doc
+            .ast
+            .into_iter()
+            .filter_map(|n| n.as_stmt().cloned())
+            .collect();
+        let scratch = "__inline_validation(t)__";
+        let loaded = kb.load(
+            SourceFile {
+                parser: crate::Parser::Kif { options: None },
+                name: scratch.into(),
+                path: PathBuf::new(),
+                origin: crate::FileOrigin::Inline,
+                contents: String::new(),
+                prebuilt: Some(nodes),
+            },
+            scratch,
+        );
+        assert!(loaded.ok);
+        let subclass = |kb: &KnowledgeBase| kb.layer.semantic.syntactic.by_head("subclass").len();
+        assert_eq!(subclass(&kb), 2);
+        let flushed = kb.flush_session(scratch);
+        assert_eq!(flushed.removed_sids.len(), 1, "{:?}", flushed.removed_sids);
+        assert_eq!(subclass(&kb), 1);
+        assert!(kb.session_sids(scratch).is_empty());
+    }
+
+    #[cfg(feature = "lexicon")]
+    #[test]
+    fn told_only_sentences_are_those_no_file_states() {
+        let mut kb = KnowledgeBase::new();
+        let sid_of = |kb: &KnowledgeBase, head: &str| kb.layer.semantic.syntactic.by_head(head)[0];
+        let told_only = |kb: &KnowledgeBase, sid| kb.layer.semantic.syntactic.is_told_only(sid);
+        kb.tell("(married brian amy)", "chat");
+        assert!(told_only(&kb, sid_of(&kb, "married")));
+        // A file not yet promoted is still a file.
+        let r = kb.reload_kif(
+            "(sister susan steve)",
+            &PathBuf::from("draft.kif"),
+            "draft.kif",
+        );
+        assert!(r.ok);
+        assert!(!told_only(&kb, sid_of(&kb, "sister")));
+        // Told as well as written in a file: the file's.
+        kb.tell("(sister susan steve)", "chat");
+        assert!(!told_only(&kb, sid_of(&kb, "sister")));
+        load_file(&mut kb, "base.kif", "(married brian amy)");
+        assert!(!told_only(&kb, sid_of(&kb, "married")));
+    }
+
+    #[test]
     fn flush_keeps_a_promoted_file_axiom_a_tell_restated() {
         // A file axiom that a session re-states (dedup → shared) survives flush;
         // only the session's own transient tell is dropped.

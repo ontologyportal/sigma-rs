@@ -893,6 +893,47 @@ mod celt_view {
             options: &CeltOptions,
             names: &[FirstName],
         ) -> CeltTranslationView {
+            self.translate_celt_in(text, options, names, None)
+        }
+
+        /// [`translate_celt_view`](Self::translate_celt_view) read in a
+        /// context: `context` (KIF, such as a chat's told statements) is
+        /// told into a scratch session for the translation and flushed
+        /// after, so its terms, its class and instance statements and its
+        /// English labels count -- a word it labels means only its terms.
+        /// Context that does not parse is the translation's error.
+        pub fn translate_celt_in_context(
+            &mut self,
+            text: &str,
+            context: &str,
+            options: &CeltOptions,
+            names: &[FirstName],
+        ) -> CeltTranslationView {
+            if context.trim().is_empty() {
+                return self.translate_celt_view(text, options, names);
+            }
+            let read = self.tell(context).and_then(|mut open| {
+                open.in_context(|session, scratch| {
+                    session.translate_celt_in(text, options, names, Some(scratch))
+                })
+            });
+            read.unwrap_or_else(|errors| {
+                let errors: Vec<String> = errors.iter().take(3).map(|e| e.to_string()).collect();
+                CeltTranslationView {
+                    available: true,
+                    error: Some(format!("The context did not parse: {}", errors.join("; "))),
+                    sentences: Vec::new(),
+                }
+            })
+        }
+
+        fn translate_celt_in(
+            &self,
+            text: &str,
+            options: &CeltOptions,
+            names: &[FirstName],
+            context: Option<&str>,
+        ) -> CeltTranslationView {
             let Some(lexicon) = self.lexicon() else {
                 return CeltTranslationView {
                     available: false,
@@ -900,7 +941,10 @@ mod celt_view {
                     sentences: Vec::new(),
                 };
             };
-            let opts = options.to_opts(names);
+            let opts = celt::Opts {
+                context: context.map(str::to_string),
+                ..options.to_opts(names)
+            };
             let kb = self.kb();
             let translation = if options.lines {
                 let mut all = celt::Translation::default();
@@ -1308,5 +1352,95 @@ mod tests {
         let loaded = sources.iter().find(|s| s.file == "test.kif").expect("file");
         assert_eq!(loaded.keys, keys);
         assert!(audit_document_keys("bad.kif", "(instance").is_err());
+    }
+
+    #[cfg(feature = "lexicon")]
+    #[test]
+    fn translation_reads_a_context_and_forgets_it_after() {
+        use sigmakee_rs_core::lexicon::{Pos, WordNet};
+        let mut s = Session::from_kb(
+            kb("(subclass Object Entity)\n\
+                (subclass Animal Object)\n\
+                (subclass Canine Animal)\n\
+                (subclass Rock Object)\n\
+                (termFormat EnglishLanguage Rock \"rock\")"),
+            None,
+        );
+        let noun = "02084071 05 n 01 dog 0 000 | a domesticated canine &%Canine+\n";
+        s.set_lexicon(Some(std::sync::Arc::new(WordNet::from_texts(
+            [(noun, Pos::Noun, "WordNetMappings30-noun.txt")],
+            None,
+            None,
+        ))));
+        let read = |s: &mut Session<FrontendStack>, context: &str| {
+            let v = s.translate_celt_in_context(
+                "An aquarium is a rock.",
+                context,
+                &CeltOptions::default(),
+                &[],
+            );
+            (
+                v.error,
+                v.sentences[0].kif.clone(),
+                v.sentences[0].code.clone(),
+            )
+        };
+        let context =
+            "(subclass Aquarium Object)\n(termFormat EnglishLanguage Aquarium \"aquarium\")";
+        assert_eq!(
+            read(&mut s, context),
+            (None, Some("(subclass Aquarium Rock)".into()), None)
+        );
+        let (_, kif, code) = read(&mut s, "");
+        assert_eq!((kif, code.as_deref()), (None, Some("unknown-word")));
+        // An open session reads its own hypotheses the same way.
+        let opts = sigmakee_rs_core::celt::Opts::default();
+        let mut open = s.tell(context).expect("parses");
+        let told = open
+            .translate("An aquarium is a rock.", &opts)
+            .expect("lexicon");
+        let read = told.sentences[0].outcome.as_ref().expect("read");
+        assert_eq!(read.formula().to_string(), "(subclass Aquarium Rock)");
+        let none = s.open_session().translate("An aquarium is a rock.", &opts);
+        assert!(none.expect("lexicon").sentences[0].outcome.is_err());
+        let bad = s.translate_celt_in_context(
+            "A dog is a rock.",
+            "(subclass",
+            &CeltOptions::default(),
+            &[],
+        );
+        assert!(bad
+            .error
+            .is_some_and(|e| e.starts_with("The context did not parse")));
+    }
+
+    #[test]
+    fn validating_an_open_session_reads_it_together_and_leaves_nothing() {
+        let mut s = Session::from_kb(kb("(subclass Object Entity)"), None);
+        let told = "(subclass Aquarium Object)\n\
+                    (instance Shedd Aquarium)\n\
+                    (termFormat EnglishLanguage Aquarium \"aquarium\")";
+        let mut open = s.tell(told).expect("parses");
+        let errors: Vec<String> = open.validate().iter().map(|e| e.to_string()).collect();
+        assert!(
+            !errors
+                .iter()
+                .any(|e| e.contains("derivation")
+                    && (e.contains("'Shedd'") || e.contains("'Aquarium'"))),
+            "Shedd's class is declared beside it: {errors:?}"
+        );
+        assert_eq!(
+            open.validate().len(),
+            errors.len(),
+            "validating again finds the same"
+        );
+        let hits = s.kb().search(
+            "aquarium",
+            &sigmakee_rs_core::SearchOpts {
+                limit: None,
+                ..Default::default()
+            },
+        );
+        assert!(hits.is_empty(), "left in the KB: {hits:?}");
     }
 }

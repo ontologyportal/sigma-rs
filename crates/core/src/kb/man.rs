@@ -11,15 +11,16 @@
 //! signature data from the semantic layer. All queries are pure reads.
 
 use crate::layer::{Layer, TopLayer};
+use crate::semantics::caches::documentation::strip_quotes;
 use crate::semantics::consts::{
-    DOC_RELATION, FORMAT_RELATION, INSTANCE_RELATION, RANGE_RELATION, RANGE_SUB_REL_CLASS,
-    SUBINSTANCE_RELATIONS, TERM_RELATION,
+    DOC_RELATION, EXTERNAL_IMAGE_RELATION, FORMAT_RELATION, INSTANCE_RELATION, RANGE_RELATION,
+    RANGE_SUB_REL_CLASS, SUBINSTANCE_RELATIONS, TERM_RELATION,
 };
 use crate::semantics::taxonomy::TaxRelation;
 use crate::syntactic::pattern::{MatchKey, PatternElement, SentencePattern};
 use crate::syntactic::SyntacticLayer;
 use crate::types::{DocEntry, RelationDomain, RelationRange};
-use crate::types::{Element, Symbol, SymbolId};
+use crate::types::{Element, Literal, Symbol, SymbolId};
 use crate::SentenceId;
 
 use super::KnowledgeBase;
@@ -90,6 +91,8 @@ pub struct ManPage {
     pub term_format: Vec<DocEntry>,
     /// All `(format _ sym _)` hits in KB order.  Empty for non-relation symbols.
     pub format: Vec<DocEntry>,
+    /// The image URLs of the `(externalImage sym "url")` facts.
+    pub external_images: Vec<String>,
     /// Taxonomic parents: `(subclass sym Parent)` / `(instance sym Parent)` / ...
     pub parents: Vec<ParentEdge>,
     /// Taxonomic children — the inverse edges: `(subclass Child sym)` /
@@ -438,6 +441,7 @@ fn build_manpage<L: TopLayer + Layer>(
         documentation: kb.documentation_any(name, DOC_RELATION.id()),
         term_format: kb.documentation_any(name, TERM_RELATION.id()),
         format: kb.documentation_any(name, FORMAT_RELATION.id()),
+        external_images: external_images(store, &ref_args),
         parents,
         children,
         arity,
@@ -451,6 +455,21 @@ fn build_manpage<L: TopLayer + Layer>(
         consequent_count,
         owned_sids,
     }
+}
+
+/// The URL strings of the `(externalImage <symbol> "url")` facts among the
+/// symbol's references.
+fn external_images(store: &SyntacticLayer, refs: &[SentenceRef]) -> Vec<String> {
+    let relation = EXTERNAL_IMAGE_RELATION.id();
+    refs.iter()
+        .filter(|SentenceRef(pos, _)| *pos == 1)
+        .filter_map(|SentenceRef(_, sid)| store.sentence(*sid))
+        .filter(|sent| sent.head_symbol() == Some(relation))
+        .filter_map(|sent| match sent.elements.get(2) {
+            Some(Element::Literal(Literal::Str(url))) => Some(strip_quotes(url)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Heads excluded from the REFERENCES listing: the doc-style relations
@@ -734,6 +753,30 @@ mod tests {
 
         let solo = kb.manpage("solo").expect("solo");
         assert_eq!(solo.domains[0].1.inherited_from, None);
+    }
+
+    #[test]
+    fn manpage_lists_the_external_images_of_its_symbol() {
+        let kb = kb_from(
+            r#"
+            (externalImage Dog "http://example.org/dog.jpg")
+            (externalImage Dog "http://example.org/puppy.jpg")
+            (externalImage Cat "http://example.org/cat.jpg")
+            (externalImage Dog NotAString)
+            (subclass Dog Animal)
+            "#,
+        );
+        let mut dog = kb.manpage("Dog").expect("Dog").external_images;
+        dog.sort();
+        assert_eq!(
+            dog,
+            ["http://example.org/dog.jpg", "http://example.org/puppy.jpg"]
+        );
+        assert!(kb
+            .manpage("Animal")
+            .expect("Animal")
+            .external_images
+            .is_empty());
     }
 
     #[test]

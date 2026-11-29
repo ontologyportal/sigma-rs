@@ -1,8 +1,7 @@
-//! Word-to-term grounding over [`KnowledgeBase::search`].
+//! Word-to-term grounding over the KB's labels and the WordNet lexicon.
 //!
-//! Every content word is resolved through the shared search API with the
-//! WordNet lexicon attached, so the vocabulary is exactly what `sumo search`
-//! finds: `termFormat` labels of the loaded KB first, then WordNet senses in
+//! A content word is resolved to the terms whose English `termFormat` it is
+//! ([`KnowledgeBase::labeled`]) first, then to WordNet's senses of it in
 //! most-frequent-sense order, restricted to terms the KB defines.  A word
 //! the KB has no label for and WordNet does not anchor is an unknown word;
 //! the fix is a `termFormat` axiom, not a parser change.
@@ -10,15 +9,21 @@
 //! The typing gates ([`Lookup::noun_class`], [`Lookup::verb`],
 //! [`Lookup::adjective`]) are the only place the KB's taxonomy is consulted
 //! for grounding.  Each gate returns one chosen [`Choice`] or a [`Refusal`].
+//!
+//! A lookup [`in_context`](Lookup::in_context) of a session reads the KB as
+//! that session sees it: the session's class and instance statements count,
+//! and its English labels replace the KB's for the words they label.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::kb::search::{SearchOpts, SearchSource};
 use crate::kb::KnowledgeBase;
 use crate::layer::{Layer, TopLayer};
 use crate::lexicon::{MappingKind, Pos, Sense, SynsetId, WordNet};
-use crate::types::SymbolId;
+use crate::semantics::types::Scope;
+use crate::semantics::SemanticLayer;
+use crate::syntactic::caches::session::session_id;
+use crate::types::{SentenceId, SymbolId};
 
 use super::refuse::Refusal;
 
@@ -168,6 +173,11 @@ pub struct Lookup<'a, L: TopLayer + Layer> {
     /// The KB's English language symbols (`EnglishLanguage`,
     /// `EnglishWrittenLanguage` in newer SUMO), whichever carry labels.
     languages: Vec<String>,
+    /// The taxonomy the typing checks read: the base KB, or it with a
+    /// context session's statements.
+    scope: Scope,
+    /// The context session's sentences, whose labels outrank the KB's.
+    context: HashSet<SentenceId>,
 }
 
 /// A written-capitalized word may take proper-noun senses (`Jay` the
@@ -184,6 +194,17 @@ impl<'a, L: TopLayer + Layer> Lookup<'a, L> {
             cache: RefCell::new(HashMap::new()),
             labels: RefCell::new(HashMap::new()),
             languages: english_languages(kb),
+            scope: Scope::Base,
+            context: HashSet::new(),
+        }
+    }
+
+    /// A lookup that reads the KB together with `session`'s statements.
+    pub fn in_context(kb: &'a KnowledgeBase<L>, wn: &'a WordNet, session: &str) -> Self {
+        Self {
+            scope: Scope::Session(session_id(session)),
+            context: kb.session_sids(session).into_iter().collect(),
+            ..Self::new(kb, wn)
         }
     }
 
@@ -483,25 +504,26 @@ impl<'a, L: TopLayer + Layer> Lookup<'a, L> {
         if let Some(hits) = self.labels.borrow().get(&query) {
             return hits.clone().into_iter();
         }
-        let mut seen = std::collections::HashSet::new();
-        let mut hits: Vec<String> = Vec::new();
-        for language in &self.languages {
-            let opts = SearchOpts {
-                language: Some(language),
-                limit: None,
-                ..SearchOpts::default()
-            };
-            hits.extend(
-                self.kb
-                    .search(&query, &opts)
-                    .into_iter()
-                    .filter(|h| {
-                        h.source == SearchSource::TermFormat && h.text.eq_ignore_ascii_case(&query)
-                    })
-                    .map(|h| h.symbol)
-                    .filter(|s| seen.insert(s.clone())),
-            );
+        let mut found: Vec<(String, SentenceId)> = self
+            .languages
+            .iter()
+            .flat_map(|language| self.kb.labeled(&query, language))
+            .collect();
+        // Labels told elsewhere -- another chat's context, a proof's
+        // assertions -- are not this reading's.
+        let syntactic = &self.semantic().syntactic;
+        found.retain(|(_, sid)| self.context.contains(sid) || !syntactic.is_told_only(*sid));
+        // The context's own labels for the word, when it has any, are all
+        // the word means.
+        if found.iter().any(|(_, sid)| self.context.contains(sid)) {
+            found.retain(|(_, sid)| self.context.contains(sid));
         }
+        let mut seen = HashSet::new();
+        let hits: Vec<String> = found
+            .into_iter()
+            .map(|(symbol, _)| symbol)
+            .filter(|s| seen.insert(s.clone()))
+            .collect();
         self.labels.borrow_mut().insert(query, hits.clone());
         hits.into_iter()
     }
@@ -603,9 +625,9 @@ impl<'a, L: TopLayer + Layer> Lookup<'a, L> {
             .iter()
             .filter(|c| {
                 !c.instance
-                    && self.sym(&c.term).is_some_and(|s| {
-                        self.kb.is_class(s) && !self.kb.has_ancestor(s, "Attribute")
-                    })
+                    && self
+                        .sym(&c.term)
+                        .is_some_and(|s| self.is_class(s) && !self.ancestor(s, "Attribute"))
             })
             .cloned()
             .collect();
@@ -637,9 +659,9 @@ impl<'a, L: TopLayer + Layer> Lookup<'a, L> {
             .filter(|c| {
                 self.is_attribute_instance(&c.term)
                     || (!c.instance
-                        && self.sym(&c.term).is_some_and(|s| {
-                            self.kb.is_class(s) && !self.kb.has_ancestor(s, "Attribute")
-                        }))
+                        && self
+                            .sym(&c.term)
+                            .is_some_and(|s| self.is_class(s) && !self.ancestor(s, "Attribute")))
             })
             .cloned()
             .collect();
@@ -828,9 +850,9 @@ impl<'a, L: TopLayer + Layer> Lookup<'a, L> {
     /// relation, `None` otherwise.
     fn verb_kind(&self, term: &str) -> Option<bool> {
         let s = self.sym(term)?;
-        if self.kb.is_class(s) && self.kb.has_ancestor(s, "Process") {
+        if self.is_class(s) && self.ancestor(s, "Process") {
             Some(true)
-        } else if self.kb.is_relation(s) && !self.kb.is_function(s) && self.arity(s) == Some(2) {
+        } else if self.is_relation(s) && !self.is_function(s) && self.arity(s) == Some(2) {
             Some(false)
         } else {
             None
@@ -850,7 +872,7 @@ impl<'a, L: TopLayer + Layer> Lookup<'a, L> {
         let first = all.iter().find(|c| c.rank == 1)?;
         let is_inst = self
             .sym(&first.term)
-            .is_some_and(|s| self.kb.is_instance(s) && !self.kb.has_ancestor(s, "Attribute"));
+            .is_some_and(|s| self.is_instance(s) && !self.ancestor(s, "Attribute"));
         is_inst.then(|| Self::choose(word, vec![first.clone()]))
     }
 
@@ -858,12 +880,12 @@ impl<'a, L: TopLayer + Layer> Lookup<'a, L> {
     /// symbol name or English label.
     pub fn name(&self, word: &str) -> Option<String> {
         if let Some(s) = self.sym(word) {
-            if self.kb.is_instance(s) {
+            if self.is_instance(s) {
                 return Some(word.to_string());
             }
         }
         self.label_hits(word)
-            .find(|sym| self.sym(sym).is_some_and(|s| self.kb.is_instance(s)))
+            .find(|sym| self.sym(sym).is_some_and(|s| self.is_instance(s)))
     }
 
     // -- KB queries used by the rules ----------------------------------------------
@@ -877,26 +899,57 @@ impl<'a, L: TopLayer + Layer> Lookup<'a, L> {
     }
 
     pub fn has_ancestor(&self, term: &str, ancestor: &str) -> bool {
-        self.sym(term)
-            .is_some_and(|s| self.kb.has_ancestor(s, ancestor))
+        self.sym(term).is_some_and(|s| self.ancestor(s, ancestor))
     }
 
     pub fn is_attribute_instance(&self, term: &str) -> bool {
         self.sym(term)
-            .is_some_and(|s| self.kb.is_instance(s) && self.kb.has_ancestor(s, "Attribute"))
+            .is_some_and(|s| self.is_instance(s) && self.ancestor(s, "Attribute"))
     }
 
     fn arity(&self, s: SymbolId) -> Option<i32> {
-        self.kb.layer.semantic().arity(s)
+        self.semantic().arity(s)
     }
 
     /// Class of the instance-of domain of `relation` at 1-based `arg`.
     pub fn domain_class(&self, relation: &str, arg: usize) -> Option<String> {
         use crate::types::RelationDomain;
-        match self.kb.domain(relation, arg)? {
-            RelationDomain::Domain(id) | RelationDomain::DomainSubclass(id) => self.kb.sym_name(id),
+        let domains = self
+            .semantic()
+            .domain_scoped(self.sym(relation)?, self.scope);
+        match domains.get(arg.checked_sub(1)?)? {
+            RelationDomain::Domain(id) | RelationDomain::DomainSubclass(id) => {
+                self.kb.sym_name(*id)
+            }
             RelationDomain::Unknown => None,
         }
+    }
+
+    // -- The taxonomy, in this lookup's scope ------------------------------------
+
+    fn semantic(&self) -> &SemanticLayer {
+        self.kb.layer.semantic()
+    }
+
+    fn is_class(&self, s: SymbolId) -> bool {
+        self.semantic().is_class_scoped(s, self.scope)
+    }
+
+    fn is_instance(&self, s: SymbolId) -> bool {
+        self.semantic().is_instance_scoped(s, self.scope)
+    }
+
+    fn is_relation(&self, s: SymbolId) -> bool {
+        self.semantic().is_relation_scoped(s, self.scope)
+    }
+
+    fn is_function(&self, s: SymbolId) -> bool {
+        self.semantic().is_function_scoped(s, self.scope)
+    }
+
+    fn ancestor(&self, s: SymbolId, ancestor: &str) -> bool {
+        self.semantic()
+            .has_ancestor_by_name_scoped(s, ancestor, self.scope)
     }
 
     /// The CELT argument type of a class or instance (paper, Figure 8).

@@ -573,7 +573,14 @@ impl EagerMapBehavior for SourceCache {
                                 })
                                 .collect()
                         } else {
-                            file.prebuilt.clone().unwrap()
+                            // Filed under this source, so flushing or
+                            // re-ingesting it finds them, whatever file the
+                            // tree was parsed as.
+                            let mut nodes = file.prebuilt.clone().unwrap();
+                            for node in &mut nodes {
+                                node.attribute_to(&file_key);
+                            }
+                            nodes
                         };
 
                         let text = SourceText::of_source(file, &nodes);
@@ -676,6 +683,26 @@ impl SyntacticLayer {
         side.sources_of_session(session)
             .iter()
             .any(|k| side.is_inline_source(k))
+    }
+
+    /// Whether root `sid` exists only as something told: every occurrence is
+    /// in a scratch source (an inline `tell`, query staging) and it was never
+    /// promoted.  A sentence with no recorded source counts as a file's.
+    #[cfg(feature = "lexicon")]
+    pub(crate) fn is_told_only(&self, sid: crate::SentenceId) -> bool {
+        if self.sessions.is_axiom(sid) {
+            return false;
+        }
+        let fingerprints = self.fingerprints_producing(sid);
+        let side = self.source.side();
+        !fingerprints.is_empty()
+            && fingerprints.iter().all(|fp| {
+                side.references.get(fp).is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .all(|span| SourceSide::is_scratch_key(&span.file))
+                })
+            })
     }
 
     /// Whether `source_key` currently contributes any *axiom* (promoted) root —

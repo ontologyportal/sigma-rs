@@ -87,8 +87,14 @@ impl Session {
     /// keeps synsets with an anchor of one of the named kinds (`equivalent`,
     /// `subsuming`, `instance`, `anti_equivalent`, `anti_subsuming`,
     /// `anti_instance`, `other`) or with none (`unmapped`); `pos` keeps one
-    /// part of speech. Each item is `{ id, pos, offset, label, words, gloss,
-    /// mappings: {term, suffix}[], file, line }`.
+    /// part of speech; `exact` keeps a word's own senses only, without the
+    /// longer lemmas or nearby spellings looked up when it has none. Each
+    /// item is `{ id, pos, offset, label, words, gloss, mappings: {term,
+    /// suffix}[], file, line }`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "wasm_bindgen export; positional args mirror the JS SDK's wordnetSenses options"
+    )]
     #[wasm_bindgen(js_name = wordnetSenses)]
     pub fn wordnet_senses(
         &self,
@@ -98,6 +104,7 @@ impl Session {
         pos: Option<String>,
         offset: u32,
         limit: u32,
+        exact: Option<bool>,
     ) -> Result<JsValue, JsValue> {
         let filter = sigmakee_rs_sdk::WordNetSenseFilter {
             by_term,
@@ -105,6 +112,7 @@ impl Session {
             pos,
             offset: offset as usize,
             limit: limit as usize,
+            exact: exact.unwrap_or(false),
         };
         let session_guard = self.session.read().expect("kb lock not poisoned");
         to_js(&session_guard.wordnet_senses_view(query, &filter))

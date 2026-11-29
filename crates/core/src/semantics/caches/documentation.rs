@@ -281,7 +281,7 @@ pub(crate) fn filter_lang(entries: &[DocEntry], want: Option<&str>) -> Vec<DocEn
 }
 
 /// Strip the surrounding double-quotes from a KIF string literal.
-fn strip_quotes(s: &str) -> String {
+pub(crate) fn strip_quotes(s: &str) -> String {
     let bytes = s.as_bytes();
     if bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"' {
         s[1..s.len() - 1].to_string()

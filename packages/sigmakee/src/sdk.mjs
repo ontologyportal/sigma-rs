@@ -425,9 +425,10 @@ export class Session {
    * Translate controlled English to SUO-KIF with the loaded KB and WordNet lexicon.
    * @param {string} text
    * @param {import('./sdk').CeltOptions} [options]
+   * @param {string} [context] KIF read with the KB for this translation only.
    */
-  translateCelt(text, options = {}) {
-    return this.#kb.translateCelt(text, options);
+  translateCelt(text, options = {}, context = undefined) {
+    return this.#kb.translateCelt(text, options, context);
   }
 
   /**
@@ -580,9 +581,17 @@ export class Session {
    */
   wordnetSenses(
     query,
-    { byTerm = false, kinds, pos, offset = 0, limit = 100 } = {},
+    { byTerm = false, kinds, pos, offset = 0, limit = 100, exact = false } = {},
   ) {
-    return this.#kb.wordnetSenses(query, byTerm, kinds, pos, offset, limit);
+    return this.#kb.wordnetSenses(
+      query,
+      byTerm,
+      kinds,
+      pos,
+      offset,
+      limit,
+      exact,
+    );
   }
 
   /**

@@ -15,17 +15,37 @@ use super::Session;
 impl Session {
     /// Translate controlled English against the active KB using CELT.
     /// `options` is a [`CeltOptions`] object (all fields optional), the
-    /// browser face of `sumo celt`'s flags.
+    /// browser face of `sumo celt`'s flags. `context` (KIF, such as a chat's
+    /// told statements) is read with the KB: its terms, classes and English
+    /// labels count, for this translation only.
     #[wasm_bindgen(js_name = translateCelt)]
-    pub fn translate_celt(&self, text: &str, options: JsValue) -> Result<JsValue, JsValue> {
+    pub fn translate_celt(
+        &self,
+        text: &str,
+        options: JsValue,
+        context: Option<String>,
+    ) -> Result<JsValue, JsValue> {
         let options: CeltOptions = if options.is_undefined() || options.is_null() {
             CeltOptions::default()
         } else {
             serde_wasm_bindgen::from_value(options)
                 .map_err(|e| JsValue::from_str(&format!("celt options: {e}")))?
         };
-        let session_guard = self.session.read().expect("kb lock not poisoned");
-        to_js(&session_guard.translate_celt_view(text, &options, &self.first_names))
+        match context.filter(|c| !c.trim().is_empty()) {
+            None => {
+                let session_guard = self.session.read().expect("kb lock not poisoned");
+                to_js(&session_guard.translate_celt_view(text, &options, &self.first_names))
+            }
+            Some(context) => {
+                let mut session_guard = self.session.write().expect("kb lock not poisoned");
+                to_js(&session_guard.translate_celt_in_context(
+                    text,
+                    &context,
+                    &options,
+                    &self.first_names,
+                ))
+            }
+        }
     }
 
     /// Set the worker-pool size the KB's `plan_threads` gates should target,

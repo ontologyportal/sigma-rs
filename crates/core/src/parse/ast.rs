@@ -188,7 +188,6 @@ impl AstNode {
     /// is the occurrence the source store records and later retracts by file,
     /// so a node ingested under a source key other than the file it was
     /// parsed from must carry that key to be rolled back.
-    #[cfg(any(feature = "external-prover", feature = "native-prover"))]
     pub(crate) fn attribute_to(&mut self, file: &str) {
         match self {
             AstNode::Annotated { formula, .. } => formula.attribute_to(file),

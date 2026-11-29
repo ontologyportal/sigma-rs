@@ -228,6 +228,33 @@ impl<'a> Default for SearchOpts<'a> {
 // -- KB method ---------------------------------------------------------------
 
 impl<L: TopLayer + Layer> KnowledgeBase<L> {
+    /// The symbols whose `termFormat` in `language` is `label` (without
+    /// regard to case), each with the sentence that labels it, by symbol
+    /// name.  The exact reverse of a symbol's labels, read from the index
+    /// [`search`](Self::search) scans -- whose hits cite a symbol's
+    /// description rather than the label that matched.
+    pub fn labeled(&self, label: &str, language: &str) -> Vec<(String, SentenceId)> {
+        let syn = &self.layer.semantic().syntactic;
+        let Some(language) = syn.sym_id(language) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        syn.for_each_search_text(|sym, fields| {
+            for f in fields {
+                if f.kind == TextKind::TermFormat
+                    && f.language == language
+                    && strip_quotes(&f.text).eq_ignore_ascii_case(label)
+                {
+                    if let Some(name) = syn.sym_name(sym) {
+                        out.push((name.name().to_string(), f.sid));
+                    }
+                }
+            }
+        });
+        out.sort();
+        out
+    }
+
     /// The primary search API for symbols in the `KnowledgeBase`. It takes
     /// a variety of parameters and sorts outputs based on a relevance metric.
     /// The search looks for the search query using the following strategies:
@@ -931,6 +958,25 @@ mod tests {
             "a change here is a behavior change for every caller that \
              relies on the default (e.g. `sumo search`'s CLI default)"
         );
+    }
+
+    #[test]
+    fn labeled_finds_a_documented_symbol_by_its_label() {
+        let kb = kb_from(
+            r#"(documentation Engine EnglishLanguage "A machine that converts energy to motion.")
+               (termFormat EnglishLanguage Engine "motor")
+               (termFormat FrenchLanguage Engine "moteur")"#,
+        );
+        let symbols = |label, language| -> Vec<String> {
+            kb.labeled(label, language)
+                .into_iter()
+                .map(|(s, _)| s)
+                .collect()
+        };
+        assert_eq!(symbols("Motor", "EnglishLanguage"), ["Engine"]);
+        assert!(symbols("motor", "FrenchLanguage").is_empty());
+        assert!(symbols("moto", "EnglishLanguage").is_empty());
+        assert!(symbols("motor", "NoSuchLanguage").is_empty());
     }
 
     #[test]
