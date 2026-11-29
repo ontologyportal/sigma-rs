@@ -145,6 +145,47 @@ impl Engine {
         *self.files.write().expect("files") = Some(files);
     }
 
+    /// `args` with each `{ "file": path }` -- a file among the app's files,
+    /// which the page kept there and names rather than sends -- replaced by
+    /// that file's text, and each list of them by their texts joined by
+    /// newlines.
+    fn read_file_args(&self, args: Args) -> Result<Args, String> {
+        let files = self.files.read().expect("files").clone();
+        let read = |arg: &Value| -> Result<Option<String>, String> {
+            let Some(path) = arg
+                .as_object()
+                .filter(|o| o.len() == 1)
+                .and_then(|o| o.get("file"))
+                .and_then(Value::as_str)
+            else {
+                return Ok(None);
+            };
+            let files = files.as_ref().ok_or("this app keeps no files")?;
+            let parts: Vec<String> = path.split('/').map(str::to_string).collect();
+            let at = files.resolve(&parts)?;
+            std::fs::read_to_string(&at)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", at.display()))
+        };
+        args.0
+            .into_iter()
+            .map(|arg| {
+                if let Some(text) = read(&arg)? {
+                    return Ok(Value::String(text));
+                }
+                let Some(list) = arg.as_array() else {
+                    return Ok(arg);
+                };
+                let texts = list
+                    .iter()
+                    .map(|a| read(a)?.ok_or_else(|| "a list of files only".to_string()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::String(texts.join("\n")))
+            })
+            .collect::<Result<_, String>>()
+            .map(Args)
+    }
+
     /// A session's store: `openStoreDir` (`{ path, reset }`: a directory
     /// among the app's files, emptied first when `reset`), `closeStore` and
     /// `persist`.
@@ -240,6 +281,12 @@ impl Engine {
                     "openStoreDir" | "closeStore" | "persist" => {
                         self.store_call(&session, &call.method, &args)
                     }
+                    method @ "loadWordNet" => session_call(
+                        &session,
+                        &self.prover_paths(),
+                        method,
+                        &self.read_file_args(args)?,
+                    ),
                     method => session_call(&session, &self.prover_paths(), method, &args),
                 }
             }
@@ -458,8 +505,13 @@ fn session_call(engine: &EngineSession, paths: &ProverPaths, method: &str, args:
         "translateCelt" => {
             let text = args.get::<String>(0)?;
             let options = args.get::<Option<CeltOptions>>(1)?.unwrap_or_default();
+            let context = args.get::<Option<String>>(2)?.unwrap_or_default();
             let names = engine.first_names.lock().expect("first names").clone();
-            to_value(&read().translate_celt_view(&text, &options, &names))
+            if context.trim().is_empty() {
+                to_value(&read().translate_celt_view(&text, &options, &names))
+            } else {
+                to_value(&write().translate_celt_in_context(&text, &context, &options, &names))
+            }
         }
         "validate" => to_value(&DiagnosticView::from_slice(&read().validate())),
         "validateFormula" => {
@@ -504,6 +556,7 @@ fn session_call(engine: &EngineSession, paths: &ProverPaths, method: &str, args:
                 pos: args.get(3)?,
                 offset: args.get::<Option<usize>>(4)?.unwrap_or(0),
                 limit: args.get::<Option<usize>>(5)?.unwrap_or(100),
+                exact: args.get::<Option<bool>>(6)?.unwrap_or(false),
             };
             to_value(&read().wordnet_senses_view(&query, &filter))
         }
@@ -548,6 +601,69 @@ mod tests {
 
     const KB: &str = "(subclass Dog Animal)\n(instance Rex Dog)\n\
                       (documentation Dog EnglishLanguage \"A dog.\")\n";
+
+    #[test]
+    fn wordnet_texts_can_be_read_from_the_apps_files() {
+        let root = std::env::temp_dir().join(format!(
+            "sigmakee-wn-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("a clock")
+                .as_nanos()
+        ));
+        let cache = root.join("sumo-cache");
+        std::fs::create_dir_all(&cache).expect("the cache folder");
+        std::fs::write(
+            cache.join("WordNetMappings%2Fnoun.txt"),
+            "02084071 05 n 01 dog 0 000 | a domesticated canine &%Canine+\n",
+        )
+        .expect("a cached file");
+        let engine = Engine::default();
+        engine.set_files(Arc::new(NativeFs::new(root.clone()).expect("a root")));
+        let id = session_with(&engine, KB);
+        let load = |noun: Value| {
+            call(
+                &engine,
+                "session",
+                id,
+                "loadWordNet",
+                json!([noun, "", "", "", null, null, null]),
+            )
+        };
+
+        let synsets = load(json!({ "file": "sumo-cache/WordNetMappings%2Fnoun.txt" }))
+            .expect("loads from the cached file");
+        assert_eq!(synsets, json!(1));
+        assert_eq!(
+            load(json!("02084071 05 n 01 dog 0 000 | a canine &%Canine+\n")).expect("text"),
+            json!(1),
+            "a text is still taken as is"
+        );
+        assert!(load(json!({ "file": "sumo-cache/missing.txt" })).is_err());
+        std::fs::write(cache.join("noun.exc"), "dogs dog\n").expect("an exception list");
+        let listed = call(
+            &engine,
+            "session",
+            id,
+            "loadWordNet",
+            json!([
+                { "file": "sumo-cache/WordNetMappings%2Fnoun.txt" },
+                "",
+                "",
+                "",
+                null,
+                [{ "file": "sumo-cache/noun.exc" }, { "file": "sumo-cache/noun.exc" }],
+                null
+            ]),
+        );
+        assert_eq!(listed.expect("a list of exception files"), json!(1));
+        assert!(
+            load(json!({ "file": "../outside.txt" })).is_err(),
+            "only the app's own files"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
 
     #[test]
     fn a_session_proves_with_the_configured_settings() {

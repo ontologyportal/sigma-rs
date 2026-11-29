@@ -43,6 +43,13 @@ class MainActivity : TauriActivity() {
       webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
     }
     webView.addJavascriptInterface(Bridge(), "SigmaAndroid")
+    // An app's screens, not a page: no pinch or double-tap zoom. The system
+    // font size still applies (textZoom).
+    webView.settings.apply {
+      setSupportZoom(false)
+      builtInZoomControls = false
+      displayZoomControls = false
+    }
   }
 
   /** What the page may tell the app, as `window.SigmaAndroid`. */

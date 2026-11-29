@@ -14,7 +14,7 @@ use serde_json::Value;
 /// The hosted site, overridable with `SIGMA_SITE_URL` at run time.
 const SITE: &str = "https://sigmakee.dev";
 /// The site API paths a page may reach through the app.
-const PATHS: &[&str] = &["/api/explain"];
+const PATHS: &[&str] = &["/api/explain", "/api/define"];
 const USER_AGENT: &str = "sigmakee-desktop";
 
 /// The site's answer, for the page to read as a `Response`.
