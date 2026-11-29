@@ -3,7 +3,7 @@
  *  files with their sizes. Enable/disable acts on the LIVE session
  *  immediately (install / clear), separate from the persisted setting that
  *  permits loading on first use. */
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useWordNetStore } from "../../stores/wordnet";
 import { formatSize } from "../../utils/format";
 
@@ -14,6 +14,11 @@ const toggling = ref(false);
 const total = computed(() =>
   formatSize(wordnet.files.reduce((sum, f) => sum + f.size, 0)),
 );
+
+// Installed from its cached files, the lexicon's texts are read on demand.
+onMounted(() => {
+  if (wordnet.installed && !wordnet.files.length) void wordnet.fetchPayload();
+});
 
 async function onChange(e: Event) {
   const enabled = (e.target as HTMLInputElement).checked;

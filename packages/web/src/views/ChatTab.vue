@@ -5,33 +5,42 @@
  * to the chat, a question is proved against what it was told. Each reply is a
  * card built from the tabs' own components; the editor, WordNet, Audit and
  * every other tab open over the chat (App.vue's TabDialog), and the Changes
- * panel is the Edit tab's Contribute panel.
+ * panel is the Edit tab's Contribute panel. A term is defined in the chat
+ * itself (useChatDefine): while one is, what the user says goes to it --
+ * statements to its draft, everything to its AI helper once that runs.
  */
-import { computed, nextTick, ref, watch } from "vue";
-import type { CeltOptions } from "sigmakee/sdk";
-import ChatAsk from "../components/chat/ChatAsk.vue";
-import ChatTerm from "../components/chat/ChatTerm.vue";
-import ChatTold from "../components/chat/ChatTold.vue";
+import { computed, nextTick, provide, ref, watch } from "vue";
+import { aiSession, explainAvailable } from "../api/explain";
+import { ownModel } from "../api/ownModel";
+import AiStatus from "../components/AiStatus.vue";
+import ChatContext from "../components/chat/ChatContext.vue";
+import ChatReply from "../components/chat/ChatReply.vue";
+import WantedTerms from "../components/pedia/WantedTerms.vue";
 import ContributePanel from "../components/edit/ContributePanel.vue";
 import DiffDialog from "../components/edit/DiffDialog.vue";
 import SubTabs from "../components/SubTabs.vue";
-import { CELT_OPTIONS_KEY } from "../constants";
-import { navigate } from "../router";
-import { call } from "../services/sigma";
+import { DEFINE_TERM, useChatDefine } from "../composables/useChatDefine";
+import { useChatReplies } from "../composables/useChatReplies";
 import { useChangesStore, type ChangeRow } from "../stores/changes";
-import { useChatStore, type NewMessage } from "../stores/chat";
+import { useAuthStore } from "../stores/auth";
+import { useChatStore } from "../stores/chat";
+import { useShellStore } from "../stores/shell";
 import { useKBStore } from "../stores/kb";
-import {
-  CHAT_COMMANDS,
-  definitionSite,
-  parseChatInput,
-  type ChatCommand,
-} from "../utils/chat";
-import { errMsg } from "../utils/format";
+import { CHAT_COMMANDS } from "../utils/chat";
+import { draftKif, statementsOf } from "../utils/termArticle";
 
 const chat = useChatStore();
+const shell = useShellStore();
+const auth = useAuthStore();
+
+/** Whether an AI model answers here (Explain with AI, /define's helper):
+ *  the user's own, or the site's for a signed-in user. */
+const siteAi = ref(false);
+void explainAvailable().then((on) => (siteAi.value = on));
+const aiConnected = computed(
+  () => !!ownModel.value || (siteAi.value && auth.githubSignedIn),
+);
 const changes = useChangesStore();
-const kb = useKBStore();
 
 const EXAMPLES = [
   "DomesticDog",
@@ -59,6 +68,9 @@ const panelOptions = computed(() => [
     count: changes.actionableCount,
   },
 ]);
+/** On a phone, Changes is an icon with its count, as a wiki's header shows
+ *  notifications, leaving the bar to the chat's title. */
+const iconOnly = (p: Panel) => p === "changes" && shell.isCompact;
 const togglePanel = (p: Panel) => {
   panel.value = panel.value === p ? null : p;
 };
@@ -79,23 +91,78 @@ watch(
   { immediate: true },
 );
 
-const note = (text: string, extra: Partial<NewMessage> = {}) =>
-  chat.post({ kind: "note", text, ...extra } as NewMessage);
+const kb = useKBStore();
+const define = useChatDefine({ reread: (text) => send(text) });
+
+/** Scroll back up to definition `id`'s card, to look it over. */
+function review(id: string) {
+  document
+    .querySelector(`[data-define="${id}"]`)
+    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+provide(DEFINE_TERM, (words, sentence) => {
+  define.start(words, { sentence });
+});
+
+const { say } = useChatReplies({
+  onPropose: () => (panel.value = "changes"),
+  onDefine: (words) => {
+    define.start(words);
+    return true;
+  },
+  drafting: () => {
+    const d = define.active.value;
+    return d
+      ? {
+          id: d.id,
+          draft: d.draft,
+          article: define.articleOf(d),
+          all: draftKif(d.draft, kb.uiLanguage),
+        }
+      : null;
+  },
+});
+
+/** The definition being written, and its AI helper's state. */
+const defining = define.active;
+const helper = define.activeAgent;
+const statementCount = computed(() =>
+  defining.value ? statementsOf(defining.value.draft.more).length : 0,
+);
+/** The answers the helper's question offers, over the input. */
+const offered = computed(() => helper.value?.offered.value ?? []);
+const placeholder = computed(() => {
+  if (!defining.value) return "Look up a term, tell or ask in KIF or English…";
+  if (!helper.value) return `Say something about ${defining.value.draft.name}…`;
+  return helper.value.awaiting.value
+    ? "Say what to change"
+    : "Answer, or say what you mean";
+});
 
 async function send(text = input.value) {
   const said = text.trim();
   if (!said || busy.value) return;
   input.value = "";
-  chat.post({ kind: "user", text: said });
+  // While the helper runs, everything but a command is for it.
+  const agent = helper.value;
+  if (agent && !said.startsWith("/")) {
+    define.ownWords.value = false;
+    await agent.send(said);
+    return;
+  }
   busy.value = true;
   try {
-    await answer(parseChatInput(said));
-  } catch (e) {
-    note(errMsg(e), { error: true });
+    await say(said);
   } finally {
     busy.value = false;
   }
 }
+
+watch(define.ownWords, async (on) => {
+  if (!on) return;
+  await nextTick();
+  inputEl.value?.focus();
+});
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -108,120 +175,6 @@ function onKeydown(e: KeyboardEvent) {
 function useCommand(name: string) {
   input.value = `/${name} `;
   inputEl.value?.focus();
-}
-
-async function answer(c: ChatCommand) {
-  if ("arg" in c && !c.arg && c.cmd !== "unknown") {
-    const takes = CHAT_COMMANDS.find(([name]) => name === c.cmd)?.[1];
-    note(`Type /${c.cmd} followed by a ${takes}.`);
-    return;
-  }
-  switch (c.cmd) {
-    case "term":
-      chat.post({ kind: "term", symbol: c.arg });
-      return;
-    case "tell":
-      await tell(c.arg);
-      return;
-    case "ask":
-      chat.post({ kind: "ask", query: c.arg });
-      return;
-    case "english":
-      await english(c.arg);
-      return;
-    case "edit":
-      await edit(c.arg);
-      return;
-    case "wordnet":
-      void navigate("wordnet", { q: c.arg });
-      note(`Opened WordNet for “${c.arg}”.`, {
-        open: { tab: "wordnet", query: { q: c.arg }, label: "Open again" },
-      });
-      return;
-    case "audit":
-      void navigate("audit");
-      note("Opened Audit.", { open: { tab: "audit", label: "Open again" } });
-      return;
-    case "propose":
-      panel.value = "changes";
-      note("Your saved changes are in the Changes panel.");
-      return;
-    case "help":
-      note(
-        CHAT_COMMANDS.map(
-          ([name, takes, does]) =>
-            `/${name}${takes ? ` ${takes}` : ""}: ${does}`,
-        ).join("\n") +
-          "\nWithout a command, a formula is told, a single word is looked up, and anything else is read as English.",
-      );
-      return;
-    case "unknown":
-      note(`There is no /${c.arg} command. Type /help for the list.`, {
-        error: true,
-      });
-  }
-}
-
-/** Tell `kif` to the chat, unless it does not parse. */
-async function tell(kif: string, english?: string) {
-  const { assertions } = await call("validateScratch", { assertions: kif });
-  const errors = assertions.filter((d) => d.severity === "error");
-  if (errors.length) {
-    note(`Not told: ${errors.map((d) => d.message).join("; ")}`, {
-      error: true,
-    });
-    return;
-  }
-  chat.tell(kif);
-  chat.post({ kind: "told", kif, english });
-}
-
-/** Read English with the Translate tab's translator and options: statements
- *  are told, questions asked, and the readings' side assertions join the
- *  context. */
-async function english(text: string) {
-  let options: CeltOptions = {};
-  try {
-    options = JSON.parse(localStorage.getItem(CELT_OPTIONS_KEY) || "{}");
-  } catch {
-    /* storage unavailable or corrupt: the defaults */
-  }
-  const { translation } = await call("translateCelt", { text, options });
-  if (!translation.available) {
-    note(
-      translation.error ||
-        "Reading English needs the WordNet lexicon, which is not loaded. Type a formula or a /command instead.",
-      { error: true },
-    );
-    return;
-  }
-  for (const s of translation.sentences) {
-    if (!s.kif) {
-      note(`Could not read “${s.text}”: ${s.reason}`, { error: true });
-      continue;
-    }
-    for (const d of s.declared)
-      if (!chat.active.context.includes(d)) chat.tell(d);
-    if (s.kind === "question")
-      chat.post({ kind: "ask", query: s.kif, english: s.text });
-    else await tell(s.kif, s.text);
-  }
-}
-
-/** Open the statements defining `term` in the editor. */
-async function edit(term: string) {
-  const { page } = await call("manpage", { symbol: term });
-  const site = page && definitionSite(page.references);
-  if (!site) {
-    note(`${term} is not defined in a loaded file.`, { error: true });
-    return;
-  }
-  const query = { file: site.file, l: String(site.line) };
-  void navigate("edit", query);
-  note(
-    `Opened ${term}'s definition: ${kb.byFile(site.file)?.name ?? site.file}, line ${site.line}.`,
-    { open: { tab: "edit", query, label: "Open again" } },
-  );
 }
 </script>
 
@@ -245,17 +198,31 @@ async function edit(term: string) {
           v-for="o in panelOptions"
           :key="o.value"
           class="btn ghost small"
+          :class="{ 'icon-only': iconOnly(o.value) }"
           type="button"
           :aria-pressed="panel === o.value"
+          :aria-label="o.count ? `${o.label}, ${o.count}` : o.label"
+          :title="o.label"
           @click="togglePanel(o.value)"
         >
-          {{ o.label }}
+          <svg
+            v-if="iconOnly(o.value)"
+            class="changes-icon"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <path d="M14 3H6v18h12V7zM14 3v4h4M9 12h6M9 16h4" />
+          </svg>
+          <template v-else>{{ o.label }}</template>
           <span v-if="o.count" class="count-badge">{{ o.count }}</span>
         </button>
       </div>
 
       <div ref="log" class="log">
         <div class="log-inner">
+          <AiStatus v-if="aiConnected" notice />
           <div v-if="!chat.active.messages.length" class="empty">
             <p>
               Look terms up, tell this chat things, and ask what follows from
@@ -276,28 +243,60 @@ async function edit(term: string) {
           </div>
           <template v-for="m in chat.active.messages" :key="m.id">
             <div v-if="m.kind === 'user'" class="bubble">{{ m.text }}</div>
-            <p
-              v-else-if="m.kind === 'note'"
-              class="note"
-              :class="{ error: m.error }"
-            >
-              {{ m.text }}
-              <a
-                v-if="m.open"
-                href="#"
-                @click.prevent="navigate(m.open.tab, m.open.query)"
-                >{{ m.open.label }}</a
-              >
-            </p>
-            <ChatTerm v-else-if="m.kind === 'term'" :symbol="m.symbol" />
-            <ChatTold v-else-if="m.kind === 'told'" :message="m" />
-            <ChatAsk v-else :message="m" />
+            <ChatReply v-else :message="m" />
           </template>
         </div>
       </div>
 
+      <div v-if="defining" class="defining-bar">
+        <span class="what">
+          Defining
+          <template v-for="(d, i) in define.stack.value" :key="d.id"
+            ><span v-if="i" class="sep"> › </span
+            ><button
+              type="button"
+              class="card-link"
+              :title="`Back to the ${d.name} card`"
+              @click="review(d.id)"
+            >
+              {{ d.name }}
+            </button></template
+          >
+          · {{ statementCount }}
+          {{ statementCount === 1 ? "statement" : "statements" }}
+        </span>
+        <button type="button" class="btn small" @click="define.create()">
+          Create
+        </button>
+        <button
+          type="button"
+          class="btn ghost small"
+          @click="define.stop(defining.id)"
+        >
+          Stop
+        </button>
+      </div>
       <form class="composer" @submit.prevent="send()">
-        <div class="commands">
+        <div v-if="offered.length" class="commands answers">
+          <button
+            v-for="c in offered"
+            :key="c"
+            class="command answer"
+            type="button"
+            @click="send(c)"
+          >
+            {{ c }}
+          </button>
+          <button
+            v-if="!define.ownWords.value"
+            class="command answer other"
+            type="button"
+            @click="define.ownWords.value = true"
+          >
+            Something else…
+          </button>
+        </div>
+        <div v-else class="commands">
           <button
             v-for="[name] in CHAT_COMMANDS.slice(0, 6)"
             :key="name"
@@ -314,7 +313,7 @@ async function edit(term: string) {
             v-model="input"
             rows="1"
             aria-label="Message"
-            placeholder="Look up a term, tell or ask in KIF or English…"
+            :placeholder="placeholder"
             @keydown="onKeydown"
           />
           <button
@@ -328,6 +327,7 @@ async function edit(term: string) {
             </svg>
           </button>
         </div>
+        <AiStatus v-if="aiConnected" :tokens="aiSession.tokens" />
       </form>
     </div>
 
@@ -344,41 +344,16 @@ async function edit(term: string) {
           &times;
         </button>
       </div>
-      <template v-if="panel === 'context'">
-        <p class="hint">
-          What this chat was told. Every question asked in it is proved from
-          these and the knowledge base.
-        </p>
-        <ul v-if="chat.active.context.length" class="context">
-          <li v-for="(kif, i) in chat.active.context" :key="i">
-            <code>{{ kif }}</code>
-            <button
-              type="button"
-              class="close"
-              :aria-label="`Take back ${kif}`"
-              title="Take it back"
-              @click="chat.untell(kif)"
-            >
-              &times;
-            </button>
-          </li>
-        </ul>
-        <button
-          v-if="chat.active.context.length"
-          class="btn ghost small"
-          type="button"
-          @click="chat.clearContext()"
-        >
-          Clear
-        </button>
+      <ChatContext v-if="panel === 'context'" />
+      <template v-else>
+        <ContributePanel
+          :open="panel === 'changes'"
+          :current="null"
+          :dirty="false"
+          @diff="openDiff"
+        />
+        <WantedTerms @define="(words) => define.start(words)" />
       </template>
-      <ContributePanel
-        v-else
-        :open="panel === 'changes'"
-        :current="null"
-        :dirty="false"
-        @diff="openDiff"
-      />
     </aside>
     <DiffDialog
       v-model="diffOpen"
@@ -419,6 +394,17 @@ async function edit(term: string) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.icon-only {
+  position: relative;
+  padding-inline: 8px;
+}
+.icon-only .count-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  color: #fff;
+  background: var(--accent);
+}
 .chat-bar svg,
 .send svg {
   display: block;
@@ -454,15 +440,6 @@ async function edit(term: string) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.note {
-  margin: 0 0 12px;
-  font-size: 14px;
-  color: var(--muted);
-  white-space: pre-line;
-}
-.note.error {
-  color: var(--bad);
-}
 .empty {
   margin: auto 0;
   padding: 24px 0;
@@ -485,6 +462,43 @@ async function edit(term: string) {
 }
 .composer > * {
   width: 100%;
+}
+.defining-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  font-size: 14px;
+}
+.defining-bar .what {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.card-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.defining-bar .sep {
+  color: var(--muted);
+}
+.answers .answer {
+  font-family: inherit;
+  font-size: 14px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 17px;
+}
+.answers .other {
+  border-style: dashed;
 }
 .commands {
   display: flex;
@@ -553,30 +567,6 @@ async function edit(term: string) {
 }
 .close:hover {
   color: var(--fg);
-}
-.context {
-  list-style: none;
-  margin: 0 0 12px;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.context li {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 6px 8px 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--card);
-}
-.context code {
-  flex: 1 1 auto;
-  min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 12px;
 }
 /* Phones: the panel covers the conversation instead of sitting beside it. */
 @media (max-width: 760px) {

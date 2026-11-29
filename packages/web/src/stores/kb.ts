@@ -29,14 +29,14 @@ import { gitlabHead } from "../api/gitlab";
 import { fetchRepoLastCommit } from "../api/github";
 import { call } from "../services/sigma";
 import { fetchAllTexts, fetchText, fromOrigin } from "../services/sources";
-import { lspReset, lspSyncDocument } from "../services/lsp";
+import { lspReplaceDocument, lspReset } from "../services/lsp";
 import {
   readCachedText,
   scheduleSave as scheduleKbCacheSave,
   flushSave as flushKbCacheSave,
 } from "../services/kb-cache";
 import { errMsg } from "../utils/format";
-import { useWordNetStore } from "./wordnet";
+import { isWordNetSource, useWordNetStore } from "./wordnet";
 import { blobSha, useChangesStore } from "./changes";
 import { useLibraryStore } from "./library";
 import { useProjectStore } from "./project";
@@ -350,6 +350,7 @@ export const useKBStore = defineStore("kb", {
         await flushKbCacheSave();
         return r;
       }
+      const before = this.constituents[idx].text;
       const updated = new Constituent(
         name,
         this.constituents[idx].origin,
@@ -361,7 +362,7 @@ export const useKBStore = defineStore("kb", {
       // lane reconciles the buffer under the file's own name, so only the
       // changed sentences are processed. reprocess() then re-promotes
       // (no-op for untouched files) and re-validates for whole-KB diagnostics.
-      await lspSyncDocument(updated.file, text);
+      await lspReplaceDocument(updated.file, before, text);
       await this.reprocess();
       await flushKbCacheSave();
       return { added: false, notices: [] };
@@ -796,7 +797,13 @@ export const useKBStore = defineStore("kb", {
       const changes = useChangesStore();
       let updatedCount = 0;
       let keptCount = 0;
+      let lexicon = 0;
       for (const { name, text, origin, expected } of entries) {
+        if (isWordNetSource(name)) {
+          await useWordNetStore().applyUpstream(name, text);
+          lexicon += 1;
+          continue;
+        }
         const idx = this.constituents.findIndex(
           (c) => c.name === name && c.origin.kind === origin.kind,
         );
@@ -815,17 +822,18 @@ export const useKBStore = defineStore("kb", {
           continue;
         }
         if (this.constituents[idx].text === text) continue;
+        const before = this.constituents[idx].text;
         const updated = new Constituent(name, origin, text);
         this.constituents[idx] = updated;
         // Taking upstream's copy retires the local edit it replaces -- left
         // tracked, its text would outrank upstream in `fromOrigin` and undo
         // this update on the next boot.
         if (!expected) await changes.forget(name, origin.kind);
-        await lspSyncDocument(updated.file, text);
+        await lspReplaceDocument(updated.file, before, text);
         updatedCount += 1;
       }
       if (updatedCount) await this.reprocess();
-      return { updatedCount, keptCount };
+      return { updatedCount: updatedCount + lexicon, keptCount };
     },
 
     /** Sync the loaded files from one branch without touching local edits. */
@@ -918,9 +926,17 @@ export const useKBStore = defineStore("kb", {
         return null;
       }
 
+      // The lexicon's files are upstream's as much as its KIF files are,
+      // compared once read (the native app may not have read them yet).
+      const wordnet = useWordNetStore();
+      if (g.isDefault && wordnet.enabled) await wordnet.fetchPayload();
+      const files = g.isDefault
+        ? [...group.files, ...wordnet.sourcePaths()]
+        : group.files;
+
       if (pref === "auto-update" && !manual) {
         const entries: { name: string; text: string; origin: Origin }[] = [];
-        for (const name of group.files) {
+        for (const name of files) {
           try {
             entries.push({
               name,
@@ -944,10 +960,13 @@ export const useKBStore = defineStore("kb", {
       // The commit moved -- gather per-file diffs rather than assuming
       // every file in the group actually changed.
       const review: PendingUpdateFile[] = [];
-      for (const name of group.files) {
+      for (const name of files) {
         try {
           const incoming = await fromOrigin(name, group.origin);
-          const current = this.find(name, "sumo")?.text ?? "";
+          const current =
+            (isWordNetSource(name)
+              ? useWordNetStore().currentText(name)
+              : this.find(name, "sumo")?.text) ?? "";
           if (incoming !== current)
             review.push({
               name,

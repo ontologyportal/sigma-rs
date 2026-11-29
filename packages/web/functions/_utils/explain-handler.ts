@@ -29,7 +29,9 @@ import {
   modelInputs,
   neurons,
   readModelOutput,
+  reportedNeurons,
   sha256Hex,
+  tokensOf,
   validateExplainRequest,
   type ExplainErrorBody,
   type ExplainErrorCode,
@@ -71,14 +73,18 @@ const CACHE_TTL_S = 30 * 24 * 60 * 60;
 /** How long a personal token's resolved login is trusted. */
 const TOKEN_LOGIN_TTL_S = 60 * 60;
 
-function json(status: number, body: unknown, headers?: HeadersInit): Response {
+export function json(
+  status: number,
+  body: unknown,
+  headers?: HeadersInit,
+): Response {
   const h = new Headers(headers);
   h.set("Content-Type", "application/json");
   h.set("Cache-Control", "no-store");
   return new Response(JSON.stringify(body), { status, headers: h });
 }
 
-function fail(
+export function fail(
   status: number,
   error: ExplainErrorCode,
   message: string,
@@ -93,7 +99,7 @@ function fail(
   );
 }
 
-function positiveInt(raw: string | undefined, fallback: number): number {
+export function positiveInt(raw: string | undefined, fallback: number): number {
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
@@ -162,15 +168,55 @@ export function explainEnabled(env: ExplainEnv): boolean {
   return !!env.AI && !!env.EXPLAIN;
 }
 
-export async function handleExplain(
+/** One metered AI feature's wording and limits. Features share the bindings,
+ *  the per-IP limiter and the global daily neuron budget; each keeps its own
+ *  per-user daily count. */
+export interface AiFeature {
+  /** Prefix of the per-user daily count's KV key ("" keeps explain's). */
+  prefix: string;
+  /** Per-minute per-user limiter key prefix; null skips that limiter. */
+  minuteKey: string | null;
+  userDaily: number;
+  words: {
+    unavailable: string;
+    signIn: string;
+    daily: string;
+    paused: string;
+  };
+}
+
+const EXPLAIN_FEATURE = (env: ExplainEnv): AiFeature => ({
+  prefix: "",
+  minuteKey: "user",
+  userDaily: positiveInt(env.EXPLAIN_USER_DAILY, DEFAULT_USER_DAILY),
+  words: {
+    unavailable: "Explanations are not enabled here.",
+    signIn: "Sign in with GitHub to explain proofs.",
+    daily: "Daily explanation limit reached.",
+    paused: "Explanations are paused for today.",
+  },
+});
+
+/** A request that passed the cheap checks: the bindings, its parsed body and
+ *  the caller's GitHub login. */
+export interface Admitted {
+  ai: ExplainAi;
+  kv: KVNamespace;
+  login: string;
+  body: unknown;
+}
+
+/** The checks before any feature-specific work, cheapest first: bindings,
+ *  origin, per-IP rate, GitHub identity, body size and JSON. */
+export async function admit(
   request: Request,
   env: ExplainEnv,
-  now = Date.now(),
-): Promise<Response> {
+  feature: AiFeature,
+  maxBodyBytes: number,
+): Promise<Admitted | Response> {
   const ai = env.AI;
   const kv = env.EXPLAIN;
-  if (!ai || !kv)
-    return fail(503, "unavailable", "Explanations are not enabled here.");
+  if (!ai || !kv) return fail(503, "unavailable", feature.words.unavailable);
 
   // CSRF: a cross-site form or fetch carries the attacker's Origin. Compare
   // hosts only -- a TLS-terminating dev proxy changes the scheme.
@@ -191,75 +237,84 @@ export async function handleExplain(
     return fail(429, "rate_limited", "Too many requests.", RATE_PERIOD_S);
 
   const login = await resolveLogin(request, env, kv);
-  if (!login)
-    return fail(401, "unauthorized", "Sign in with GitHub to explain proofs.");
+  if (!login) return fail(401, "unauthorized", feature.words.signIn);
 
   const declared = Number(request.headers.get("Content-Length") ?? 0);
-  if (declared > LIMITS.maxBodyBytes * 2)
+  if (declared > maxBodyBytes * 2)
     return fail(400, "invalid", "Request body too large.");
   const raw = await request.text();
-  if (raw.length > LIMITS.maxBodyBytes * 2)
+  if (raw.length > maxBodyBytes * 2)
     return fail(400, "invalid", "Request body too large.");
-  let body: unknown;
   try {
-    body = JSON.parse(raw);
+    return { ai, kv, login, body: JSON.parse(raw) };
   } catch {
     return fail(400, "invalid", "Body is not JSON.");
   }
-  const checked = validateExplainRequest(body);
-  if (!checked.ok) return fail(400, "invalid", checked.reason);
-  const req = checked.request;
+}
 
-  const model = env.EXPLAIN_MODEL || DEFAULT_MODEL;
-  const key = await cacheKey(req, model);
-  const hit = await kv.get(key);
-  if (hit) {
-    try {
-      const stored = JSON.parse(hit) as { explanation: string; model: string };
-      const res: ExplainResponse = { ...stored, cached: true };
-      return json(200, res);
-    } catch {
-      await kv.delete(key);
-    }
-  }
-
+/** The per-user limits, the global daily budget and the model call, charged
+ *  to today's budget: the model's raw output, or the refusal. */
+export async function meteredRun(
+  env: ExplainEnv,
+  a: Admitted,
+  feature: AiFeature,
+  call: {
+    model: string;
+    inputs: Record<string, unknown>;
+    promptTokens: number;
+    maxOutputTokens: number;
+    /** Tokens used, read from the output, for the charge when Workers AI
+     *  does not report the neurons itself. */
+    usage: (out: unknown) => { input?: number; output?: number };
+    /** Routes the calls of one conversation to the same model instance, so
+     *  each reuses the previous one's prompt cache. */
+    session?: string;
+  },
+  now: number,
+): Promise<{ output: unknown } | Response> {
+  const { kv, login } = a;
   if (
+    feature.minuteKey &&
     env.EXPLAIN_RL_USER &&
-    !(await env.EXPLAIN_RL_USER.limit({ key: `user:${login}` })).success
+    !(
+      await env.EXPLAIN_RL_USER.limit({
+        key: `${feature.minuteKey}:${login}`,
+      })
+    ).success
   )
     return fail(429, "rate_limited", "Too many requests.", RATE_PERIOD_S);
 
   const day = new Date(now).toISOString().slice(0, 10);
-  const userKey = `rl:${login}:${day}`;
+  const userKey = `${feature.prefix}rl:${login}:${day}`;
   const used = await readCounter(kv, userKey);
-  if (used >= positiveInt(env.EXPLAIN_USER_DAILY, DEFAULT_USER_DAILY))
+  if (used >= feature.userDaily)
     return fail(
       429,
       "rate_limited",
-      "Daily explanation limit reached.",
+      feature.words.daily,
       secondsUntilUtcMidnight(now),
     );
 
-  const messages = buildMessages(req);
-  const promptTokens = estimateTokens(
-    messages.reduce((n, m) => n + m.content.length, 0),
-  );
-  const reserve = neurons(model, promptTokens, LIMITS.maxOutputTokens);
+  const reserve = neurons(call.model, call.promptTokens, call.maxOutputTokens);
   const budgetKey = `budget:${day}`;
   const spent = await readCounter(kv, budgetKey);
   const cap = positiveInt(env.EXPLAIN_DAILY_CAP, DEFAULT_DAILY_CAP);
-  if (spent + reserve > cap)
-    return fail(503, "paused", "Explanations are paused for today.");
+  if (spent + reserve > cap) return fail(503, "paused", feature.words.paused);
 
   await kv.put(userKey, String(used + 1), { expirationTtl: COUNTER_TTL_S });
 
-  let output: ReturnType<typeof readModelOutput>;
+  let output: unknown;
   try {
-    const options = env.EXPLAIN_GATEWAY
-      ? { gateway: { id: env.EXPLAIN_GATEWAY } }
-      : undefined;
-    output = readModelOutput(
-      await ai.run(model, modelInputs(model, messages), options),
+    const options = {
+      ...(env.EXPLAIN_GATEWAY ? { gateway: { id: env.EXPLAIN_GATEWAY } } : {}),
+      ...(call.session
+        ? { extraHeaders: { "x-session-affinity": call.session } }
+        : {}),
+    };
+    output = await a.ai.run(
+      call.model,
+      call.inputs,
+      Object.keys(options).length ? options : undefined,
     );
   } catch (e) {
     // The account's free allocation ran out (other use, or estimates that
@@ -269,7 +324,7 @@ export async function handleExplain(
       await kv.put(budgetKey, String(Math.max(cap, spent)), {
         expirationTtl: COUNTER_TTL_S,
       });
-      return fail(503, "paused", "Explanations are paused for today.");
+      return fail(503, "paused", feature.words.paused);
     }
     // The call may still have been billed: charge the reservation.
     await kv.put(budgetKey, String(spent + reserve), {
@@ -278,24 +333,82 @@ export async function handleExplain(
     return fail(502, "failed", "The model call failed.");
   }
 
-  const cost = neurons(
-    model,
-    output.inputTokens ?? promptTokens,
-    output.outputTokens ?? estimateTokens(output.text.length),
-  );
+  const used2 = call.usage(output);
+  const cost =
+    reportedNeurons(output) ??
+    neurons(
+      call.model,
+      used2.input ?? call.promptTokens,
+      used2.output ?? call.maxOutputTokens,
+    );
   await kv.put(budgetKey, String(spent + cost), {
     expirationTtl: COUNTER_TTL_S,
   });
-  if (!output.text)
-    return fail(502, "failed", "The model returned no explanation.");
+  return { output };
+}
 
-  await kv.put(key, JSON.stringify({ explanation: output.text, model }), {
+export async function handleExplain(
+  request: Request,
+  env: ExplainEnv,
+  now = Date.now(),
+): Promise<Response> {
+  const feature = EXPLAIN_FEATURE(env);
+  const a = await admit(request, env, feature, LIMITS.maxBodyBytes);
+  if (a instanceof Response) return a;
+  const checked = validateExplainRequest(a.body);
+  if (!checked.ok) return fail(400, "invalid", checked.reason);
+  const req = checked.request;
+
+  const model = env.EXPLAIN_MODEL || DEFAULT_MODEL;
+  const key = await cacheKey(req, model);
+  const hit = await a.kv.get(key);
+  if (hit) {
+    try {
+      const stored = JSON.parse(hit) as { explanation: string; model: string };
+      const res: ExplainResponse = { ...stored, cached: true };
+      return json(200, res);
+    } catch {
+      await a.kv.delete(key);
+    }
+  }
+
+  const messages = buildMessages(req);
+  let text = "";
+  let used: { tokens?: number } = {};
+  const run = await meteredRun(
+    env,
+    a,
+    feature,
+    {
+      model,
+      inputs: modelInputs(model, messages),
+      promptTokens: estimateTokens(
+        messages.reduce((n, m) => n + m.content.length, 0),
+      ),
+      maxOutputTokens: LIMITS.maxOutputTokens,
+      usage: (out) => {
+        const o = readModelOutput(out);
+        text = o.text;
+        used = tokensOf(o);
+        return {
+          input: o.inputTokens,
+          output: o.outputTokens ?? estimateTokens(o.text.length),
+        };
+      },
+    },
+    now,
+  );
+  if (run instanceof Response) return run;
+  if (!text) return fail(502, "failed", "The model returned no explanation.");
+
+  await a.kv.put(key, JSON.stringify({ explanation: text, model }), {
     expirationTtl: CACHE_TTL_S,
   });
   const res: ExplainResponse = {
-    explanation: output.text,
+    explanation: text,
     cached: false,
     model,
+    ...used,
   };
   return json(200, res);
 }

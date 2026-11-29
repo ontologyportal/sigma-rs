@@ -21,6 +21,7 @@ import { useKBStore } from "../stores/kb";
 import { useShellStore } from "../stores/shell";
 import { useTabQuery } from "../composables/useTabQuery";
 import { errMsg } from "../utils/format";
+import { termName } from "../utils/termArticle";
 import {
   acceptCompletion,
   closeParen,
@@ -45,10 +46,20 @@ import { AuditFocus, ManPage as ManPageType, SearchHit } from "sigmakee/sdk";
 const kb = useKBStore();
 const shell = useShellStore();
 const { query, onQuery, str } = useTabQuery(["browse"]);
+/** The encyclopedia layout searches from its own bar, above every page. */
+const pedia = computed(() => shell.effectiveLayout === "pedia");
 
 const q = computed(() => str(query.value.q).trim());
 const sym = computed(() => str(query.value.sym));
 const view = computed(() => str(query.value.view));
+/** In the encyclopedia, the article the searched words would name, when no
+ *  result is it: "Annapolis" finds `City`, which WordNet files it under. */
+const newTerm = computed(() => {
+  const name = termName(q.value);
+  return pedia.value && name && hits.value?.every((h) => h.symbol !== name)
+    ? name
+    : "";
+});
 
 // A symbol opened from the results starts at the top of its page, not at
 // the results' scroll position.
@@ -543,7 +554,11 @@ onActivated(() => {
 </script>
 
 <template>
-  <Card class="search-card" :class="{ pinned: !page && !pageMissing }">
+  <Card
+    v-if="!pedia"
+    class="search-card"
+    :class="{ pinned: !page && !pageMissing }"
+  >
     <form @submit.prevent="onSubmit">
       <label for="q">{{
         mode === "axiom"
@@ -637,6 +652,7 @@ onActivated(() => {
     :symbol="pageMissing || page?.name || ''"
     :view="view"
     @back="backToResults"
+    @changed="openManPage(sym)"
     @update:view="(v) => updateParams({ q, sym, view: v })"
   />
   <template v-else-if="isFormula(q)">
@@ -672,6 +688,13 @@ onActivated(() => {
     >
   </template>
   <template v-else-if="q || sym">
+    <p v-if="newTerm && !searchError" class="create">
+      Create the article
+      <router-link :to="{ name: 'pedia', query: { view: 'new', name: q } }">{{
+        newTerm
+      }}</router-link>
+      for “{{ q }}”.
+    </p>
     <Card v-if="searchError" class="hint"
       >Search failed: {{ searchError }}</Card
     >
@@ -846,6 +869,13 @@ onActivated(() => {
   margin: 6px 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.create {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+.create a {
+  font-weight: 600;
 }
 ol.refs {
   list-style: none;

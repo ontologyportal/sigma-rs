@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import { navigate } from "../../router";
 import { useShellStore } from "../../stores/shell.ts";
 import { esc } from "../../utils/format";
+import { mappingsForWord } from "../../utils/wordnetMappings";
 import Card from "../Card.vue";
 import WordNetEntry from "./WordNetEntry.vue";
 import { SearchHit, WordNetMapping } from "sigmakee/sdk";
@@ -85,29 +86,11 @@ function kindsText(hit: SearchHit): string {
   return hit.sense ? `${kinds} · ${hit.sense}` : kinds;
 }
 
-/** Narrow a symbol's full WordNet mapping list down to the entries a search
- *  query actually matched -- a highly-connected symbol like `Canine` can
- *  carry 50+ mappings, and `DomesticDog` 170+, most of which are irrelevant
- *  to any one query. Matches only a whole lemma in the mapping's word list,
- *  case-insensitively -- "dog" matches the "dog" entry but not "sheep dog" or
- *  "domestic dog" -- so a substring hit inside a longer phrase doesn't drag
- *  in an unrelated mapping. A query that hits none of them (the symbol
- *  surfaced via its documentation or name instead) yields no inline mappings
- *  here -- the full list is still one click away on the man page's WordNet
- *  tab. */
-function relevantWordnet(
-  mappings: WordNetMapping[] | undefined,
-  query: string,
-): WordNetMapping[] {
-  const q = query.trim().toLowerCase();
-  if (!q || !mappings) return [];
-  return mappings.filter((m) =>
-    m.words
-      .toLowerCase()
-      .split(",")
-      .some((w: string) => w.trim() === q),
-  );
-}
+/** A row shows only the WordNet mappings the query named -- `Canine` carries
+ *  50+, `DomesticDog` 170+. A symbol found by its documentation or name
+ *  shows none; the full list is on the man page's WordNet tab. */
+const relevantWordnet = (mappings: WordNetMapping[], query: string) =>
+  mappingsForWord(mappings, query);
 
 /** A click anywhere on a result row opens its symbol -- unless it landed on
  *  a control of the row's own (the rank toggle, a WordNet link) or ended a

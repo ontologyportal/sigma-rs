@@ -23,7 +23,12 @@ const props = defineProps<{
   view?: string;
 }>();
 
-const emit = defineEmits<{ back: []; "update:view": [view: View] }>();
+const emit = defineEmits<{
+  back: [];
+  "update:view": [view: View];
+  /** A statement was edited in place; the page is out of date. */
+  changed: [];
+}>();
 
 const shell = useShellStore();
 const wordnet = useWordNetStore();
@@ -89,7 +94,11 @@ const subtab = computed<View>(() => {
       </div>
       <div v-if="isCompact">
         <ManPageOverview v-show="subtab === 'overview'" :page="page" />
-        <ManPageFormulas v-show="subtab === 'formulas'" :page="page" />
+        <ManPageFormulas
+          v-show="subtab === 'formulas'"
+          :page="page"
+          @changed="emit('changed')"
+        />
         <div v-if="hasWordnet" v-show="subtab === 'wordnet'">
           <p v-if="wordnet.loading" class="hint">Loading WordNet...</p>
           <WordNetEntry v-for="(m, i) in page.wordnet" :key="i" :entry="m" />
@@ -98,7 +107,7 @@ const subtab = computed<View>(() => {
       <div v-else>
         <Row v-show="subtab == 'overview'">
           <Col :span="8">
-            <ManPageFormulas :page="page" />
+            <ManPageFormulas :page="page" @changed="emit('changed')" />
           </Col>
           <Col :span="4">
             <ManPageOverview

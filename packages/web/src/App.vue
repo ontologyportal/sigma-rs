@@ -7,7 +7,11 @@ import {
   ref,
   watch,
 } from "vue";
-import { useRoute, type LocationQuery } from "vue-router";
+import {
+  useRoute,
+  type LocationQuery,
+  type RouteLocationNormalizedLoaded,
+} from "vue-router";
 import LoadingScreen from "./components/LoadingScreen.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import LoginDialog from "./components/LoginDialog.vue";
@@ -16,6 +20,7 @@ import VersionDialog from "./components/VersionDialog.vue";
 import ReleaseHistoryDialog from "./components/ReleaseHistoryDialog.vue";
 import SourcesChangedDialog from "./components/SourcesChangedDialog.vue";
 import TabNav from "./components/TabNav.vue";
+import PinnedRoute from "./components/PinnedRoute.vue";
 import AppHeader from "./components/AppHeader.vue";
 import AppFooter from "./components/AppFooter.vue";
 import { PROMOTE_TABS, TABS } from "./constants";
@@ -50,12 +55,45 @@ const chat = computed(() => shell.effectiveLayout === "chat");
 const ChatTab = defineAsyncComponent(() => import("./views/ChatTab.vue"));
 const openChat = () => router.push({ name: "chat" });
 
-// Entering the chat layout on the home page shows the chat; leaving it on the
-// chat (a route only that layout has) shows Browse.
+/** The encyclopedia layout: its own pages and Browse's articles, editable in
+ *  place, under one search bar that also asks and tells; every other tab
+ *  opens as a sheet over the page last shown. */
+const pedia = computed(() => shell.effectiveLayout === "pedia");
+const PediaSearch = defineAsyncComponent(
+  () => import("./components/pedia/PediaSearch.vue"),
+);
+const PEDIA_PAGES: readonly string[] = ["pedia", "browse"];
+const PEDIA_TOOLS = TABS.filter((t) => !PEDIA_PAGES.includes(t));
+const pediaPage = ref<RouteLocationNormalizedLoaded>(
+  router.resolve({ name: "pedia" }) as RouteLocationNormalizedLoaded,
+);
+watch(
+  () => router.currentRoute.value,
+  (now) => {
+    if (PEDIA_PAGES.includes(String(now.name))) pediaPage.value = now;
+  },
+  { immediate: true },
+);
+const frontPage = computed(
+  () =>
+    pediaPage.value.name === "pedia" &&
+    !Object.keys(pediaPage.value.query).length,
+);
+
+/** The pages only one layout has, which stand in for its home page. */
+const LAYOUT_HOMES: Partial<Record<string, string>> = {
+  chat: "chat",
+  pedia: "pedia",
+};
+
+// Entering the chat or encyclopedia layout on the home page shows its own
+// page; leaving it on that page shows Browse.
 function routeForLayout() {
-  if (chat.value && route.name === "browse" && !Object.keys(route.query).length)
-    void router.replace({ name: "chat" });
-  else if (!chat.value && route.name === "chat")
+  const home = LAYOUT_HOMES[shell.effectiveLayout];
+  const name = String(route.name);
+  if (home && name === "browse" && !Object.keys(route.query).length)
+    void router.replace({ name: home });
+  else if (Object.values(LAYOUT_HOMES).includes(name) && name !== home)
     void router.replace({ name: "browse" });
 }
 
@@ -90,7 +128,7 @@ let evicted: { name: TabName; query: LocationQuery } | null = null;
 watch(
   () => kb.promoting,
   (promoting) => {
-    if (ide.value || chat.value) return;
+    if (ide.value || chat.value || pedia.value) return;
     const current = currentTab.value;
     if (promoting) {
       if (PROMOTE_TABS.includes(current)) {
@@ -114,7 +152,7 @@ function onKeydown(e: KeyboardEvent) {
     (t instanceof HTMLElement && t.isContentEditable);
   if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !typing) {
     e.preventDefault();
-    navigate("browse");
+    if (!pedia.value) navigate("browse");
     shell.requestSearchFocus();
   }
 }
@@ -189,11 +227,21 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="chat">
         <ChatTab />
-        <TabDialog :tabs="TABS" @close="openChat" />
+        <TabDialog sheet :tabs="TABS" @close="openChat" />
+      </template>
+      <template v-else-if="pedia">
+        <PinnedRoute :route="pediaPage">
+          <PediaSearch v-if="!frontPage" />
+          <router-view v-slot="{ Component }" :route="pediaPage">
+            <keep-alive>
+              <component :is="Component" />
+            </keep-alive>
+          </router-view>
+        </PinnedRoute>
+        <TabDialog sheet :tabs="PEDIA_TOOLS" @close="router.push(pediaPage)" />
       </template>
       <template v-else>
         <TabNav />
-
         <router-view v-slot="{ Component }">
           <keep-alive>
             <component :is="Component" />

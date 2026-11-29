@@ -9,6 +9,7 @@ import {
   validateExplainRequest,
   type ExplainKind,
 } from "../api/explain";
+import { ownModel } from "../api/ownModel";
 import { useExplain } from "../composables/useExplain";
 import { fmtSecs } from "../composables/useElapsed";
 import { useAuthStore } from "../stores/auth";
@@ -16,10 +17,10 @@ import { renderMarkdown } from "../utils/markdown";
 import BusyButton from "./BusyButton.vue";
 import Disclosure from "./Disclosure.vue";
 
-/** "Explain with AI" for one proof: asks the deployment's model for a short
- *  English account of an Ask/Tell proof, or of a contradiction plus possible
- *  fixes. Click-driven only, signed-in only, hidden where the deployment has
- *  no model. */
+/** "Explain with AI" for one proof: asks the deployment's model, or the
+ *  user's own, for a short English account of an Ask/Tell proof, or of a
+ *  contradiction plus possible fixes. Click-driven only; the deployment's
+ *  model needs sign-in, and the button is hidden where there is neither. */
 const props = defineProps<{
   kind: ExplainKind;
   steps: AuditStep[];
@@ -28,10 +29,12 @@ const props = defineProps<{
 }>();
 
 const auth = useAuthStore();
-const available = ref(false);
+const siteAvailable = ref(false);
 onMounted(async () => {
-  available.value = await explainAvailable();
+  siteAvailable.value = await explainAvailable();
 });
+const available = computed(() => !!ownModel.value || siteAvailable.value);
+const needsSignIn = computed(() => !ownModel.value && !auth.githubSignedIn);
 
 const request = computed(() =>
   toExplainRequest(props.kind, props.steps, props.query),
@@ -55,7 +58,7 @@ const html = computed(() =>
 );
 
 const title = computed(() => {
-  if (!auth.githubSignedIn) return "Sign in with GitHub to explain proofs";
+  if (needsSignIn.value) return "Sign in with GitHub to explain proofs";
   return props.kind === "contradiction"
     ? "Ask an AI model which axioms conflict, why, and how they might be fixed"
     : "Ask an AI model to explain how this proof reaches the query";
@@ -81,12 +84,12 @@ const errorText = computed(() => {
 });
 
 function onClick() {
-  if (!auth.githubSignedIn) {
+  if (needsSignIn.value) {
     auth.openLoginDialog();
     return;
   }
   void explain(request.value).then(() => {
-    if (error.value?.code === "unavailable") available.value = false;
+    if (error.value?.code === "unavailable") siteAvailable.value = false;
     else if (error.value?.code === "unauthorized") auth.openLoginDialog();
   });
 }
@@ -105,7 +108,7 @@ function onClick() {
         :title="tooLarge || title"
         @click="onClick"
       />
-      <span v-if="!auth.githubSignedIn" class="hint">Sign in to use</span>
+      <span v-if="needsSignIn" class="hint">Sign in to use</span>
       <span v-else-if="tooLarge" class="hint">{{ tooLarge }}</span>
       <span v-if="errorText" class="hint bad" role="alert">{{
         errorText

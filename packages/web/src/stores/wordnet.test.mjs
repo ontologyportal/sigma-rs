@@ -39,32 +39,67 @@ const NOUN = [
   "03100490 06 n 01 car 0 000 | a motor vehicle &%Automobile=",
 ].join("\n");
 
-function fixture({ enabled = true, fetchHook, edits = {}, missing = [] } = {}) {
+function fixture({
+  enabled = true,
+  fetchHook,
+  edits = {},
+  missing = [],
+  cache = {},
+  pinned,
+  native = false,
+} = {}) {
   setActivePinia(createPinia());
   const downloads = [];
   const commands = [];
+  const sent = [];
+  const written = [];
+  const forgotten = [];
+  const reads = [];
   const recorded = [];
   const timers = [];
   const exports = {};
   const imports = {
     "../models/Origin": {
-      GitOrigin: { default: () => ({ kind: "sumo" }) },
+      GitOrigin: {
+        default: () => ({
+          kind: "sumo",
+          rawUrl: (path, ref) => (ref ? `${ref}:${path}` : path),
+        }),
+      },
+    },
+    "./kb": { useKBStore: () => ({ pinnedRef: () => pinned }) },
+    "../services/kb-cache": {
+      readCachedText: async (name) => {
+        reads.push(name);
+        return cache[name] ?? null;
+      },
+      hasCachedText: async (name) => name in cache,
+      writeCachedText: async (name, text) => {
+        written.push(name);
+        cache[name] = text;
+      },
+      cachedFilePath: (name) => `sumo-cache/${name}`,
     },
     "./changes": {
       useChangesStore: () => ({
         readEdit: async (name) => edits[name] ?? null,
+        record: (name) => (name in edits ? { name } : null),
         recordSave: async (name, origin, text, pristine) => {
           recorded.push({ name, origin, text, pristine });
         },
         fetchUpstreamText: async (path) => `upstream ${path}`,
+        forget: async (name) => {
+          forgotten.push(name);
+        },
       }),
     },
     "../utils/wordnetMappings": helpers,
     pinia: { defineStore },
     vue: { toRaw },
     "../services/sigma": {
-      call: async (cmd) => {
+      call: async (cmd, args) => {
         commands.push(cmd);
+        sent.push(args);
         return {};
       },
     },
@@ -79,7 +114,7 @@ function fixture({ enabled = true, fetchHook, edits = {}, missing = [] } = {}) {
       },
     },
     "../constants": {
-      rawUrl: (path) => path,
+      NATIVE_ENGINE: native,
       WORDNET_DIR: "WordNetMappings",
       WORDNET_ENABLED_KEY: "wordnet",
     },
@@ -98,6 +133,10 @@ function fixture({ enabled = true, fetchHook, edits = {}, missing = [] } = {}) {
     store: exports.useWordNetStore(),
     downloads,
     commands,
+    sent,
+    written,
+    forgotten,
+    reads,
     recorded,
     flushTimers,
   };
@@ -246,4 +285,153 @@ test("disabling WordNet during download does not install it afterwards", async (
   assert.equal(store.installed, false);
   assert.equal(store.loading, false);
   assert.deepEqual(commands, ["clearWordNet"]);
+});
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a cached copy is read without downloading, and a download is cached", async () => {
+  const { store, downloads, written } = fixture({
+    cache: { [NOUN_PATH]: "cached noun" },
+  });
+  const payload = await store.fetchPayload();
+  assert.equal(payload.noun, "cached noun");
+  assert.equal(store.pristine["WordNetMappings30-noun.txt"], "cached noun");
+  assert.ok(!downloads.includes(NOUN_PATH));
+  assert.equal(downloads.length, 7);
+  await settle();
+  assert.deepEqual([...written].sort(), [...downloads].sort());
+});
+
+test("WordNet is downloaded at the commit the KB's upstream files are read at", async () => {
+  const { store, downloads } = fixture({ pinned: "abc123" });
+  await store.fetchPayload();
+  assert.equal(downloads.length, 8);
+  assert.ok(downloads.every((url) => url.startsWith("abc123:")));
+});
+
+test("the native engine is named the cached files rather than sent them", async () => {
+  const cached = (name) => `WordNetMappings/${name}`;
+  const cache = Object.fromEntries(
+    [
+      "WordNetMappings30-noun.txt",
+      "WordNetMappings30-verb.txt",
+      "WordNetMappings30-adj.txt",
+      "WordNetMappings30-adv.txt",
+      "index.sense",
+      "noun.exc",
+      "verb.exc",
+    ].map((name) => [cached(name), `${name} text`]),
+  );
+  const { store, sent, flushTimers } = fixture({
+    native: true,
+    cache,
+    edits: { [cached("WordNetMappings30-verb.txt")]: "edited verb" },
+  });
+  await store.install();
+  await settle();
+  const files = JSON.parse(JSON.stringify(sent[0]));
+  assert.deepEqual(files.noun, {
+    file: `sumo-cache/${cached("WordNetMappings30-noun.txt")}`,
+  });
+  assert.deepEqual(files.indexSense, {
+    file: `sumo-cache/${cached("index.sense")}`,
+  });
+  assert.equal(files.verb, "edited verb", "an edit is sent as text");
+  assert.equal(files.exceptions, "noun.exc text\nverb.exc text");
+  assert.equal(files.firstNames, FIRST_NAMES, "downloaded just now: sent");
+
+  await store.applyUpstream(cached("WordNetMappings30-adj.txt"), "new adj");
+  await settle();
+  flushTimers();
+  assert.equal(cache[cached("WordNetMappings30-adj.txt")], "new adj");
+  assert.equal(
+    JSON.stringify(sent[1].adj),
+    JSON.stringify({
+      file: `sumo-cache/${cached("WordNetMappings30-adj.txt")}`,
+    }),
+    "named once its new copy is cached",
+  );
+});
+
+test("an update check's text replaces the loaded copy and retires its edit", async () => {
+  const { store, commands, written, forgotten, flushTimers } = fixture({
+    edits: { [NOUN_PATH]: "edited" },
+  });
+  await store.install();
+  assert.equal(store.sourcePaths().length, 8);
+  assert.equal(store.currentText(NOUN_PATH), "edited");
+  assert.equal(
+    store.currentText("WordNetMappings/index.sense"),
+    "mapping text",
+  );
+
+  await store.applyUpstream(NOUN_PATH, NOUN);
+  await store.applyUpstream("WordNetMappings/noun.exc", "dogs dog");
+  assert.equal(store.fileText(NOUN_PATH), NOUN);
+  assert.equal(store.pristine["WordNetMappings30-noun.txt"], NOUN);
+  assert.deepEqual(forgotten, [NOUN_PATH]);
+  assert.equal(store.payload.exceptions, "dogs dog\nmapping text");
+  assert.equal(
+    store.files.find((f) => f.name === "noun.exc").size,
+    "dogs dog".length,
+  );
+  await settle();
+  assert.ok(written.includes(NOUN_PATH));
+  // The test's timers do not debounce: each update's reload runs.
+  flushTimers();
+  assert.deepEqual(commands, ["loadWordNet", "loadWordNet", "loadWordNet"]);
+});
+
+test("the native engine builds an unedited cached lexicon without the texts being read", async () => {
+  const path = (name) => `WordNetMappings/${name}`;
+  const names = [
+    "WordNetMappings30-noun.txt",
+    "WordNetMappings30-verb.txt",
+    "WordNetMappings30-adj.txt",
+    "WordNetMappings30-adv.txt",
+    "index.sense",
+    "noun.exc",
+    "verb.exc",
+  ];
+  const cache = Object.fromEntries(names.map((n) => [path(n), `${n} text`]));
+  const { store, sent, reads, downloads, commands } = fixture({
+    native: true,
+    cache,
+  });
+  await store.install();
+  assert.equal(store.installed, true);
+  assert.deepEqual(reads, [], "nothing read");
+  assert.deepEqual(downloads, []);
+  assert.equal(store.payload, null);
+  const files = JSON.parse(JSON.stringify(sent[0]));
+  assert.deepEqual(files.noun, { file: `sumo-cache/${path(names[0])}` });
+  assert.deepEqual(files.indexSense, {
+    file: `sumo-cache/${path("index.sense")}`,
+  });
+  assert.deepEqual(files.exceptions, [
+    { file: `sumo-cache/${path("noun.exc")}` },
+    { file: `sumo-cache/${path("verb.exc")}` },
+  ]);
+  assert.equal(files.firstNames, undefined, "not cached: left out");
+
+  // A replaced session gets it again, still unread.
+  await store.reinstall();
+  assert.deepEqual(commands, ["loadWordNet", "loadWordNet"]);
+  assert.deepEqual(reads, []);
+
+  // An edit needs the texts: they are read then.
+  await store
+    .setMappings("WordNetMappings30-noun.txt", 1, "x", [])
+    .catch(() => {});
+  assert.ok(reads.includes(path(names[0])));
+  assert.equal(store.fileText(path(names[0])), `${names[0]} text`);
+});
+
+test("a lexicon whose files are not all cached yet is read and sent as before", async () => {
+  const { store, downloads, written } = fixture({ native: true });
+  await store.install();
+  assert.equal(store.installed, true);
+  assert.equal(downloads.length, 8);
+  assert.notEqual(store.payload, null, "read");
+  assert.equal(written.length, 8, "and cached for next time");
 });

@@ -122,9 +122,9 @@ export const useBootStore = defineStore("boot", {
             /* an unsupported browser: nothing to adopt */
           });
 
-        // A cache hit is a short, fixed sequence (restore, WordNet fetch +
-        // install, cache restored); a miss is one step per saved constituent
-        // plus two for WordNet.
+        // A cache hit is a short, fixed sequence (restore, cache restored); a
+        // miss is one step per saved constituent. The WordNet lexicon loads
+        // once the app is up.
         await useLibraryStore().recoverSavedRepos();
         // The desktop app's project KB, when its config.xml names one,
         // replaces the saved constituents.
@@ -134,17 +134,14 @@ export const useBootStore = defineStore("boot", {
           return null;
         });
         await project.syncSettings(opened?.settings ?? null);
-        this.resetProgress(4);
+        this.resetProgress(2);
         const restored =
           !project.active && (await tryRestore((msg) => this.progress(msg)));
         if (!restored) {
           const files = project.active ? opened!.files : null;
           // A project's KB is read from its folder every boot, never kept.
           if (!files) await startFreshStore();
-          this.resetProgress((files ?? kb.saved).length + 2);
-          this.progress("Fetching WordNet lexicon...");
-          await wordnet.install();
-          this.progress("Loading WordNet lexicon...");
+          this.resetProgress((files ?? kb.saved).length);
           const progress =
             (verb: string) => (name: string, i: number, total: number) =>
               this.progress(`${verb} ${name} (${i}/${total})`);
@@ -160,6 +157,9 @@ export const useBootStore = defineStore("boot", {
           });
 
         this.finished = true;
+        // Search, translation and the WordNet views wait for it themselves
+        // ("Loading WordNet...").
+        void wordnet.install();
         if (import.meta.env.PROD && !NATIVE_ENGINE) {
           this.assetCacheState = "caching";
           void nextTick()

@@ -45,6 +45,10 @@ export const LAYOUT_KEY = "sumoBrowserLayout";
 export const IDE_LAYOUT_KEY = "sumoBrowserIdeLayout";
 /** The chat layout's conversations (stores/chat.ts). */
 export const CHAT_KEY = "sumoBrowserChats";
+/** Statements set aside for terms without articles (stores/wanted.ts). */
+export const WANTED_KEY = "sumoBrowserWantedTerms";
+/** The encyclopedia layout's English / SUO-KIF switch. */
+export const PEDIA_LANGUAGE_KEY = "sumoBrowserPediaLanguage";
 export const SEEN_VERSION_KEY = "sumoBrowserSeenVersion";
 /** The signed-in GitHub avatar as `{ url, data }` (a data URL), so the header
  *  shows it without the network. */
@@ -92,6 +96,7 @@ export const AVAILABLE_LAYOUTS = <const>[
   "classic",
   "ide",
   "chat",
+  "pedia",
 ];
 /** Below this width, "classic" mode's multi-column Row/Col grids (Row
  *  defaults to `wrap: "nowrap"`) and the "ide" layout's side-by-side panes

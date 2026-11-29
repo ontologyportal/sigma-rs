@@ -10,6 +10,7 @@ import {
   SEEN_VERSION_KEY,
   THEME_KEY,
   LAYOUT_KEY,
+  PEDIA_LANGUAGE_KEY,
   AVAILABLE_LAYOUTS,
   NARROW_LAYOUT_QUERY,
   WIDE_LAYOUTS,
@@ -45,6 +46,7 @@ const RELEASE_PAGE_SIZE = 5;
 
 export type Theme = "light" | "dark";
 export type Layout = (typeof AVAILABLE_LAYOUTS)[number];
+export type PediaLanguage = "english" | "kif";
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
@@ -109,6 +111,9 @@ export const useShellStore = defineStore("shell", {
      *  via matchMedia. Drives `effectiveLayout`; never itself written to
      *  localStorage. */
     layoutNarrow: false,
+    /** The encyclopedia layout's switch: the language its search bar reads
+     *  and its articles show statements in. */
+    pediaLanguage: "english" as PediaLanguage,
   }),
   getters: {
     /** Whether "Load more" has anything left to show in the release history. */
@@ -130,9 +135,15 @@ export const useShellStore = defineStore("shell", {
         ? "comfortable"
         : state.layout,
     /** Views stack their side panels into toggles instead of columns: in
-     *  the comfortable layout, and in the IDE layout's panes. */
+     *  the comfortable layout, the IDE layout's panes and the chat, and in
+     *  the encyclopedia layout on narrow screens (its articles are laid out
+     *  in columns like the classic layout's where they fit). */
     isCompact(): boolean {
-      return this.effectiveLayout !== "classic";
+      const layout = this.effectiveLayout;
+      return !(
+        layout === "classic" ||
+        (layout === "pedia" && !this.layoutNarrow)
+      );
     },
   },
   actions: {
@@ -143,6 +154,8 @@ export const useShellStore = defineStore("shell", {
       try {
         savedTheme = localStorage.getItem(THEME_KEY);
         savedLayout = localStorage.getItem(LAYOUT_KEY);
+        if (localStorage.getItem(PEDIA_LANGUAGE_KEY) === "kif")
+          this.pediaLanguage = "kif";
       } catch {
         /* private mode */
       }
@@ -184,6 +197,15 @@ export const useShellStore = defineStore("shell", {
         /* private mode */
       }
       applyTheme(theme);
+    },
+
+    setPediaLanguage(language: PediaLanguage) {
+      this.pediaLanguage = language;
+      try {
+        localStorage.setItem(PEDIA_LANGUAGE_KEY, language);
+      } catch {
+        /* private mode */
+      }
     },
 
     changeLayout(layout: string | null) {

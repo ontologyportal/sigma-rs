@@ -1,18 +1,53 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import CiteRow from "../CiteRow.vue";
+import FormulaEditor from "./FormulaEditor.vue";
 import { ManPage, ManPageRef } from "sigmakee/sdk";
+import { useKBStore } from "../../stores/kb";
+import { useShellStore } from "../../stores/shell";
+import { definitionSite } from "../../utils/chat";
 
 const props = defineProps<{
   /** The worker's `manpage` payload; `references` lists every formula the symbol occurs in. */
   page: ManPage;
 }>();
+const emit = defineEmits<{
+  /** A statement was edited, deleted or added. */
+  changed: [];
+}>();
+
+const kb = useKBStore();
+const shell = useShellStore();
+
+/** The encyclopedia layout edits statements in place, and shows them in the
+ *  language its switch picks. */
+const editable = computed(() => shell.effectiveLayout === "pedia");
+const kifOnly = computed(() => editable.value && shell.pediaLanguage === "kif");
+/** The row being edited (its key), "new" while adding, else null. */
+const editing = ref<string | null>(null);
+const rowKey = (r: ManPageRef, i: number) => `${r.file}:${r.line}:${i}`;
+const canEdit = (r: ManPageRef) =>
+  editable.value && !!r.line && !!r.file && !!kb.byFile(r.file);
+/** Where a new statement goes: after the term's definition, else at the end
+ *  of the first file. */
+const site = computed(() => definitionSite(props.page.references));
+const addFile = computed(
+  () => site.value?.file ?? kb.constituents[0]?.file ?? "",
+);
+
+function edited() {
+  editing.value = null;
+  emit("changed");
+}
 
 const filter = ref("");
+// Another term starts fresh; a reload of this one (after a save) keeps the
+// filter and any open editor.
 watch(
-  () => props.page,
+  () => props.page.name,
   () => {
     filter.value = "";
+    editing.value = null;
   },
 );
 
@@ -149,18 +184,57 @@ const shownRefs = computed(() =>
         </select></label
       >
       <ol v-if="shownRefs.length" class="refs">
-        <CiteRow
-          v-for="(r, i) in shownRefs"
-          :class="{ 'doc-ref': r.kind === 'doc' }"
-          :key="`${r.file}:${r.line}:${i}`"
-          :kif="r.kif"
-          :file="r.file"
-          :line="r.line"
-          :focus-symbol="page.name"
-        />
+        <template v-for="(r, i) in shownRefs" :key="rowKey(r, i)">
+          <li v-if="editing === rowKey(r, i)">
+            <FormulaEditor
+              :file="r.file!"
+              :line="r.line"
+              @done="edited"
+              @cancel="editing = null"
+            />
+          </li>
+          <CiteRow
+            v-else
+            :class="{ 'doc-ref': r.kind === 'doc' }"
+            :kif="r.kif"
+            :file="r.file"
+            :line="r.line"
+            :focus-symbol="page.name"
+            :paraphrase="!kifOnly"
+            :nl-first="editable && !kifOnly"
+          >
+            <template v-if="canEdit(r)" #actions>
+              <button
+                type="button"
+                class="btn ghost small"
+                :aria-label="`Edit the statement at line ${r.line}`"
+                @click="editing = rowKey(r, i)"
+              >
+                Edit
+              </button>
+            </template>
+          </CiteRow>
+        </template>
       </ol>
       <span v-else class="hint">no formulas match this filter</span>
     </template>
+    <div v-if="editable && addFile" class="add">
+      <FormulaEditor
+        v-if="editing === 'new'"
+        :file="addFile"
+        :after="site?.line"
+        @done="edited"
+        @cancel="editing = null"
+      />
+      <button
+        v-else
+        type="button"
+        class="btn ghost small"
+        @click="editing = 'new'"
+      >
+        + Add a statement
+      </button>
+    </div>
   </div>
 </template>
 
@@ -201,6 +275,9 @@ ol.refs li {
 }
 ol.refs li:last-child {
   border-bottom: none;
+}
+.add {
+  margin-top: 10px;
 }
 :deep(.doc-ref .ref-kif) {
   box-sizing: border-box;

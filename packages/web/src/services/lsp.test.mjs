@@ -141,3 +141,13 @@ test("empty buffers replace diagnostics for the previous text", async () => {
   assert.equal((await f.lspSyncDocument("test.kif", "")).length, 0);
   assert.equal(f.lspSyncedText("test.kif"), "");
 });
+
+test("replacing a file that is not open sends the new text as a change", async () => {
+  const f = fixture();
+  await f.lspSyncDocument("other.kif", "open elsewhere");
+  await f.lspReplaceDocument("test.kif", "(old)", "(new)");
+  assert.deepEqual([...f.edits], ["(new)"]);
+  assert.equal(f.lspSyncedText("test.kif"), "(new)");
+  await f.lspReplaceDocument("test.kif", "(new)", "(newer)");
+  assert.deepEqual([...f.edits], ["(new)", "(newer)"]);
+});

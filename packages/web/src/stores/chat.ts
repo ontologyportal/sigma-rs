@@ -8,7 +8,13 @@
 
 import { defineStore } from "pinia";
 import { shallowReactive } from "vue";
-import type { AskResult } from "sigmakee/sdk";
+import type { AskResult, CeltChoice } from "sigmakee/sdk";
+import type {
+  DefineConversation,
+  DefineEntry,
+  TranscriptItem,
+} from "../composables/useDefineAgent";
+import type { TermDraft } from "../utils/termArticle";
 import { CHAT_KEY, type TabName } from "../constants";
 
 /** A told formula added to a KB file: where, so it can be taken out again. */
@@ -25,14 +31,57 @@ export type ChatMessage = { id: string } & (
       kind: "note";
       text: string;
       error?: boolean;
+      /** Shown as a rule across the log, as a conversation's turns are. */
+      rule?: boolean;
+      /** Words with no term, offered to be defined; `sentence` is what they
+       *  were said in, read again once they have an article. */
+      offer?: { words: string; sentence?: string };
       /** A tab the note links to, e.g. the editor it opened. */
       open?: { tab: TabName; query?: Record<string, string>; label: string };
+      /** The definition whose AI transcript the note links to. */
+      transcript?: string;
     }
   | { kind: "term"; symbol: string }
   /** A formula told to the chat; `added` once it is written into the KB. */
   | { kind: "told"; kif: string; english?: string; added?: AddedTo }
-  /** A question; `status` is the prover's answer once there is one. */
-  | { kind: "ask"; query: string; english?: string; status?: string }
+  /** A question; `status` is the prover's answer once there is one;
+   *  `with` is proved from as well, such as an article being written. */
+  | {
+      kind: "ask";
+      query: string;
+      english?: string;
+      status?: string;
+      with?: string;
+    }
+  /** A term being defined in the chat, as its article's draft. `parent` is
+   *  the definition it was started from, for the missing term `term` in its
+   *  statements; `sentence` is read again once the article exists. */
+  | {
+      kind: "define";
+      draft: TermDraft;
+      status: "open" | "created" | "stopped";
+      parent?: string;
+      term?: string;
+      sentence?: string;
+      /** Its AI helper's transcript, across every conversation. */
+      transcript?: TranscriptItem[];
+      /** Its AI helper's conversation, carried on when the app restarts. */
+      ai?: DefineConversation;
+      /** Its AI helper was answering when last seen, so the chat has yet
+       *  to say it stopped. */
+      connected?: boolean;
+    }
+  /** One entry of a definition's AI dialogue. */
+  | { kind: "defineAi"; define: string; entry: DefineEntry }
+  /** A statement read into a definition's draft, with the terms its words
+   *  were read as. */
+  | {
+      kind: "drafted";
+      define: string;
+      text: string;
+      kif: string;
+      choices: CeltChoice[];
+    }
 );
 
 /** A message as posted, before it is given an id. */

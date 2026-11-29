@@ -2,7 +2,7 @@
 /** A chat's question card: proves the query against the chat's context as
  *  Ask/Tell would (its prover settings, Stop, the proof and its AI
  *  explanation), as soon as it is asked. */
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import BusyButton from "../BusyButton.vue";
 import Card from "../Card.vue";
 import ProofView from "../ProofView.vue";
@@ -42,7 +42,7 @@ async function prove() {
     const config = prover.config("ask");
     limitSecs.value = config.timeLimitSecs ?? 0;
     const { result: r } = await call("prove", {
-      assertions: chat.active.context.join("\n"),
+      assertions: [...chat.active.context, props.message.with ?? ""].join("\n"),
       query: props.message.query,
       config,
       session: "chat",
@@ -71,9 +71,12 @@ async function stop() {
   }
 }
 
-onMounted(() => {
-  if (!props.message.status && !kb.promoting) void prove();
-});
+/** Prove a new question as soon as the KB is usable. */
+function autoProve() {
+  if (!props.message.status && !kb.promoting && !proving.value) void prove();
+}
+onMounted(autoProve);
+watch(() => kb.promoting, autoProve);
 </script>
 
 <template>

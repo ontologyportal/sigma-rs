@@ -28,6 +28,8 @@ const props = withDefaults(
     focusSymbol?: string;
     /** Show the formula's English paraphrase beside (or under) it. */
     paraphrase?: boolean;
+    /** Lead with the paraphrase, the formula folded away under it. */
+    nlFirst?: boolean;
   }>(),
   { paraphrase: true },
 );
@@ -91,7 +93,12 @@ function onToggle(e: Event) {
 }
 
 const isVisible = computed(
-  () => props.paraphrase && (!isCompact.value || isOpen.value),
+  () => props.paraphrase && (props.nlFirst || !isCompact.value || isOpen.value),
+);
+
+/** Nothing to read in English, so the formula is shown instead. */
+const noNl = computed(
+  () => nlError.value || nlText.value === "no paraphrase available",
 );
 
 watch(
@@ -121,6 +128,22 @@ watch(
       <pre class="ref-kif" v-html="highlighted"></pre>
       <div v-if="file" class="ref-meta">
         <SourceLoc :file="file" :line="line" />
+        <slot name="actions" />
+      </div>
+    </div>
+    <div v-else-if="nlFirst" class="nl-first">
+      <div v-if="$slots.header" class="hint"><slot name="header" /></div>
+      <pre v-if="noNl" class="ref-kif" v-html="highlighted"></pre>
+      <template v-else>
+        <p class="nl-main">{{ nlText }}</p>
+        <details class="kif-src">
+          <summary>SUO-KIF</summary>
+          <pre class="ref-kif" v-html="highlighted"></pre>
+        </details>
+      </template>
+      <div v-if="file || $slots.actions" class="ref-meta">
+        <SourceLoc v-if="file" :file="file" :line="line" />
+        <slot name="actions" />
       </div>
     </div>
     <div v-else-if="isCompact">
@@ -133,6 +156,7 @@ watch(
       </details>
       <div v-if="file" class="ref-meta">
         <SourceLoc :file="file" :line="line" />
+        <slot name="actions" />
       </div>
     </div>
     <div v-else>
@@ -142,6 +166,7 @@ watch(
           <pre class="ref-kif" v-html="highlighted"></pre>
           <div v-if="file" class="ref-meta">
             <SourceLoc :file="file" :line="line" />
+            <slot name="actions" />
           </div>
         </Col>
         <Col :span="5" class="cite" justify-content="center">
@@ -149,6 +174,7 @@ watch(
         </Col>
       </Row>
     </div>
+    <slot name="footer" />
   </li>
 </template>
 
@@ -176,6 +202,20 @@ details.cite > .nl {
   color: var(--muted);
   font-style: italic;
 }
+.nl-main {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kif-src > summary {
+  width: fit-content;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.kif-src > .ref-kif {
+  margin-top: 4px;
+}
 .ref-kif {
   margin: 0;
   font-family: var(--mono);
@@ -196,5 +236,7 @@ details.cite > .nl {
 .split-cite .cite {
   margin-left: 25px;
   color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 </style>

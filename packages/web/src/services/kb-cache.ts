@@ -38,7 +38,7 @@ import { GitOrigin, originId, parseOrigin } from "../models/Origin";
 import { useBootStore } from "../stores/boot";
 import { useKBStore } from "../stores/kb";
 import { useChangesStore, opfsSafeName } from "../stores/changes";
-import { useWordNetStore } from "../stores/wordnet";
+import { forgetCachedCopies } from "../stores/wordnet";
 
 const SUMO_CACHE_DIR = "sumo-cache";
 const SUMO_CACHE_META = "meta.json";
@@ -182,12 +182,6 @@ export async function tryRestore(
     // The metadata can outlive the store it describes (a restored backup, a
     // store emptied for a rebuild that never finished).
     if (files === 0) return false;
-    // The store covers the KB itself, not the lexicon (a separate sidecar,
-    // never part of the store), so it's fetched fresh here too.
-    onProgress("Fetching WordNet lexicon...");
-    await useWordNetStore().install();
-    onProgress("Loading WordNet lexicon...");
-
     const built: Constituent[] = [];
     for (const { name, origin: json } of kb.saved) {
       const origin = parseOrigin(json, name);
@@ -237,6 +231,25 @@ export async function readCachedText(name: string): Promise<string | null> {
     return null;
   }
 }
+
+/** Whether a copy of upstream file `name` is kept, without reading it. */
+export async function hasCachedText(name: string): Promise<boolean> {
+  try {
+    await (await getSumoCacheDir()).getFileHandle(opfsSafeName(name));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Keep `text` as the copy of upstream file `name` (`readCachedText`'s). */
+export async function writeCachedText(name: string, text: string) {
+  await writeOpfsFile(await getSumoCacheDir(), opfsSafeName(name), text);
+}
+
+/** Where `writeCachedText` keeps `name`, among the native app's files. */
+export const cachedFilePath = (name: string) =>
+  `${SUMO_CACHE_DIR}/${opfsSafeName(name)}`;
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let saveScheduled = false;
@@ -341,4 +354,5 @@ export async function clearCache(): Promise<void> {
     // Nothing cached yet is not a failure -- either way the cache is now clear.
   }
   cachedText.clear();
+  forgetCachedCopies();
 }

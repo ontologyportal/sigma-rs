@@ -68,6 +68,19 @@ const formatString = computed(
 
 <template>
   <div class="overview">
+    <!-- CORS mode: the deploy's COEP blocks no-cors cross-origin images. -->
+    <div v-if="page.external_images.length" class="field images">
+      <img
+        v-for="url in page.external_images"
+        :key="url"
+        :src="url"
+        :alt="`Image of ${page.name}`"
+        loading="lazy"
+        crossorigin="anonymous"
+        referrerpolicy="no-referrer"
+        @error="(e) => ((e.target as HTMLElement).hidden = true)"
+      />
+    </div>
     <div class="field">
       <div class="field-head">
         <h3>Taxonomy</h3>
@@ -155,6 +168,21 @@ const formatString = computed(
 }
 .field .val {
   font-size: 14px;
+}
+.images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 760px) {
+  .images {
+    justify-content: center;
+  }
+}
+.images img {
+  max-width: 100%;
+  max-height: 220px;
+  border-radius: 8px;
 }
 .field-head {
   display: flex;

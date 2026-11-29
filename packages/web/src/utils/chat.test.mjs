@@ -75,6 +75,10 @@ test("symbolsOf skips the relation, variables, strings and numbers", () => {
     symbolsOf("(=> (instance ?X ToyDog) (lessThan (WeightFn ?X) 10))"),
     ["ToyDog", "WeightFn", "instance", "lessThan"],
   );
+  assert.deepEqual(symbolsOf("(equal (PopulationFn Monterey) 30000)", true), [
+    "PopulationFn",
+    "Monterey",
+  ]);
 });
 
 test("definitionSite finds where a term is placed in the taxonomy", () => {
@@ -97,6 +101,55 @@ test("definitionSite finds where a term is placed in the taxonomy", () => {
   assert.equal(definitionSite([]), null);
 });
 
+test("a formula followed by a question mark is asked", () => {
+  assert.deepEqual(parseChatInput("(instance Rex Animal)?"), {
+    cmd: "ask",
+    arg: "(instance Rex Animal)",
+  });
+  assert.deepEqual(parseChatInput(" (instance Rex Animal) ? "), {
+    cmd: "ask",
+    arg: "(instance Rex Animal)",
+  });
+});
+
+test("formulaSpan finds a formula's extent past strings and comments", () => {
+  const text = [
+    "; header (not a formula",
+    "(subclass A B)",
+    "(documentation A EnglishLanguage",
+    '  "Has ) and ( and \\" inside.") ; trailing (',
+    "  (=> ; comment with )",
+    "    (instance ?X A) (instance ?X B))",
+  ].join("\n");
+  const at = (line) => {
+    const s = chat.formulaSpan(text, line);
+    return s && text.slice(s.start, s.end);
+  };
+  assert.equal(at(2), "(subclass A B)");
+  assert.equal(
+    at(3),
+    '(documentation A EnglishLanguage\n  "Has ) and ( and \\" inside.")',
+  );
+  assert.equal(
+    at(5),
+    "(=> ; comment with )\n    (instance ?X A) (instance ?X B))",
+  );
+  assert.equal(at(1), null);
+  assert.equal(at(99), null);
+  assert.equal(chat.formulaSpan("(open (never closed)", 1), null);
+});
+
+test("replaceSpan edits a formula, or deletes it with its emptied line", () => {
+  const text = "(a)\n  (b x)\n(c) (d)";
+  const b = chat.formulaSpan(text, 2);
+  assert.equal(chat.replaceSpan(text, b, "(b y)"), "(a)\n  (b y)\n(c) (d)");
+  assert.equal(chat.replaceSpan(text, b, ""), "(a)\n(c) (d)");
+  const c = chat.formulaSpan(text, 3);
+  assert.equal(chat.replaceSpan(text, c, ""), "(a)\n  (b x)\n (d)");
+  const last = "(a)\n(z)";
+  assert.equal(chat.replaceSpan(last, chat.formulaSpan(last, 2), ""), "(a)\n");
+});
+
 test("insertLine and removeLine round-trip, even after the file moves", () => {
   const text = "(a)\n(b)\n(c)";
   const added = insertLine(text, 2, "(new)");
@@ -105,4 +158,20 @@ test("insertLine and removeLine round-trip, even after the file moves", () => {
   assert.equal(removeLine("(z)\n" + added, 3, "(new)"), "(z)\n" + text);
   assert.equal(removeLine(text, 3, "(new)"), null);
   assert.equal(insertLine("(a)", 99, "(new)"), "(a)\n(new)");
+});
+
+test("symbolsOf can keep the relation", () => {
+  assert.deepEqual(symbolsOf("(capitalCity Annapolis Maryland)", true), [
+    "Annapolis",
+    "Maryland",
+    "capitalCity",
+  ]);
+});
+
+test("/define takes the words to name the term by", () => {
+  assert.deepEqual(parseChatInput("/define toy dog"), {
+    cmd: "define",
+    arg: "toy dog",
+  });
+  assert.deepEqual(parseChatInput("/define"), { cmd: "define", arg: "" });
 });

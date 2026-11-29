@@ -301,6 +301,7 @@ export const handlers = {
     pos?: string;
     offset?: number;
     limit?: number;
+    exact?: boolean;
   }): { senses: Capped<WordNetSense> } {
     return { senses: active().wordnetSenses(query, opts) };
   },
@@ -505,10 +506,18 @@ export const handlers = {
     return { text: active().renderNl(kif, language, genericVars) };
   },
 
-  translateCelt({ text, options }: { text: string; options?: CeltOptions }): {
+  translateCelt({
+    text,
+    options,
+    context,
+  }: {
+    text: string;
+    options?: CeltOptions;
+    context?: string;
+  }): {
     translation: CeltTranslation;
   } {
-    return { translation: active().translateCelt(text, options) };
+    return { translation: active().translateCelt(text, options, context) };
   },
 
   prove({

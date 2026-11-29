@@ -87,6 +87,19 @@ function nativeEngine(): Plugin {
   };
 }
 
+/** The app's pages do not zoom, as its native screens don't; the site's
+ *  stay zoomable. */
+function fixedScale(): Plugin {
+  return {
+    name: "sigma-fixed-scale",
+    transformIndexHtml: (html) =>
+      html.replace(
+        "initial-scale=1,",
+        "initial-scale=1, maximum-scale=1, user-scalable=no,",
+      ),
+  };
+}
+
 /** The browser-only prover builds and Pages headers stay out of the
  *  desktop bundle: the app runs Vampire and E natively. */
 function pruneBrowserOnly(outDir: string): Plugin {
@@ -128,7 +141,7 @@ export default defineConfig(({ mode }) => ({
 
   plugins:
     mode === DESKTOP
-      ? [vue(), nativeEngine(), pruneBrowserOnly("dist-desktop")]
+      ? [vue(), nativeEngine(), fixedScale(), pruneBrowserOnly("dist-desktop")]
       : [vue(), assetCache()],
 
   build: mode === DESKTOP ? { outDir: "dist-desktop" } : {},

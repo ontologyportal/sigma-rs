@@ -28,6 +28,17 @@ export interface ExplainResponse {
   explanation: string;
   cached: boolean;
   model: string;
+  /** Tokens the call took, input and output, when the model reported them;
+   *  absent from a cached explanation. */
+  tokens?: number;
+}
+
+/** `{tokens}` for a reply's reported usage, or nothing when it reported none. */
+export function tokensOf(o: { inputTokens?: number; outputTokens?: number }): {
+  tokens?: number;
+} {
+  const n = (o.inputTokens ?? 0) + (o.outputTokens ?? 0);
+  return n > 0 ? { tokens: n } : {};
 }
 
 /** What GET /api/explain reports, so the client can hide the button when
@@ -460,6 +471,8 @@ export const NEURONS_PER_M: Record<string, [number, number]> = {
   "@cf/zai-org/glm-4.7-flash": [5500, 36400],
   "@cf/zai-org/glm-5.3-flash": [13636, 45455],
   "@cf/zai-org/glm-5.3": [127273, 400000],
+  // $0.30 / $1.20 per M tokens (read 2026-11-27); needs a paid billing method.
+  "@cf/deepseek-ai/deepseek-v4.1-flash-1017": [27273, 109091],
 };
 
 /** Rates charged against the budget for a model missing from the table:
@@ -511,6 +524,15 @@ export function neurons(
 ): number {
   const [i, o] = NEURONS_PER_M[model] ?? UNKNOWN_MODEL_RATES;
   return Math.ceil((inputTokens * i + outputTokens * o) / 1e6);
+}
+
+/** The neurons Workers AI says a call cost (`usage.neurons`), which counts
+ *  prompt-cache hits at their lower rate; undefined when not reported. */
+export function reportedNeurons(out: unknown): number | undefined {
+  const n = (out as { usage?: { neurons?: unknown } } | null)?.usage?.neurons;
+  return typeof n === "number" && Number.isFinite(n) && n >= 0
+    ? Math.ceil(n)
+    : undefined;
 }
 
 /** Upper-bound token count for a prompt of `chars` characters. KIF tokenizes

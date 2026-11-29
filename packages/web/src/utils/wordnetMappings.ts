@@ -65,6 +65,23 @@ export function parseAnchors(text: string): Anchor[] {
   }));
 }
 
+/** The mappings among `mappings` whose synset lists `word` as one of its
+ *  words, whole and case-insensitively: "dog" matches the "dog" entry but
+ *  not "sheep dog". */
+export function mappingsForWord<T extends { words: string }>(
+  mappings: readonly T[] | undefined,
+  word: string,
+): T[] {
+  const w = word.trim().toLowerCase();
+  if (!w || !mappings) return [];
+  return mappings.filter((m) =>
+    m.words
+      .toLowerCase()
+      .split(",")
+      .some((x) => x.trim() === w),
+  );
+}
+
 /** `"<offset>-<pos>"` for a synset record (satellites fold into `a`, as in
  *  `WordNetSense.id`), else null. */
 export function synsetKey(line: string): string | null {

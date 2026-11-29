@@ -5,6 +5,7 @@ import BaseDialog from "./BaseDialog.vue";
 import ProviderIcon from "./ProviderIcon.vue";
 import TabNav from "./TabNav.vue";
 import ChatList from "./chat/ChatList.vue";
+import PediaHistory from "./pedia/PediaHistory.vue";
 import { TAB_GROUPS } from "../constants";
 import { revisit } from "../router";
 import { useAuthStore } from "../stores/auth";
@@ -16,13 +17,16 @@ import { IDE_KEYS } from "../utils/ideLayout";
  *  actions). Phone-sized, and in the chat layout: an app bar -- a menu
  *  button opening a side sheet with the sections, bug report and settings;
  *  the logo and the section's name; and the account as an avatar, or a Sign
- *  in button. In the chat layout the sheet lists the chats instead, with the
- *  sections folded under Tools. */
+ *  in button. In the chat layout the sheet lists the chats instead, and in the
+ *  encyclopedia layout the recent searches, with the sections folded under
+ *  Tools; those two layouts, which have no tab strip, open it at every width. */
 
 const shell = useShellStore();
 const auth = useAuthStore();
 const ide = computed(() => shell.effectiveLayout === "ide");
 const chat = computed(() => shell.effectiveLayout === "chat");
+/** The encyclopedia layout, which keeps its tabs in the side sheet. */
+const pedia = computed(() => shell.effectiveLayout === "pedia");
 /** The IDE and chat layouts' thin app bar, without the tagline. */
 const bar = computed(() => ide.value || chat.value);
 const logoSrc = computed(
@@ -31,9 +35,10 @@ const logoSrc = computed(
 );
 
 const route = useRoute();
-/** The app bar's title away from Browse, where the brand names the page. */
+/** The app bar's title away from Browse, where the brand names the page.
+ *  The encyclopedia's tools open in a sheet that names them itself. */
 const section = computed(() =>
-  route.name === "browse"
+  route.name === "browse" || pedia.value
     ? null
     : (TAB_GROUPS.flatMap((g) => g.tabs).find(
         ([name]) => name === route.name,
@@ -103,7 +108,7 @@ onBeforeUnmount(() => {
       <circle cx="12" cy="12" r="3" />
     </symbol>
   </svg>
-  <header :class="{ 'app-bar': bar, chat, scrolled }">
+  <header :class="{ 'app-bar': bar, sheet: chat || pedia, scrolled }">
     <button
       v-if="!ide"
       class="nav-toggle"
@@ -124,7 +129,7 @@ onBeforeUnmount(() => {
       </svg>
     </button>
     <router-link
-      :to="{ name: chat ? 'chat' : 'browse' }"
+      :to="{ name: chat ? 'chat' : pedia ? 'pedia' : 'browse' }"
       class="brand"
       aria-label="Go to home page"
     >
@@ -272,8 +277,9 @@ onBeforeUnmount(() => {
       </button>
     </template>
     <TabNav variant="sheet" @navigate="navOpen = false">
-      <template v-if="chat" #sections>
-        <ChatList @pick="navOpen = false" />
+      <template v-if="chat || pedia" #sections>
+        <ChatList v-if="chat" @pick="navOpen = false" />
+        <PediaHistory v-else @pick="navOpen = false" />
         <details class="sheet-tools">
           <summary>Tools</summary>
           <TabNav variant="sheet" @navigate="navOpen = false" />
@@ -420,7 +426,7 @@ header {
 .nav-toggle:active {
   background: color-mix(in srgb, var(--fg) 7%, transparent);
 }
-header.chat .nav-toggle {
+header.sheet .nav-toggle {
   display: grid;
 }
 

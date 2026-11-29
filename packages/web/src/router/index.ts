@@ -80,6 +80,13 @@ export const router = createRouter({
       path: "/chat",
       component: () => import("../views/ChatTab.vue"),
     },
+    // The encyclopedia layout's front page and ask/tell results; not a tab
+    // either.
+    {
+      name: "pedia",
+      path: "/pedia",
+      component: () => import("../views/PediaTab.vue"),
+    },
     { path: "/:pathMatch(.*)*", redirect: { name: "browse" } },
   ],
 });

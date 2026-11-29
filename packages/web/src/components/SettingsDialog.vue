@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import AppFooter from "./AppFooter.vue";
 import BaseDialog from "./BaseDialog.vue";
 import GitLabLogin from "./GitLabLogin.vue";
+import OwnModelSettings from "./OwnModelSettings.vue";
 import { clearCache } from "../services/kb-cache";
 import { downloadBackup } from "../services/backup";
 import { useKBStore } from "../stores/kb";
@@ -36,7 +37,11 @@ function onThemeChange(e: Event) {
 }
 
 const layoutLabel = (l: string) =>
-  l === "ide" ? "IDE" : l[0].toUpperCase() + l.slice(1);
+  l === "ide"
+    ? "IDE"
+    : l === "pedia"
+      ? "Encyclopedia"
+      : l[0].toUpperCase() + l.slice(1);
 
 const languageOptions = computed(() =>
   kb.languages.length
@@ -255,6 +260,10 @@ async function onBackup() {
         </template>
       </dl>
     </fieldset>
+    <fieldset class="ai-model">
+      <legend>AI model</legend>
+      <OwnModelSettings v-if="shell.settingsOpen" />
+    </fieldset>
     <fieldset class="external-provider">
       <legend>Sign in with an external provider</legend>
       <GitLabLogin
@@ -335,6 +344,7 @@ async function onBackup() {
   margin: -10px 0 18px;
   font-size: 12px;
 }
+.ai-model,
 .external-provider,
 .keyboard,
 .project {
@@ -344,6 +354,7 @@ async function onBackup() {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+.ai-model legend,
 .external-provider legend,
 .keyboard legend,
 .project legend {
