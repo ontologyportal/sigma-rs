@@ -37,7 +37,7 @@ use crate::syntactic::SyntacticLayer;
 use crate::types::{Element, SentenceId, SymbolId};
 
 /// Structural facts of one stored sentence/term (see module docs).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TermFacts {
     /// No variable anywhere in the tree.
     pub(crate) ground: bool,

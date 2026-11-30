@@ -180,6 +180,7 @@ mod tests {
                 text: "human".to_string(),
             }],
             format: vec![],
+            external_images: Vec::new(),
             parents: vec![ParentEdge {
                 relation: "subclass".to_string(),
                 parent: "Hominid".to_string(),
@@ -240,6 +241,7 @@ mod tests {
                 language: "EnglishLanguage".to_string(),
                 text: "%1 is a subclass of %2".to_string(),
             }],
+            external_images: Vec::new(),
             parents: vec![],
             children: Vec::new(),
             arity: Some(2),
@@ -287,6 +289,7 @@ mod tests {
             documentation: vec![],
             term_format: vec![],
             format: vec![],
+            external_images: Vec::new(),
             parents: vec![],
             children: Vec::new(),
             arity: None,

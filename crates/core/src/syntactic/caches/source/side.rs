@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 
+use crate::cache::EntryCache;
 use crate::types::FileOrigin;
 use crate::Span;
 
@@ -29,7 +30,7 @@ pub(crate) struct SourceSide {
     /// Every occurrence's span, keyed by fingerprint.  `len()` is the cross-source
     /// reference count.  A formula is gone from the KB exactly when its set
     /// becomes empty.
-    pub(super) references: DashMap<u64, HashSet<Span>>,
+    pub(super) references: EntryCache<u64, HashSet<Span>>,
     /// Session → the source keys ingested under it.  A session is an eviction
     /// group over sources; `flush_session` reconciles each of these sources to
     /// empty.
@@ -45,6 +46,14 @@ pub(crate) struct SourceSide {
     /// until the caller commits (`accept_kif_update`) or keeps them
     /// (`reject_kif_update`).  Only promoted axioms land here.
     pub(super) recycle: DashMap<String, HashSet<u64>>,
+    /// Per-source, the fingerprints an unfinished batched ingest has newly
+    /// referenced.  Persisted with every batch and cleared when the ingest
+    /// finishes, so a source still listed when a store is opened was
+    /// interrupted mid-load and its additions must be retracted.
+    pub(super) pending: DashMap<String, HashSet<u64>>,
+    /// Per-source, every fingerprint a batched ingest in progress has seen so
+    /// far: the membership it will have when finished.  Not persisted.
+    pub(super) loading: DashMap<String, HashSet<u64>>,
 }
 
 impl SourceSide {
@@ -68,6 +77,41 @@ impl SourceSide {
             .get(session)
             .map(|s| s.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// Whether a source of `session` references fingerprint `fp`.
+    pub(crate) fn session_references(&self, session: &str, fp: u64) -> bool {
+        let Some(sources) = self.session_sources.get(session) else {
+            return false;
+        };
+        self.references
+            .get(&fp)
+            .is_some_and(|refs| refs.iter().any(|sp| sources.contains(&*sp.file)))
+    }
+
+    /// A copy of the set of fingerprints a source currently contributes.
+    pub(super) fn membership_of(&self, source_key: &str) -> HashSet<u64> {
+        self.file_hashes
+            .get(source_key)
+            .map(|r| r.value().clone())
+            .unwrap_or_default()
+    }
+
+    /// The sources left unfinished by an interrupted batched ingest, each with
+    /// the fingerprints it had newly referenced.
+    #[cfg_attr(not(feature = "persist"), allow(dead_code))]
+    pub(crate) fn unfinished(&self) -> Vec<(String, Vec<u64>)> {
+        self.pending
+            .iter()
+            .map(|e| (e.key().clone(), e.value().iter().copied().collect()))
+            .collect()
+    }
+
+    /// Forget `source_key`'s unfinished-ingest record.
+    #[cfg_attr(not(feature = "persist"), allow(dead_code))]
+    pub(crate) fn clear_unfinished(&self, source_key: &str) {
+        self.pending.remove(source_key);
+        self.loading.remove(source_key);
     }
 
     /// The fingerprints a source currently contributes (its `file_hashes` set).
@@ -144,17 +188,22 @@ impl SourceSide {
         if let Some(mut set) = self.file_hashes.get_mut(source_key) {
             set.remove(&fp);
         }
-        let now_empty = match self.references.get_mut(&fp) {
-            Some(mut refs) => {
-                refs.retain(|sp| sp.file.as_str() != source_key);
-                refs.is_empty()
-            }
-            None => false,
-        };
+        self.retract_span(source_key, fp).unwrap_or(false)
+    }
+
+    /// Remove `source_key`'s span from `fp`'s reference set, dropping the set
+    /// once it is empty.  `None` if `fp` has no reference set; otherwise
+    /// whether the last reference just went.
+    pub(super) fn retract_span(&self, source_key: &str, fp: u64) -> Option<bool> {
+        let mut refs = self.references.get(&fp)?;
+        refs.retain(|sp| &*sp.file != source_key);
+        let now_empty = refs.is_empty();
         if now_empty {
-            self.references.remove(&fp);
+            self.references.evict_keys(&[fp]);
+        } else {
+            self.references.update(fp, refs);
         }
-        now_empty
+        Some(now_empty)
     }
 
     /// Forget a session's source-group bookkeeping (the sources themselves are
@@ -174,4 +223,6 @@ pub(crate) struct SourceSideSnapshot {
     /// restores cleanly (empty — the next ingest repopulates it).
     #[serde(default)]
     pub(super) origins: HashMap<String, FileOrigin>,
+    #[serde(default)]
+    pub(super) pending: HashMap<String, HashSet<u64>>,
 }

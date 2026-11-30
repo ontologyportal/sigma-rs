@@ -5,11 +5,9 @@
 // layer's consolidated `L::Opts`) or `audit_consistency`; the SDK only assembles
 // the inputs.
 
-use std::path::PathBuf;
-
 use sigmakee_rs_core::{
     parse_document, AstNode, CommonProverOpts, MatchOpts, Parser, ProverResult, ProverStatus,
-    ProvingLayer, SentenceId, SourceFile, TestCase,
+    ProvingLayer, SentenceId, TestCase,
 };
 
 use super::super::{SdkError, SdkResult, Source};
@@ -447,10 +445,6 @@ impl
 }
 
 impl<L: ProvingLayer> OpenSession<'_, L> {
-    fn session_mut(&mut self) -> &mut Session<L> {
-        self.session
-    }
-
     /// Accumulate more hypotheses.
     pub fn tell(mut self, kif: &str) -> Result<Self, Vec<SdkError>> {
         self.hypotheses.extend(parse_formulas(kif)?);
@@ -468,39 +462,68 @@ impl<L: ProvingLayer> OpenSession<'_, L> {
         self.session.ask_case(tc, opts)
     }
 
-    /// Validate assertions in the open session
+    /// Validate the accumulated hypotheses against the KB, read together:
+    /// one may rely on another (a class one declares, another uses).  They
+    /// leave nothing behind in the KB.
     pub fn validate(&mut self) -> Vec<SdkError> {
-        let session_name = format!("__inline_validation({})__", self.session.name);
-        let hypotheses = self.hypotheses.clone();
-        let kb = self.session_mut().kb_mut();
-        let res = kb.load(
-            SourceFile {
-                parser: Parser::Kif { options: None },
-                name: session_name.clone(),
-                path: PathBuf::new(),
-                origin: sigmakee_rs_core::FileOrigin::Inline,
-                contents: String::new(),
-                prebuilt: Some(hypotheses),
-            },
-            &session_name,
-        );
+        self.in_context(|session, scratch| {
+            session
+                .kb()
+                .validate(
+                    sigmakee_rs_core::ValidationTarget::Session(scratch),
+                    Some(scratch),
+                )
+                .into_iter()
+                .map(SdkError::from)
+                .collect()
+        })
+        .unwrap_or_else(|errors| errors)
+    }
 
-        if !res.ok {
-            return res.diagnostics.into_iter().map(SdkError::from).collect();
-        }
+    /// Run `read` with the accumulated hypotheses loaded into a scratch
+    /// session, whose name it is given, and flush them after: the way to
+    /// read the KB as these hypotheses extend it.
+    pub(crate) fn in_context<T>(
+        &mut self,
+        read: impl FnOnce(&Session<L>, &str) -> T,
+    ) -> Result<T, Vec<SdkError>> {
+        let scratch = format!("__inline_context({})__", self.session.name);
+        let kif: Vec<String> = self.hypotheses.iter().map(AstNode::to_string).collect();
+        let kb = self.session.kb_mut();
+        kb.flush_session(&scratch);
+        let loaded = kb.tell(&kif.join("\n"), &scratch);
+        let out = if loaded.ok {
+            Ok(read(self.session, &scratch))
+        } else {
+            Err(loaded.diagnostics.into_iter().map(SdkError::from).collect())
+        };
+        self.session.kb_mut().flush_session(&scratch);
+        out
+    }
 
-        let diag = kb
-            .validate(
-                sigmakee_rs_core::ValidationTarget::Session(&session_name),
-                None,
-            )
-            .into_iter()
-            .map(SdkError::from)
-            .collect();
-
-        kb.flush_session(&session_name);
-
-        diag
+    /// Translate controlled English (CELT) with the KB and the installed
+    /// WordNet lexicon, reading the accumulated hypotheses with the KB as
+    /// [`ask`](Self::ask) does: their terms, class and instance statements
+    /// and English labels count, and a word they label means only their
+    /// terms. [`SdkError::Unsupported`] without a lexicon.
+    #[cfg(feature = "lexicon")]
+    pub fn translate(
+        &mut self,
+        text: &str,
+        opts: &sigmakee_rs_core::celt::Opts,
+    ) -> Result<sigmakee_rs_core::celt::Translation, Vec<SdkError>> {
+        let lexicon = self
+            .session
+            .lexicon()
+            .cloned()
+            .ok_or_else(|| vec![SdkError::Unsupported])?;
+        self.in_context(|session, scratch| {
+            let opts = sigmakee_rs_core::celt::Opts {
+                context: Some(scratch.to_string()),
+                ..opts.clone()
+            };
+            sigmakee_rs_core::celt::translate(session.kb(), &lexicon, text, &opts)
+        })
     }
 }
 

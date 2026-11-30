@@ -223,7 +223,7 @@ mod tests {
         assert!(!doc.parse_errors.is_empty());
         let d = doc.diagnostics();
         assert_eq!(d[0].kind, "parse");
-        assert_eq!(d[0].range.file, "t");
+        assert_eq!(&*d[0].range.file, "t");
     }
 
     #[test]

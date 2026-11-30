@@ -6,6 +6,8 @@
   ],
   "scripts": {
     "web": "npm run dev --workspace @sigma/web",
+    "desktop": "npm run dev --workspace @sigma/desktop",
+    "tauri": "npm run tauri --workspace @sigma/desktop --",
     "build": "npm run build --workspace sigmakee",
     "vscode:compile": "npm run compile --workspace sigmakee-vscode",
     "vscode:package": "npm run package --workspace sigmakee-vscode",

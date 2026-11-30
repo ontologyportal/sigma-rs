@@ -41,7 +41,18 @@ export const LIBRARY_KEY = "sumoLibrary";
 export const EDITS_KEY = "sumoBrowserEdits";
 export const THEME_KEY = "sumoBrowserTheme";
 export const LAYOUT_KEY = "sumoBrowserLayout";
+/** The IDE layout's pane arrangement (a dockview `toJSON()` snapshot). */
+export const IDE_LAYOUT_KEY = "sumoBrowserIdeLayout";
+/** The chat layout's conversations (stores/chat.ts). */
+export const CHAT_KEY = "sumoBrowserChats";
+/** Statements set aside for terms without articles (stores/wanted.ts). */
+export const WANTED_KEY = "sumoBrowserWantedTerms";
+/** The encyclopedia layout's English / SUO-KIF switch. */
+export const PEDIA_LANGUAGE_KEY = "sumoBrowserPediaLanguage";
 export const SEEN_VERSION_KEY = "sumoBrowserSeenVersion";
+/** The signed-in GitHub avatar as `{ url, data }` (a data URL), so the header
+ *  shows it without the network. */
+export const AVATAR_KEY = "sumoBrowserAvatar";
 /** The `file` query value of the Edit tab's last-opened file, reopened when
  *  the tab is entered without one; absent means a new file. */
 export const EDIT_LAST_FILE_KEY = "sumoBrowserEditLastFile";
@@ -80,16 +91,31 @@ export const PROMOTE_TABS: readonly TabName[] = [
   "audit",
 ];
 
-export const AVAILABLE_LAYOUTS = <const>["comfortable", "classic"];
+export const AVAILABLE_LAYOUTS = <const>[
+  "comfortable",
+  "classic",
+  "ide",
+  "chat",
+  "pedia",
+];
 /** Below this width, "classic" mode's multi-column Row/Col grids (Row
- *  defaults to `wrap: "nowrap"`) no longer have room to render usably, so
- *  the shell store forces "comfortable" regardless of the saved preference
+ *  defaults to `wrap: "nowrap"`) and the "ide" layout's side-by-side panes
+ *  no longer have room to render usably, so the shell store forces
+ *  "comfortable" regardless of the saved preference
  *  (see `useShellStore.effectiveLayout`). Same breakpoint TabNav already
  *  treats as "phone width" for its own tier switch, so the app agrees on
  *  one definition of "narrow". */
 export const NARROW_LAYOUT_QUERY = "(max-width: 1000px)";
+/** The layouts a narrow viewport replaces with "comfortable". */
+export const WIDE_LAYOUTS: readonly string[] = ["classic", "ide"];
 
 export const BASE = import.meta.env.BASE_URL;
+
+/** The desktop app's build (`vite build --mode desktop`): the engine runs
+ *  natively behind the worker, so the browser-only machinery around the wasm
+ *  engine -- the Vampire/E wasm workers, the snapshot cache in browser
+ *  storage, the offline asset cache -- stays off. */
+export const NATIVE_ENGINE = import.meta.env.MODE === "desktop";
 
 export const TABS = [
   "browse",
@@ -104,3 +130,42 @@ export const TABS = [
   "wordnet",
 ] as const;
 export type TabName = (typeof TABS)[number];
+
+/** The tab navigation, grouped by activity: `[routeName, label]` pairs.
+ *  The IDE layout reuses it: Develop's Edit tab is the centered editor,
+ *  Manage opens as a dialog, every other tab is a pane view. */
+export const TAB_GROUPS: {
+  label: string;
+  tabs: readonly (readonly [TabName, string])[];
+}[] = [
+  {
+    label: "Explore",
+    tabs: [
+      ["browse", "Browse"],
+      ["visualize", "Visualize"],
+      ["translate", "Translate"],
+    ],
+  },
+  {
+    label: "Reason",
+    tabs: [
+      ["prover", "Ask/Tell"],
+      ["audit", "Audit"],
+    ],
+  },
+  {
+    label: "Develop",
+    tabs: [
+      ["edit", "Edit"],
+      ["wordnet", "WordNet"],
+      ["diagnostics", "Diagnostics"],
+    ],
+  },
+  {
+    label: "Manage",
+    tabs: [
+      ["kb", "Knowledge base"],
+      ["problems", "Inference Tests"],
+    ],
+  },
+];

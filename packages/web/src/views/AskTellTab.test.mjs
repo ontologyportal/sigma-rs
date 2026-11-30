@@ -59,6 +59,7 @@ function fixture() {
       profileDefaults: () => ({ timeLimitSecs: 30 }),
     },
     "../stores/shell": { useShellStore: () => ({ isCompact: false }) },
+    "../stores/boot": { useBootStore: () => ({ recovering: false }) },
     "../stores/runHistory": { useAskHistoryStore: () => ({}) },
     "../composables/useStatus": { useStatus: () => status },
     "../composables/useElapsed": { useElapsed: () => ({}) },

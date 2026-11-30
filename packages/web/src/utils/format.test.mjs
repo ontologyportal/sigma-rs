@@ -31,3 +31,10 @@ test("fmtCount abbreviates large counts", () => {
   assert.notEqual(format.fmtCount(12068), "12068");
   assert.notEqual(format.fmtCount(12068), "12,068");
 });
+
+test("isPlainFileName accepts bare names and rejects paths", () => {
+  for (const ok of ["Dogs.kif", "my terms.kif", ".hidden.kif"])
+    assert.ok(format.isPlainFileName(ok), ok);
+  for (const bad of ["", ".", "..", "a/b.kif", "a\\b.kif", "c:x.kif", "a\tb"])
+    assert.ok(!format.isPlainFileName(bad), JSON.stringify(bad));
+});

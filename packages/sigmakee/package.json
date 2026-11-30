@@ -19,6 +19,10 @@
       "types": "./dist/node.d.ts",
       "default": "./dist/node.mjs"
     },
+    "./opfs": {
+      "types": "./dist/opfs.d.ts",
+      "default": "./dist/opfs.mjs"
+    },
     "./engine_bg.wasm": "./dist/engine_bg.wasm",
     "./sumo_parser_wasm_bg.wasm": "./dist/engine_bg.wasm"
   },

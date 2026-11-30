@@ -380,7 +380,7 @@ pub(crate) fn quad_roots(e1: u64, e2: u64) -> Option<(u64, u64)> {
 ///
 /// Componentwise XOR-linear; the residual of up to two unknown coins is
 /// decodable (see [`decode`]).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Sketch {
     /// Power sum Σ xᵢ.
     pub(crate) s1: u64,

@@ -184,11 +184,29 @@ impl<L: TopLayer> Session<L> {
         })
     }
 
-    /// Store an open session to the LMDB backend at the given path. Importantly:
-    /// this does NOT create a new backend if it does not exist. You must first
-    /// call [`Session::open()`] to create the backend, then you can use this
-    /// method. The path is the same path the LMDB was opened from.
-    #[cfg(feature = "persist")]
+    /// Replace this session's KB contents with the store kept in `dir`,
+    /// keeping its settings, and stay attached to it: [`Session::persist`]
+    /// writes back to the same directory.  An empty directory becomes an
+    /// empty store, and entries are read from it on demand.
+    #[cfg(feature = "lsm-store")]
+    pub fn open_dir(&mut self, dir: impl sigmakee_rs_core::lsm::Dir) -> SdkResult<()> {
+        self.kb.open_dir(dir).map_err(SdkError::from)
+    }
+
+    /// Detach from the store opened with [`Session::open_dir`] and release its files, leaving the session's KB
+    /// empty with its settings.  Nothing unsaved is written; the store's
+    /// files must not be truncated or reopened while a session is still
+    /// attached to it.
+    #[cfg(feature = "lsm-store")]
+    pub fn close_store(&mut self) {
+        self.kb.close_store();
+    }
+
+    /// Write an open session back to the store it was opened from. Importantly:
+    /// this does NOT create a store if none is attached. You must first open
+    /// one (`Session::open` for LMDB, `Session::open_dir` for a directory
+    /// store), then you can use this method.
+    #[cfg(any(feature = "persist", feature = "lsm-store"))]
     pub fn persist(&self) -> SdkResult<()> {
         self.kb.persist().map_err(SdkError::from)
     }

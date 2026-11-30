@@ -1,7 +1,8 @@
 //! Browser external provers over the page-owned worker bridge.
 
-use crate::config::{Backend, Config};
+use crate::config::Config;
 use sigmakee_rs_core::prover::external::backends::eprover;
+use sigmakee_rs_sdk::frontend::ProverChoice;
 use sigmakee_rs_sdk::{
     result_from_transcript, vampire_cli_args, ProverOpts, ProverResult, ProverRunner, ProverStatus,
 };
@@ -17,7 +18,7 @@ pub const BRIDGE_GLOBAL: &str = "__sigmaRunVampireSync";
 /// External prover runner sharing transport and problem capture across E and Vampire.
 #[derive(Debug, Default)]
 pub struct WasmExternalRunner {
-    backend: Backend,
+    backend: ProverChoice,
     extra_args: String,
     keep_tptp: bool,
     axfilter: bool,
@@ -32,12 +33,12 @@ impl WasmExternalRunner {
     pub(crate) fn new(config: &Config) -> Self {
         Self {
             backend: config.selected_backend(),
-            extra_args: config.vampire_args().into(),
-            keep_tptp: config.keep_tptp(),
-            axfilter: config.audit_axfilter,
-            subset_limit: config.audit_subset_limit,
-            selection_budget: AtomicUsize::new(config.selection_budget as usize),
-            filter_seconds: config.selection_time_limit_secs,
+            extra_args: config.settings.vampire_args.clone(),
+            keep_tptp: config.settings.keep_tptp,
+            axfilter: config.settings.audit_axfilter,
+            subset_limit: config.settings.audit_subset_limit,
+            selection_budget: AtomicUsize::new(config.settings.selection_budget as usize),
+            filter_seconds: config.settings.selection_time_limit_secs,
             audit_limit: AtomicUsize::new(5),
             last_tptp: Mutex::new(None),
         }
@@ -83,7 +84,7 @@ impl WasmExternalRunner {
     }
 
     fn run_once(&self, tptp: &str, opts: &ProverOpts) -> ProverResult {
-        let (name, args) = if self.backend == Backend::E {
+        let (name, args) = if self.backend == ProverChoice::E {
             // Browser deadlines belong to the worker bridge, not POSIX resource limits.
             (
                 "__sigmaRunEproverSync",
@@ -119,7 +120,7 @@ impl WasmExternalRunner {
         let elapsed = started.elapsed();
         let stdout = string_field(&out, "stdout");
         let stderr = string_field(&out, "stderr");
-        if self.backend == Backend::E {
+        if self.backend == ProverChoice::E {
             eprover::result_from_transcript(&stdout, &stderr, opts.mode, elapsed)
         } else {
             result_from_transcript(&stdout, &stderr, opts.mode, elapsed)
@@ -204,7 +205,7 @@ impl ProverRunner for WasmExternalRunner {
                 *last = Some(tptp.into());
             }
         }
-        if self.backend == Backend::E
+        if self.backend == ProverChoice::E
             && self.axfilter
             && opts.mode == sigmakee_rs_sdk::ProverMode::CheckConsistency
         {
@@ -215,7 +216,7 @@ impl ProverRunner for WasmExternalRunner {
     }
 
     fn name(&self) -> &str {
-        if self.backend == Backend::E {
+        if self.backend == ProverChoice::E {
             "eprover-wasm"
         } else {
             "vampire-wasm"

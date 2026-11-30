@@ -75,6 +75,23 @@ impl Session {
         serde_wasm_bindgen::to_value(&errors).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Promote previously-ingested sources (by tag) into the axiom base in one
+    /// step, which also validates the base KB, so its findings
+    /// ([`validate`](Session::validate)) are current afterwards. Returns error
+    /// strings ([] on success).
+    #[wasm_bindgen(js_name = promoteAll)]
+    pub fn promote_all(&mut self, file_tags: Vec<String>) -> Result<JsValue, JsValue> {
+        let mut session_guard = self.session.write().expect("kb lock not poisoned");
+        let tags: Vec<&str> = file_tags.iter().map(String::as_str).collect();
+        let errors: Vec<String> = session_guard
+            .kb_mut()
+            .promote_sessions(&tags)
+            .into_iter()
+            .map(|e| format!("promote failed: {e:?}"))
+            .collect();
+        serde_wasm_bindgen::to_value(&errors).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Remove assertions for a specific session only.
     #[wasm_bindgen(js_name = flushSession)]
     pub fn flush_session(&mut self, session: &str) {
@@ -110,17 +127,8 @@ impl Session {
             .as_deref()
             .map(sigmakee_rs_core::celt::name_genders_from_csv)
             .unwrap_or_default();
-        use sigmakee_rs_core::lexicon::{Pos, WordNet};
-        // No filenames come from the browser caller (it fetches these
-        // itself and hands over bytes, not paths) -- fall back to the same
-        // compiled-in canonical names the SDK's own loaders default to.
-        let wn = WordNet::from_texts(
-            [
-                (noun, Pos::Noun, env!("WORDNET_NOUN_FILE")),
-                (verb, Pos::Verb, env!("WORDNET_VERB_FILE")),
-                (adj, Pos::Adj, env!("WORDNET_ADJV_FILE")),
-                (adv, Pos::Adv, env!("WORDNET_ADVR_FILE")),
-            ],
+        let wn = sigmakee_rs_sdk::lexicon::from_texts(
+            [noun, verb, adj, adv],
             index_sense.as_deref(),
             exceptions.as_deref(),
         );

@@ -509,10 +509,15 @@ await step("90-mobile-nav", async () => {
   );
   if (overflow)
     throw new Error("page scrolls horizontally on a narrow viewport");
-  await page.locator(".tab-select select").selectOption("kb");
+  await page.locator("[data-nav-toggle]").click();
+  await page
+    .locator("dialog.nav-sheet[open] button", { hasText: "Knowledge base" })
+    .click();
   await page.waitForSelector("table tbody tr", { timeout: 60_000 });
   if (!page.url().includes("/kb"))
-    throw new Error("select did not navigate: " + page.url());
+    throw new Error("the side sheet did not navigate: " + page.url());
+  if (await page.locator("dialog.nav-sheet[open]").count())
+    throw new Error("the side sheet stayed open after navigating");
   await page.setViewportSize({ width: 1200, height: 900 });
 });
 

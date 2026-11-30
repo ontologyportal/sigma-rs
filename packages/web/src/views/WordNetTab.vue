@@ -11,7 +11,14 @@
  * rebuilt. Edits are tracked changes (stores/changes.ts), so the shared
  * Contribute panel proposes them upstream exactly as it does edited KIF files.
  */
-import { computed, ref, watch } from "vue";
+import {
+  computed,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import BaseDialog from "../components/BaseDialog.vue";
 import Card from "../components/Card.vue";
 import Segmented from "../components/Segmented.vue";
@@ -236,14 +243,39 @@ const rangeText = computed(() => {
   return `${from.toLocaleString()}-${to.toLocaleString()} of ${n} sense${total.value === 1 ? "" : "s"}`;
 });
 
+/** Phones show a picked sense in a bottom sheet over the list, rather than
+ *  under it; wider screens keep it beside the list. */
+const PHONE = "(max-width: 760px)";
+const sheetOpen = ref(false);
+
+function openSheet() {
+  if (globalThis.matchMedia?.(PHONE).matches) sheetOpen.value = true;
+}
+
+/** A tap on the sheet's backdrop: the dialog itself, not its contents. */
+function onSheetClick(e: MouseEvent) {
+  if (e.target === e.currentTarget) sheetOpen.value = false;
+}
+
+const phoneQuery = globalThis.matchMedia?.(PHONE);
+const onPhoneChange = (e: MediaQueryListEvent) => {
+  if (!e.matches) sheetOpen.value = false;
+};
+onMounted(() => phoneQuery?.addEventListener("change", onPhoneChange));
+onBeforeUnmount(() => phoneQuery?.removeEventListener("change", onPhoneChange));
+// Leaving the tab must not leave its modal sheet over another.
+onDeactivated(() => (sheetOpen.value = false));
+
 function select(s: WordNetSense) {
   status.clear();
   updateParams({ ...query.value, s: s.id });
+  openSheet();
 }
 
 /** Look up and select a synset by id (from the change list). */
 function openSynset(key: string) {
   setLookup({ q: key, by: "", s: key });
+  openSheet();
 }
 
 // -- File preview ---------------------------------------------------------------
@@ -505,6 +537,34 @@ function onKeep(row: ChangeRow) {
         </button>
       </template>
 
+      <p v-if="!wordnet.enabled" class="hint mt">
+        WordNet is turned off.
+        <button type="button" class="btn ghost" @click="enable">
+          Turn on and load WordNet
+        </button>
+      </p>
+      <p v-else-if="wordnet.loading" class="hint mt">Loading WordNet...</p>
+      <p v-else-if="!wordnet.installed" class="hint mt">
+        WordNet is not loaded.
+        <button type="button" class="btn ghost" @click="enable">Retry</button>
+      </p>
+
+      <ContributePanel
+        v-show="ghOpen"
+        :open="ghOpen"
+        :current="null"
+        :dirty="false"
+        @diff="openDiff"
+      />
+      <DiffDialog
+        v-model="diffOpen"
+        :row="diffRow"
+        @taken="onTaken"
+        @keep="onKeep"
+      />
+    </Card>
+
+    <Card class="wn-search-card">
       <form class="wn-search" @submit.prevent="submit">
         <Segmented
           :model-value="by"
@@ -548,32 +608,6 @@ function onKeep(row: ChangeRow) {
           </option>
         </select>
       </div>
-
-      <p v-if="!wordnet.enabled" class="hint mt">
-        WordNet is turned off.
-        <button type="button" class="btn ghost" @click="enable">
-          Turn on and load WordNet
-        </button>
-      </p>
-      <p v-else-if="wordnet.loading" class="hint mt">Loading WordNet...</p>
-      <p v-else-if="!wordnet.installed" class="hint mt">
-        WordNet is not loaded.
-        <button type="button" class="btn ghost" @click="enable">Retry</button>
-      </p>
-
-      <ContributePanel
-        v-show="ghOpen"
-        :open="ghOpen"
-        :current="null"
-        :dirty="false"
-        @diff="openDiff"
-      />
-      <DiffDialog
-        v-model="diffOpen"
-        :row="diffRow"
-        @taken="onTaken"
-        @keep="onKeep"
-      />
     </Card>
 
     <div v-if="wordnet.installed" class="wn-body">
@@ -617,146 +651,148 @@ function onKeep(row: ChangeRow) {
         </ul>
       </Card>
 
-      <Card v-if="selected" class="wn-detail">
-        <div class="wn-detail-head">
-          <h2>{{ selected.words.join(", ") }}</h2>
-          <span class="hint">
-            {{ POS_LABEL[selected.pos] ?? selected.pos }} ·
-            <span class="mono">{{ selected.id }}</span>
-            <template v-if="selected.label">
-              · <span class="mono">{{ selected.label }}</span></template
-            >
-          </span>
-        </div>
-        <p class="wn-def">{{ selected.gloss }}</p>
-        <a
-          class="mono wn-src"
-          title="Preview the raw record in its mapping file"
-          @click="previewOpen = true"
-          >{{ selected.file }}:{{ selected.line }}</a
-        >
-        <BaseDialog
-          v-model="previewOpen"
-          :title="`${selected.file}:${selected.line}`"
-          width="min(1100px, 94vw)"
-        >
-          <p class="hint">
-            The record as this browser holds it, including unpushed edits.
-          </p>
-          <div class="wn-preview mono">
-            <div
-              v-for="l in preview"
-              :key="l.n"
-              class="wn-preview-line"
-              :class="{ hit: l.n === selected.line }"
-            >
-              <span class="wn-preview-n">{{ l.n }}</span
-              ><span>{{ l.text }}</span>
-            </div>
+      <Teleport defer to="#wn-sheet-body" :disabled="!sheetOpen">
+        <Card v-if="selected" class="wn-detail">
+          <div class="wn-detail-head">
+            <h2>{{ selected.words.join(", ") }}</h2>
+            <span class="hint">
+              {{ POS_LABEL[selected.pos] ?? selected.pos }} ·
+              <span class="mono">{{ selected.id }}</span>
+              <template v-if="selected.label">
+                · <span class="mono">{{ selected.label }}</span></template
+              >
+            </span>
           </div>
-          <template #actions>
-            <a class="hint" :href="upstreamUrl" target="_blank" rel="noopener"
-              >Upstream on GitHub ↗</a
-            >
-            <span class="spacer"></span>
-            <button class="btn" type="button" @click="previewOpen = false">
-              Close
-            </button>
-          </template>
-        </BaseDialog>
+          <p class="wn-def">{{ selected.gloss }}</p>
+          <a
+            class="mono wn-src"
+            title="Preview the raw record in its mapping file"
+            @click="previewOpen = true"
+            >{{ selected.file }}:{{ selected.line }}</a
+          >
+          <BaseDialog
+            v-model="previewOpen"
+            :title="`${selected.file}:${selected.line}`"
+            width="min(1100px, 94vw)"
+          >
+            <p class="hint">
+              The record as this browser holds it, including unpushed edits.
+            </p>
+            <div class="wn-preview mono">
+              <div
+                v-for="l in preview"
+                :key="l.n"
+                class="wn-preview-line"
+                :class="{ hit: l.n === selected.line }"
+              >
+                <span class="wn-preview-n">{{ l.n }}</span
+                ><span>{{ l.text }}</span>
+              </div>
+            </div>
+            <template #actions>
+              <a class="hint" :href="upstreamUrl" target="_blank" rel="noopener"
+                >Upstream on GitHub ↗</a
+              >
+              <span class="spacer"></span>
+              <button class="btn" type="button" @click="previewOpen = false">
+                Close
+              </button>
+            </template>
+          </BaseDialog>
 
-        <div class="section-label mt">SUMO mappings</div>
-        <table class="wn-maps">
-          <tbody>
-            <tr v-for="(a, i) in anchors" :key="a.term + i">
-              <td>
-                <a class="sym" @click="navigate('browse', { sym: a.term })">{{
-                  a.term
-                }}</a>
-                <span
-                  v-if="known[a.term] === false"
-                  class="wn-warn"
-                  title="No such term in the loaded knowledge base"
-                  >not in loaded KB</span
-                >
-              </td>
-              <td>
-                <select
-                  :value="a.suffix"
-                  :disabled="busy"
-                  :aria-label="`Mapping kind for ${a.term}`"
-                  @change="setKind(i, $event)"
-                >
-                  <option
-                    v-for="k in kindOptions(a.suffix)"
-                    :key="k.suffix"
-                    :value="k.suffix"
+          <div class="section-label mt">SUMO mappings</div>
+          <table class="wn-maps">
+            <tbody>
+              <tr v-for="(a, i) in anchors" :key="a.term + i">
+                <td>
+                  <a class="sym" @click="navigate('browse', { sym: a.term })">{{
+                    a.term
+                  }}</a>
+                  <span
+                    v-if="known[a.term] === false"
+                    class="wn-warn"
+                    title="No such term in the loaded knowledge base"
+                    >not in loaded KB</span
                   >
-                    {{ k.suffix }} {{ k.label }}
-                  </option>
-                </select>
-              </td>
-              <td class="wn-act">
-                <button
-                  type="button"
-                  class="btn ghost"
-                  :disabled="busy"
-                  :aria-label="`Remove mapping to ${a.term}`"
-                  @click="removeAt(i)"
-                >
-                  Remove
-                </button>
-              </td>
-            </tr>
-            <tr v-if="!anchors.length">
-              <td colspan="3" class="hint">No SUMO mapping.</td>
-            </tr>
-          </tbody>
-        </table>
+                </td>
+                <td>
+                  <select
+                    :value="a.suffix"
+                    :disabled="busy"
+                    :aria-label="`Mapping kind for ${a.term}`"
+                    @change="setKind(i, $event)"
+                  >
+                    <option
+                      v-for="k in kindOptions(a.suffix)"
+                      :key="k.suffix"
+                      :value="k.suffix"
+                    >
+                      {{ k.suffix }} {{ k.label }}
+                    </option>
+                  </select>
+                </td>
+                <td class="wn-act">
+                  <button
+                    type="button"
+                    class="btn ghost"
+                    :disabled="busy"
+                    :aria-label="`Remove mapping to ${a.term}`"
+                    @click="removeAt(i)"
+                  >
+                    Remove
+                  </button>
+                </td>
+              </tr>
+              <tr v-if="!anchors.length">
+                <td colspan="3" class="hint">No SUMO mapping.</td>
+              </tr>
+            </tbody>
+          </table>
 
-        <form class="wn-add" @submit.prevent="addMapping">
-          <input
-            v-model="draftTerm"
-            type="text"
-            list="wn-term-options"
-            spellcheck="false"
-            placeholder="Add a SUMO term"
-            aria-label="SUMO term to map"
-          />
-          <datalist id="wn-term-options">
-            <option v-for="t in suggestions" :key="t" :value="t" />
-          </datalist>
-          <select v-model="draftKind" aria-label="Mapping kind">
-            <option
-              v-for="k in MAPPING_KINDS"
-              :key="k.suffix"
-              :value="k.suffix"
+          <form class="wn-add" @submit.prevent="addMapping">
+            <input
+              v-model="draftTerm"
+              type="text"
+              list="wn-term-options"
+              spellcheck="false"
+              placeholder="Add a SUMO term"
+              aria-label="SUMO term to map"
+            />
+            <datalist id="wn-term-options">
+              <option v-for="t in suggestions" :key="t" :value="t" />
+            </datalist>
+            <select v-model="draftKind" aria-label="Mapping kind">
+              <option
+                v-for="k in MAPPING_KINDS"
+                :key="k.suffix"
+                :value="k.suffix"
+              >
+                {{ k.suffix }} {{ k.label }}
+              </option>
+            </select>
+            <button
+              class="btn"
+              type="submit"
+              :disabled="busy || !draftTerm.trim()"
             >
-              {{ k.suffix }} {{ k.label }}
-            </option>
-          </select>
-          <button
-            class="btn"
-            type="submit"
-            :disabled="busy || !draftTerm.trim()"
-          >
-            Add
-          </button>
-        </form>
-        <div class="inline between mt">
-          <StatusLine :text="status.text" :error="status.error" />
-          <button
-            v-if="edited"
-            type="button"
-            class="btn ghost"
-            :disabled="busy"
-            title="Put back the mappings this sense had when it was looked up"
-            @click="restore"
-          >
-            Undo changes to this sense
-          </button>
-        </div>
-      </Card>
+              Add
+            </button>
+          </form>
+          <div class="inline between mt">
+            <StatusLine :text="status.text" :error="status.error" />
+            <button
+              v-if="edited"
+              type="button"
+              class="btn ghost"
+              :disabled="busy"
+              title="Put back the mappings this sense had when it was looked up"
+              @click="restore"
+            >
+              Undo changes to this sense
+            </button>
+          </div>
+        </Card>
+      </Teleport>
     </div>
     <StatusLine
       v-else-if="status.text"
@@ -786,6 +822,29 @@ function onKeep(row: ChangeRow) {
         </ul>
       </template>
     </Card>
+
+    <BaseDialog
+      v-model="sheetOpen"
+      class="wn-sheet"
+      width="100vw"
+      aria-label="Word sense"
+      @click="onSheetClick"
+    >
+      <template #heading>
+        <div class="wn-sheet-bar">
+          <span class="wn-sheet-grip" aria-hidden="true"></span>
+          <button
+            class="wn-sheet-close"
+            type="button"
+            aria-label="Close"
+            @click="sheetOpen = false"
+          >
+            &times;
+          </button>
+        </div>
+      </template>
+      <div id="wn-sheet-body"></div>
+    </BaseDialog>
   </div>
 </template>
 
@@ -801,8 +860,12 @@ function onKeep(row: ChangeRow) {
   gap: 8px;
   align-items: center;
 }
-.wn-search {
-  margin-top: 12px;
+/* The search stays in reach while the senses scroll: pinned to the top of
+   the page, under the phone app bar. */
+.wn-search-card {
+  position: sticky;
+  top: calc(var(--sticky-top) + 8px);
+  z-index: 5;
 }
 .wn-filters {
   display: flex;
@@ -857,9 +920,90 @@ function onKeep(row: ChangeRow) {
   align-items: start;
 }
 @media (max-width: 1000px) {
+  /* minmax(0, ...): a plain 1fr track is as wide as its widest unbreakable
+     line -- here a gloss kept to one line -- and pushes past the screen. */
   .wn-body {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+}
+/* Phones: the switch takes the search's first row, the field and button
+   the second; the list scrolls with the page under the pinned search, and
+   a picked sense opens in the bottom sheet instead of under the list. */
+@media (max-width: 760px) {
+  .wn-search {
+    flex-wrap: wrap;
+  }
+  .wn-search > .segmented {
+    flex: 1 1 100%;
+  }
+  .wn-results ul {
+    max-height: none;
+    overflow: visible;
+  }
+  .wn-body > .wn-detail {
+    display: none;
+  }
+}
+dialog.wn-sheet:modal {
+  inset: auto 0 0;
+  width: 100vw;
+  max-width: none;
+  max-height: 88dvh;
+  margin: 0;
+  padding: 0 0 env(safe-area-inset-bottom);
+  border: 0;
+  border-radius: 18px 18px 0 0;
+  background: var(--card);
+  animation: wn-sheet-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+dialog.wn-sheet:modal::backdrop {
+  background: rgb(10 12 16 / 38%);
+}
+@keyframes wn-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.wn-sheet:modal {
+    animation: none;
+  }
+}
+.wn-sheet-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 36px;
+  background: var(--card);
+}
+.wn-sheet-grip {
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg) 22%, transparent);
+}
+.wn-sheet-close {
+  position: absolute;
+  right: 4px;
+  top: 0;
+  width: 40px;
+  height: 36px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+.wn-sheet .wn-detail {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding-top: 0;
 }
 .wn-results ul {
   max-height: 65vh;

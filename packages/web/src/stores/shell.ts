@@ -10,8 +10,10 @@ import {
   SEEN_VERSION_KEY,
   THEME_KEY,
   LAYOUT_KEY,
+  PEDIA_LANGUAGE_KEY,
   AVAILABLE_LAYOUTS,
   NARROW_LAYOUT_QUERY,
+  WIDE_LAYOUTS,
 } from "../constants";
 import { fetchAppRelease, fetchAppReleases } from "../api/github";
 import { extractReleaseSection } from "../utils/releaseNotes";
@@ -44,6 +46,7 @@ const RELEASE_PAGE_SIZE = 5;
 
 export type Theme = "light" | "dark";
 export type Layout = (typeof AVAILABLE_LAYOUTS)[number];
+export type PediaLanguage = "english" | "kif";
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
@@ -92,37 +95,55 @@ export const useShellStore = defineStore("shell", {
     },
     /** Bumped by `requestSearchFocus`; the Browse view watches it. */
     searchFocusRequest: 0,
+    /** Bumped by `requestPane`; the IDE dock adds an empty pane. */
+    paneRequest: 0,
+    /** Bumped by `resetPanes`; the IDE dock rebuilds its default panes. */
+    paneResetRequest: 0,
+    /** Monaco's page-wide "Tab moves focus" mode (TAB_FOCUS_KEY toggles it):
+     *  when on, Tab leaves a code editor instead of typing a tab. */
+    tabMovesFocus: false,
     /** A confirmed report to load and replay in the Audit tab. */
     auditReportRequest: null as SharedProofReport | null,
     /** The saved layout preference (SettingsDialog); may not be what's
      *  actually applied -- see `effectiveLayout`. */
     layout: "comfortable" as Layout,
-    /** True while the viewport is too narrow for "classic" mode, kept live
+    /** True while the viewport is too narrow for "classic" or "ide", kept live
      *  via matchMedia. Drives `effectiveLayout`; never itself written to
      *  localStorage. */
     layoutNarrow: false,
+    /** The encyclopedia layout's switch: the language its search bar reads
+     *  and its articles show statements in. */
+    pediaLanguage: "english" as PediaLanguage,
   }),
   getters: {
-    /** Whether the page currently renders dark: the explicit choice wins,
-     *  the OS preference is the fallback. */
     /** Whether "Load more" has anything left to show in the release history. */
     hasMoreReleases: (state): boolean =>
       state.releaseHistory.nextPage !== null ||
       state.releaseHistory.buffered.length > 0,
+    /** Whether the page currently renders dark: the explicit choice wins,
+     *  the OS preference is the fallback. */
     isDark: (state): boolean =>
       state.theme ? state.theme === "dark" : state.systemDark,
     /** The layout actually applied: `layout` (the saved preference),
-     *  unless the viewport is currently too narrow for "classic" to render
-     *  usably, in which case "comfortable" is forced without touching the
-     *  saved preference -- widening the viewport again reverts to it with
-     *  no further action. Every view branching on comfortable-vs-classic
+     *  unless the viewport is currently too narrow for "classic" or "ide"
+     *  to render usably, in which case "comfortable" is forced without
+     *  touching the saved preference -- widening the viewport again reverts
+     *  to it with no further action. Everything branching on the layout
      *  reads this, never `layout` directly. */
     effectiveLayout: (state): Layout =>
-      state.layoutNarrow ? "comfortable" : state.layout,
-    /** The comfortable layout is in effect: views stack their side panels
-     *  into toggles instead of columns. */
+      state.layoutNarrow && WIDE_LAYOUTS.includes(state.layout)
+        ? "comfortable"
+        : state.layout,
+    /** Views stack their side panels into toggles instead of columns: in
+     *  the comfortable layout, the IDE layout's panes and the chat, and in
+     *  the encyclopedia layout on narrow screens (its articles are laid out
+     *  in columns like the classic layout's where they fit). */
     isCompact(): boolean {
-      return this.effectiveLayout === "comfortable";
+      const layout = this.effectiveLayout;
+      return !(
+        layout === "classic" ||
+        (layout === "pedia" && !this.layoutNarrow)
+      );
     },
   },
   actions: {
@@ -133,6 +154,8 @@ export const useShellStore = defineStore("shell", {
       try {
         savedTheme = localStorage.getItem(THEME_KEY);
         savedLayout = localStorage.getItem(LAYOUT_KEY);
+        if (localStorage.getItem(PEDIA_LANGUAGE_KEY) === "kif")
+          this.pediaLanguage = "kif";
       } catch {
         /* private mode */
       }
@@ -164,15 +187,25 @@ export const useShellStore = defineStore("shell", {
       });
     },
 
-    toggleTheme() {
-      const next: Theme = this.isDark ? "light" : "dark";
-      this.theme = next;
+    /** Choose a theme and remember it; null follows the OS. */
+    setTheme(theme: Theme | null) {
+      this.theme = theme;
       try {
-        localStorage.setItem(THEME_KEY, next);
+        if (theme) localStorage.setItem(THEME_KEY, theme);
+        else localStorage.removeItem(THEME_KEY);
       } catch {
         /* private mode */
       }
-      applyTheme(next);
+      applyTheme(theme);
+    },
+
+    setPediaLanguage(language: PediaLanguage) {
+      this.pediaLanguage = language;
+      try {
+        localStorage.setItem(PEDIA_LANGUAGE_KEY, language);
+      } catch {
+        /* private mode */
+      }
     },
 
     changeLayout(layout: string | null) {
@@ -322,6 +355,14 @@ export const useShellStore = defineStore("shell", {
 
     requestSearchFocus() {
       this.searchFocusRequest += 1;
+    },
+
+    requestPane() {
+      this.paneRequest += 1;
+    },
+
+    resetPanes() {
+      this.paneResetRequest += 1;
     },
   },
 });

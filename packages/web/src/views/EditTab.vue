@@ -15,8 +15,10 @@ import {
   watch,
 } from "vue";
 import type * as Monaco from "monaco-editor/esm/vs/editor/editor.api.js";
+import BaseDialog from "../components/BaseDialog.vue";
 import Card from "../components/Card.vue";
 import DropMenu from "../components/DropMenu.vue";
+import FullscreenIcon from "../components/FullscreenIcon.vue";
 import MonacoEditor from "../components/MonacoEditor.vue";
 import StatusLine from "../components/StatusLine.vue";
 import ContributePanel from "../components/edit/ContributePanel.vue";
@@ -45,19 +47,10 @@ import { useChangesStore, type ChangeRow } from "../stores/changes";
 import { useKBStore } from "../stores/kb";
 import { useLibraryStore } from "../stores/library";
 import { isTestFile, testDialect, useTestsStore } from "../stores/tests";
-import { downloadText, errMsg } from "../utils/format";
+import { downloadText, errMsg, isPlainFileName } from "../utils/format";
 import type { Diagnostic } from "../stores/kb";
 
 const NEW_FILE_TEXT = "; New KIF file\n";
-
-// Two icon variants for the one button: outward corner-brackets to enter,
-// inward ones to exit -- the same visual language most fullscreen toggles use.
-const FULLSCREEN_ENTER_PATH =
-  "M2 5.5V2.75A.75.75 0 0 1 2.75 2h2.75M2 10.5v2.75c0 .414.336.75.75.75h2.75" +
-  "M14 5.5V2.75a.75.75 0 0 0-.75-.75h-2.75M14 10.5v2.75a.75.75 0 0 1-.75.75h-2.75";
-const FULLSCREEN_EXIT_PATH =
-  "M5.5 2v2.75a.75.75 0 0 1-.75.75H2M10.5 2v2.75c0 .414.336.75.75.75H14" +
-  "M5.5 14v-2.75a.75.75 0 0 0-.75-.75H2M10.5 14v-2.75c0-.414.336-.75.75-.75H14";
 
 const kb = useKBStore();
 const tests = useTestsStore();
@@ -111,6 +104,24 @@ const fullscreen = ref(false);
 const tptpOpen = ref(false);
 const downloadMenuOpen = ref(false);
 const splitMenuOpen = ref(false);
+/** Phones: the toolbar's less used actions, in one menu. */
+const moreMenuOpen = ref(false);
+/** Phones: the problems list, as a full-screen dialog (the editor takes the
+ *  screen, so the list is not shown beneath it). */
+const problemsOpen = ref(false);
+
+/** A problem picked in the dialog: close it and go to the line. */
+function jumpFromDialog(pos: { line: number; col: number }) {
+  problemsOpen.value = false;
+  onJump(pos);
+}
+const moreBtn = ref<HTMLElement | null>(null);
+
+/** Close the More menu, then run its item. */
+function fromMore(action: () => unknown) {
+  moreMenuOpen.value = false;
+  void action();
+}
 const ghPanelOpen = ref(false);
 const diffOpen = ref(false);
 const diffRow = ref<ChangeRow | null>(null);
@@ -492,14 +503,28 @@ watch(
   () => {
     const file = currentStoredFile.value;
     if (
-      file &&
-      current.value &&
-      originId(file.origin) === originId(current.value.origin) &&
-      !saving.value &&
-      text.value === loadedText &&
-      file.text !== loadedText
+      !file ||
+      !current.value ||
+      originId(file.origin) !== originId(current.value.origin) ||
+      saving.value ||
+      file.text === loadedText
     )
+      return;
+    if (text.value === loadedText) {
       void openFile(file);
+      return;
+    }
+    // A project file changed on disk under unsaved edits: the user says
+    // which wins. Keeping theirs means the next save overwrites the file.
+    if (file.origin.kind !== "project") return;
+    if (
+      window.confirm(
+        `${file.name} changed on disk. Discard your unsaved changes and load it?`,
+      )
+    ) {
+      text.value = loadedText;
+      void openFile(file);
+    } else loadedText = file.text;
   },
 );
 
@@ -655,13 +680,7 @@ async function saveWithName(rename: boolean) {
   );
   if (entered === null) return;
   const name = entered.trim();
-  if (
-    !name ||
-    /[\\/:]/.test(name) ||
-    [...name].some((c) => c.charCodeAt(0) < 32) ||
-    name === "." ||
-    name === ".."
-  ) {
+  if (!isPlainFileName(name)) {
     saveStatus.set("Enter a filename without path separators.", true);
     return;
   }
@@ -859,9 +878,6 @@ watch(tptpOpen, async () => {
 const fullscreenTitle = computed(() =>
   fullscreen.value ? "Exit fullscreen editor" : "Toggle fullscreen editor",
 );
-const fullscreenIconPath = computed(() =>
-  fullscreen.value ? FULLSCREEN_EXIT_PATH : FULLSCREEN_ENTER_PATH,
-);
 
 function setFullscreen(on: boolean) {
   if (on === fullscreen.value) return;
@@ -940,7 +956,7 @@ function onJump({ line, col }: { line: number; col: number }) {
 
 <template>
   <div class="edit-tab">
-    <Card>
+    <Card class="edit-toolbar-card">
       <div class="edit-toolbar">
         <div class="btn-group" role="toolbar" aria-label="Editor actions">
           <button
@@ -981,6 +997,7 @@ function onJump({ line, col }: { line: number; col: number }) {
           </button>
           <button
             type="button"
+            class="secondary"
             title="Save As a new local file"
             aria-label="Save As"
             :disabled="saving"
@@ -1006,12 +1023,15 @@ function onJump({ line, col }: { line: number; col: number }) {
           <button
             type="button"
             :title="
-              current && current.origin.kind !== 'file'
-                ? 'Rename locally (the original source stays unchanged)'
-                : 'Rename this file'
+              current?.origin.kind === 'project'
+                ? 'Rename project files in the project folder'
+                : current && current.origin.kind !== 'file'
+                  ? 'Rename locally (the original source stays unchanged)'
+                  : 'Rename this file'
             "
+            class="secondary"
             aria-label="Rename"
-            :disabled="saving || !current"
+            :disabled="saving || !current || current.origin.kind === 'project'"
             @click="onRename"
           >
             <svg
@@ -1051,6 +1071,7 @@ function onJump({ line, col }: { line: number; col: number }) {
           </button>
           <button
             ref="downloadBtn"
+            class="secondary"
             type="button"
             aria-haspopup="menu"
             :aria-expanded="downloadMenuOpen"
@@ -1102,28 +1123,18 @@ function onJump({ line, col }: { line: number; col: number }) {
           </button>
           <button
             type="button"
+            class="fullscreen-btn"
             :aria-pressed="fullscreen"
             :title="fullscreenTitle"
             aria-label="Toggle fullscreen editor"
             @click="setFullscreen(!fullscreen)"
           >
-            <svg
-              viewBox="0 0 16 16"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path :d="fullscreenIconPath" />
-            </svg>
+            <FullscreenIcon :exit="fullscreen" />
           </button>
           <button
             v-show="!editingTest"
             ref="splitBtn"
+            class="secondary"
             type="button"
             :aria-pressed="tptpOpen"
             aria-haspopup="menu"
@@ -1148,12 +1159,35 @@ function onJump({ line, col }: { line: number; col: number }) {
             </svg>
           </button>
           <button
+            class="secondary"
             type="button"
             title="File info: KB footprint and edit history"
             aria-label="File info: KB footprint and edit history"
             @click="infoOpen = true"
           >
             &#9432;
+          </button>
+          <button
+            ref="moreBtn"
+            class="more-btn"
+            type="button"
+            aria-haspopup="menu"
+            :aria-expanded="moreMenuOpen"
+            title="More actions"
+            aria-label="More actions"
+            @click="moreMenuOpen = !moreMenuOpen"
+          >
+            <svg
+              viewBox="0 0 16 16"
+              width="16"
+              height="16"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <circle cx="3" cy="8" r="1.5" />
+              <circle cx="8" cy="8" r="1.5" />
+              <circle cx="13" cy="8" r="1.5" />
+            </svg>
           </button>
         </div>
         <span
@@ -1167,8 +1201,18 @@ function onJump({ line, col }: { line: number; col: number }) {
         >
         <span class="spacer"></span>
         <span class="edit-status hint">
+          <button
+            v-if="diags.length"
+            class="linkish phone-only"
+            type="button"
+            aria-haspopup="dialog"
+            @click="problemsOpen = true"
+          >
+            {{ status }}
+          </button>
           <a
             v-if="statusLink"
+            :class="{ 'wide-only': diags.length }"
             class="jump-diag"
             title="Show these in the Diagnostics tab"
             @click="
@@ -1179,7 +1223,9 @@ function onJump({ line, col }: { line: number; col: number }) {
             "
             >{{ status }}</a
           >
-          <template v-else>{{ status }}</template>
+          <span v-else :class="{ 'wide-only': diags.length }">{{
+            status
+          }}</span>
         </span>
       </div>
       <!-- Local save status and errors stay visible under the toolbar. -->
@@ -1278,6 +1324,32 @@ function onJump({ line, col }: { line: number; col: number }) {
     </Card>
 
     <ProblemsPanel :diags="diags" :file="current?.name" @jump="onJump" />
+    <BaseDialog
+      v-model="problemsOpen"
+      class="problems-sheet"
+      width="100vw"
+      aria-label="Problems"
+    >
+      <template #heading>
+        <div class="problems-sheet-bar">
+          <strong>Problems</strong>
+          <span class="hint">{{ current?.name ?? "New file" }}</span>
+          <button
+            class="problems-sheet-close"
+            type="button"
+            aria-label="Close problems"
+            @click="problemsOpen = false"
+          >
+            &times;
+          </button>
+        </div>
+      </template>
+      <ProblemsPanel
+        :diags="diags"
+        :file="current?.name"
+        @jump="jumpFromDialog"
+      />
+    </BaseDialog>
     <StatusLine :text="log.text" :error="log.error" />
 
     <!-- Both menus live OUTSIDE .btn-group (whose overflow:hidden would clip
@@ -1296,10 +1368,65 @@ function onJump({ line, col }: { line: number; col: number }) {
         TPTP Translation
       </button>
     </DropMenu>
+    <DropMenu v-model="moreMenuOpen" :anchor="moreBtn">
+      <button
+        type="button"
+        role="menuitem"
+        :disabled="saving"
+        @click="fromMore(onSaveAs)"
+      >
+        Save As...
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        :disabled="saving || !current || current.origin.kind === 'project'"
+        @click="fromMore(onRename)"
+      >
+        Rename...
+      </button>
+      <button type="button" role="menuitem" @click="fromMore(onDownloadKif)">
+        Download this file ({{ language === "tptp" ? "TPTP" : "KIF" }})
+      </button>
+      <button type="button" role="menuitem" @click="fromMore(onDownloadTptp)">
+        Download the knowledge base (TPTP)
+      </button>
+      <button
+        v-if="!editingTest"
+        type="button"
+        role="menuitem"
+        @click="fromMore(() => (tptpOpen = !tptpOpen))"
+      >
+        {{ tptpOpen ? "Hide" : "Show" }} the TPTP translation
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        @click="fromMore(() => (infoOpen = true))"
+      >
+        File info
+      </button>
+    </DropMenu>
   </div>
 </template>
 
 <style scoped>
+/* The toolbar is the editor's header: its card joins the editor card below
+   it into one bordered block, split by a single divider. */
+.edit-toolbar-card {
+  margin-bottom: 0;
+  padding: 8px 10px;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.edit-toolbar-card + .edit-pane {
+  border-top: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.edit-toolbar-card :deep(.status-line:empty) {
+  display: none;
+}
 /* Edit tab: one compact toolbar row -- filename on the left, status + actions
    pushed right; wraps gracefully when narrow. */
 .edit-toolbar {
@@ -1478,26 +1605,28 @@ a.jump-diag:hover {
    end states; the browser interpolates the geometry morph between them);
    toggling the class directly is still correct with no transition library
    on browsers that lack it. */
-:global(body.edit-fullscreen) .edit-tab {
+body.edit-fullscreen .edit-tab {
   position: fixed;
   inset: 0;
   z-index: 200;
   margin: 0;
   max-width: none;
   background: var(--bg);
-  padding: 16px 20px;
+  padding: calc(16px + env(safe-area-inset-top))
+    calc(20px + env(safe-area-inset-right))
+    calc(16px + env(safe-area-inset-bottom))
+    calc(20px + env(safe-area-inset-left));
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
 }
-:global(body.edit-fullscreen) .edit-pane {
+body.edit-fullscreen .edit-pane {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
-:global(body.edit-fullscreen) .editor-container {
+body.edit-fullscreen .editor-container {
   flex: 1 1 auto;
   height: auto;
   min-height: 0;
@@ -1506,11 +1635,179 @@ a.jump-diag:hover {
 }
 /* Fullscreen flips the pane to the side: row layout, equal halves, both
    columns fluid-height. */
-:global(body.edit-fullscreen) .edit-pane.split {
+body.edit-fullscreen .edit-pane.split {
   flex-direction: row;
 }
-:global(body.edit-fullscreen) .edit-pane.split .editor-container {
+body.edit-fullscreen .edit-pane.split .editor-container {
   flex: 1 1 0;
   height: auto;
+}
+
+/* IDE layout: the tab fills its centered panel, laid out as in fullscreen;
+   the panel is already the whole workspace, so there is no fullscreen. */
+:root[data-layout="ide"] .edit-tab {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+:root[data-layout="ide"] .edit-pane {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+}
+:root[data-layout="ide"] .editor-container {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 240px;
+  resize: none;
+  padding-bottom: 0;
+}
+:root[data-layout="ide"] .edit-pane.split {
+  flex-direction: row;
+}
+:root[data-layout="ide"] .edit-pane.split .editor-container {
+  flex: 1 1 0;
+  height: auto;
+}
+:root[data-layout="ide"] .fullscreen-btn {
+  display: none;
+}
+/* Phones: the toolbar keeps the frequent actions as one even row of touch
+   targets, the rest in the More menu; the editor fills the screen's height
+   (wrapping long lines, see MonacoEditor), and the TPTP pane stacks under
+   it even in fullscreen. */
+.btn-group > .more-btn,
+.phone-only {
+  display: none;
+}
+@media (max-width: 760px) {
+  .btn-group {
+    display: flex;
+    width: 100%;
+  }
+  .btn-group > button {
+    flex: 1 1 0;
+    height: 46px;
+  }
+  .btn-group > button.secondary {
+    display: none;
+  }
+  .btn-group > .more-btn {
+    display: inline-flex;
+  }
+  .phone-only {
+    display: inline;
+  }
+  .wide-only {
+    display: none;
+  }
+  .edit-status .linkish {
+    font-size: inherit;
+  }
+  /* The tab fills the screen under the app bar and does not scroll: the
+     toolbar stays on top, the editor takes the rest and scrolls itself. */
+  .edit-tab {
+    position: fixed;
+    top: var(--sticky-top);
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    padding: 8px calc(var(--page-pad) + env(safe-area-inset-right))
+      calc(8px + env(safe-area-inset-bottom))
+      calc(var(--page-pad) + env(safe-area-inset-left));
+    background: var(--bg);
+  }
+  :global(html:has(.edit-tab)) {
+    overflow: hidden;
+  }
+  .edit-tab > .problems {
+    display: none;
+  }
+  .card.edit-pane {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    margin-bottom: 0;
+  }
+  .editor-container,
+  .edit-pane.split .editor-container {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+    resize: none;
+    padding-bottom: 0;
+  }
+  .edit-pane.split > .tptp-pane {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 0;
+  }
+  .editor-file-tab button {
+    padding: 11px 12px;
+  }
+  .editor-file-tab .close-tab {
+    padding: 11px;
+  }
+  body.edit-fullscreen .edit-pane.split {
+    flex-direction: column;
+  }
+  body.edit-fullscreen .edit-tab {
+    padding-inline: calc(var(--page-pad) + env(safe-area-inset-left))
+      calc(var(--page-pad) + env(safe-area-inset-right));
+  }
+}
+/* The phones' problems dialog: the whole screen, the list scrolling under
+   a title bar. */
+dialog.problems-sheet:modal {
+  inset: 0;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  border: 0;
+  border-radius: 0;
+  background: var(--bg);
+}
+.problems-sheet-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 56px;
+  padding: 0 6px 0 var(--page-pad);
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+}
+.problems-sheet-bar strong {
+  font-size: 17px;
+}
+.problems-sheet-close {
+  margin-left: auto;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+.problems-sheet .problems {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+/* The whole list, scrolling with the dialog -- not the panel's short box. */
+.problems-sheet .problems :deep(.list) {
+  max-height: none;
 }
 </style>

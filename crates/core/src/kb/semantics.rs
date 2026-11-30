@@ -1,10 +1,8 @@
 //! Public re-exports of semantic operations.
-use std::collections::HashSet;
-
 use crate::layer::{Layer, TopLayer};
-use crate::semantics::consts::{CLASS_SYMBOL, FORMULA_SYMBOL, HIGHER_ORDER_CATEGORIES};
-use crate::types::{Element, RelationDomain, RelationRange};
-use crate::{Diagnostic, OpKind, SentenceId, SymbolId, ToDiagnostic};
+use crate::semantics::consts::{CLASS_SYMBOL, FORMULA_SYMBOL};
+use crate::types::{RelationDomain, RelationRange};
+use crate::{Diagnostic, SentenceId, SymbolId};
 
 use super::KnowledgeBase;
 
@@ -71,24 +69,6 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
         self.layer.semantic().is_predicate(sym)
     }
 
-    /// True if `sid` denotes a truth-valued sentence (an operator
-    /// application, a predicate-variable application, or a relation/
-    /// predicate-headed atom) rather than a term.
-    fn sentence_is_logical(&self, sid: SentenceId) -> bool {
-        let Some(sentence) = self.sentence(sid) else {
-            return false;
-        };
-        if sentence.is_operator() {
-            return true;
-        }
-        let head_id = match sentence.elements.first() {
-            Some(Element::Symbol(sym)) => sym.id(),
-            Some(Element::Variable { .. }) => return true,
-            _ => return false,
-        };
-        !self.is_function(head_id)
-    }
-
     /// True if a formula appears anywhere as an argument to a relation or
     /// function in `sid`'s sentence tree -- i.e. `sid` is a higher-order
     /// sentence rather than a first-order one.
@@ -101,24 +81,7 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
     /// a predicate-variable application (`(?REL ?X ?Y)`) occurs anywhere,
     /// including at the root.
     pub fn is_higher_order(&self, sid: SentenceId) -> bool {
-        let Some(sentence) = self.sentence(sid) else {
-            return false;
-        };
-        if matches!(sentence.elements.first(), Some(Element::Variable { .. })) {
-            return true;
-        }
-        let is_operator = sentence.is_operator();
-        let args_start = if matches!(sentence.op(), Some(OpKind::ForAll) | Some(OpKind::Exists)) {
-            2
-        } else {
-            1
-        };
-        sentence.elements[args_start..].iter().any(|e| match e {
-            Element::Sub(sub_id) => {
-                (!is_operator && self.sentence_is_logical(*sub_id)) || self.is_higher_order(*sub_id)
-            }
-            _ => false,
-        })
+        self.layer.semantic().is_higher_order(sid)
     }
 
     /// Names of the [`HIGHER_ORDER_CATEGORIES`] whose predicates occur
@@ -126,18 +89,7 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
     /// may fall into several categories, or none.  Does not itself check
     /// [`Self::is_higher_order`].
     pub fn higher_order_categories(&self, sid: SentenceId) -> Vec<&'static str> {
-        let syn = &self.layer.semantic().syntactic;
-        let syms = syn.sentence_symbols(sid);
-        HIGHER_ORDER_CATEGORIES
-            .iter()
-            .filter(|(_, preds)| {
-                preds
-                    .split(',')
-                    .filter_map(|p| syn.sym_id(p.trim()))
-                    .any(|id| syms.contains(&id))
-            })
-            .map(|(name, _)| *name)
-            .collect()
+        self.layer.semantic().higher_order_categories(sid)
     }
 
     /// Axiom sentences in which `sym` occurs.
@@ -151,99 +103,33 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
             .collect()
     }
 
-    /// Aggregate vocabulary and documentation-coverage counts for an overview
-    /// page.  `classes` / `instances` / `relations` classify every "real"
-    /// symbol (KIF variables, scope-qualified interning keys, and skolem
-    /// constants excluded — the same notion of vocabulary as `search`); a
-    /// symbol may land in several buckets, and `relations` covers predicates
-    /// and functions too.  `documented` / `labeled` count distinct symbols
-    /// carrying a `documentation` / `termFormat` string; `total` is the
-    /// vocabulary size the coverage percentages should divide by.
-    pub fn vocab_stats(&self) -> VocabStats {
-        let syn = &self.layer.semantic().syntactic;
-        let ids = self.real_symbol_ids();
-
-        let mut out = VocabStats {
-            total: ids.len(),
-            ..VocabStats::default()
-        };
-        for &id in &ids {
-            if self.is_class(id) {
-                out.classes += 1;
-            }
-            if self.is_instance(id) {
-                out.instances += 1;
-            }
-            let pred = self.is_predicate(id);
-            let func = self.is_function(id);
-            if pred {
-                out.predicates += 1;
-            }
-            if func {
-                out.functions += 1;
-            }
-            if self.is_relation(id) || pred || func {
-                out.relations += 1;
-            }
-        }
-
-        // Distinct documented/labeled subjects, straight off the head indexes.
-        // Subject/language slots: (documentation SUBJECT LANG "…"),
-        //                         (termFormat LANG SUBJECT "…").
-        // Distinct subjects per language tag; the scalar count is the union.
-        // Subject/language slots: (documentation SUBJECT LANG "…"),
-        //                         (termFormat LANG SUBJECT "…").
-        let coverage = |head: &str, subj_slot: usize, lang_slot: usize| {
-            let mut union: HashSet<crate::types::SymbolId> = HashSet::new();
-            let mut per_lang: std::collections::HashMap<String, HashSet<crate::types::SymbolId>> =
-                std::collections::HashMap::new();
-            for sid in syn.by_head(head).iter().copied() {
-                let Some(sent) = syn.sentence(sid) else {
-                    continue;
-                };
-                let (Some(Element::Symbol(subj)), Some(Element::Symbol(lang))) =
-                    (sent.elements.get(subj_slot), sent.elements.get(lang_slot))
-                else {
-                    continue;
-                };
-                union.insert(subj.id());
-                per_lang
-                    .entry(lang.to_string())
-                    .or_default()
-                    .insert(subj.id());
-            }
-            let mut langs: Vec<(String, usize)> = per_lang
-                .into_iter()
-                .map(|(l, set)| (l, set.len()))
-                .collect();
-            langs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            (union.len(), langs)
-        };
-        (out.documented, out.doc_languages) = coverage("documentation", 1, 2);
-        (out.labeled, out.term_languages) = coverage("termFormat", 2, 1);
-        out
+    /// Summary counts of the promoted axioms, for an overview page (see
+    /// [`KbStats`](crate::KbStats)).  Kept up to date as axioms are promoted
+    /// and retracted, and kept in the store.
+    pub fn kb_stats(&self) -> std::sync::Arc<crate::KbStats> {
+        self.layer.semantic().kb_stats()
     }
 
-    /// Every interned symbol that counts as real KB vocabulary: KIF
-    /// variables (`?x`/`@row`), scope-qualified variable interning keys, and
-    /// CNF skolem constants are excluded.
-    fn real_symbol_ids(&self) -> Vec<SymbolId> {
-        let syn = &self.layer.semantic().syntactic;
-        let mut ids: Vec<SymbolId> = Vec::new();
-        syn.symbols.entries().for_each(|(&sym_id, sym)| {
-            let name = sym.name();
-            if name.starts_with('?') || name.starts_with('@') {
-                return;
-            }
-            if syn.is_skolem(sym_id) {
-                return;
-            }
-            if crate::syntactic::sentence::is_scoped_variable_name(&name) {
-                return;
-            }
-            ids.push(sym_id);
-        });
-        ids
+    /// The vocabulary and documentation-coverage part of
+    /// [`Self::kb_stats`]: the vocabulary the promoted axioms use, classified
+    /// (a symbol may land in several buckets, and `relations` covers
+    /// predicates and functions too), and the symbols their `documentation` /
+    /// `termFormat` axioms cover.  `total` is the vocabulary size the coverage
+    /// percentages should divide by.
+    pub fn vocab_stats(&self) -> VocabStats {
+        let s = self.kb_stats();
+        VocabStats {
+            total: s.symbols,
+            classes: s.classes,
+            instances: s.instances,
+            relations: s.relations,
+            predicates: s.predicates,
+            functions: s.functions,
+            documented: s.documented,
+            labeled: s.labeled,
+            doc_languages: s.doc_languages.clone(),
+            term_languages: s.term_languages.clone(),
+        }
     }
 
     /// True if `sym` has `ancestor` (by name) somewhere in its taxonomy.
@@ -360,21 +246,29 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
         scope: crate::semantics::types::Scope,
     ) -> Vec<Diagnostic> {
         let syntactic = &self.layer.semantic().syntactic;
-        let spans = syntactic.source_span_index();
+        // Where a finding without a location of its own is placed: read only
+        // once one needs it, as reading it reads every source formula.
+        let spans = std::sync::OnceLock::new();
         let one = |sid: SentenceId| -> Vec<Diagnostic> {
+            let validation = self.layer.semantic().validation_scoped(sid, scope);
+            let findings = &validation.findings;
+            if findings.is_empty() {
+                return Vec::new();
+            }
             let source_spans = syntactic.source_spans(sid);
-            self.layer
-                .semantic()
-                .validation_scoped(sid, scope)
+            findings
                 .iter()
                 .flat_map(|e| {
-                    let mut d = e.to_diagnostic();
+                    let mut d = e.clone();
                     if d.sids.is_empty() {
                         d.sids = vec![sid];
                     }
                     if !d.range.file.is_empty() || source_spans.is_empty() {
                         if d.range.file.is_empty() {
-                            if let Some(span) = spans.get(&sid) {
+                            if let Some(span) = spans
+                                .get_or_init(|| syntactic.source_span_index())
+                                .get(&sid)
+                            {
                                 d.range = span.clone();
                             }
                         }
@@ -406,6 +300,338 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Findings of every root, as (sentence, code, message) triples, for
+    /// comparing runs.
+    fn finding_set(kb: &KnowledgeBase) -> Vec<(String, &'static str, String)> {
+        let syn = &kb.layer.semantic.syntactic;
+        let mut out: Vec<_> = kb
+            .validate(crate::ValidationTarget::All, None)
+            .into_iter()
+            .flat_map(|d| {
+                d.sids
+                    .iter()
+                    .map(|&sid| {
+                        (
+                            crate::syntactic::display::sentence_to_plain_kif(sid, syn),
+                            d.code,
+                            d.message.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn fresh(kif: &str) -> KnowledgeBase {
+        let mut kb = KnowledgeBase::new();
+        let r = kb.load_and_promote(SourceFile::kif(PathBuf::from("f.kif"), kif.into()), "f.kif");
+        assert!(r.ok, "{:?}", r.diagnostics);
+        kb
+    }
+
+    #[test]
+    fn probe_validation_follows_tell_promote_and_flush() {
+        const BASE: &str = "(subclass Dog Animal)\n(instance Fido Dog)\n(Loves Fido Rex)";
+        for told in [
+            "(documentation Dog EnglishLanguage \"A dog.\")",
+            "(instance Loves BinaryPredicate)",
+            "(domain Loves 1 Dog)",
+            "(instance Rex Dog)",
+        ] {
+            let mut kb = fresh(BASE);
+            let before = finding_set(&kb);
+            let g = SourceFile::kif(PathBuf::from("g.kif"), told.into());
+            assert!(kb.load(g, "g.kif").ok);
+            let _ = finding_set(&kb);
+            kb.make_session_axiomatic("g.kif").expect("promote");
+            let promoted = finding_set(&kb);
+            let expected = finding_set(&fresh(&format!("{BASE}\n{told}")));
+            assert_eq!(promoted, expected, "after promoting {told}");
+
+            let mut kb = fresh(BASE);
+            assert!(kb.tell(told, "t").ok);
+            let _ = finding_set(&kb);
+            kb.flush_session("t");
+            assert_eq!(finding_set(&kb), before, "after flushing {told}");
+        }
+    }
+
+    /// Whether every root has a stored validation, without validating.
+    fn all_validated(kb: &KnowledgeBase) -> bool {
+        let semantic = &kb.layer.semantic;
+        semantic
+            .syntactic
+            .root_sids()
+            .iter()
+            .all(|sid| semantic.validate.peek(sid).is_some())
+    }
+
+    #[test]
+    fn promotion_leaves_every_root_validated() {
+        let mut kb = KnowledgeBase::new();
+        let a = "(subclass Dog Animal)\n(instance Fido Dog)\n(loves Fido Rex)";
+        let b = "(instance loves BinaryPredicate)";
+        assert!(
+            kb.load(SourceFile::kif(PathBuf::from("a.kif"), a.into()), "a.kif")
+                .ok
+        );
+        assert!(
+            kb.load(SourceFile::kif(PathBuf::from("b.kif"), b.into()), "b.kif")
+                .ok
+        );
+        assert!(kb.promote_sessions(&["a.kif", "b.kif"]).is_empty());
+        assert!(all_validated(&kb));
+
+        kb.remove_file("b.kif");
+        assert!(!all_validated(&kb), "what read b's fact is dropped");
+        kb.make_session_axiomatic("a.kif")
+            .expect("nothing left to promote");
+        assert!(all_validated(&kb));
+        assert_eq!(finding_set(&kb), uncached_finding_set(&kb));
+
+        assert!(kb.tell("(instance Rex Dog)", "t").ok);
+        assert!(
+            !all_validated(&kb),
+            "a tell is validated when read, not on its way in"
+        );
+    }
+
+    /// Sentences that between them give every validator something to find,
+    /// and every upstream fact a validator reads a way to change.
+    const POOL: &[&str] = &[
+        "(subclass Animal Entity)",
+        "(subclass Dog Animal)",
+        "(subclass Cat Animal)",
+        "(instance Fido Dog)",
+        "(instance Rex Cat)",
+        "(instance Rex Dog)",
+        "(disjoint Dog Cat)",
+        "(partition Animal Dog Cat)",
+        "(exhaustiveDecomposition Animal Dog Cat)",
+        "(instance Tom Animal)",
+        "(subclass Relation Entity)",
+        "(subclass Predicate Relation)",
+        "(subclass BinaryPredicate Predicate)",
+        "(subclass BinaryPredicate BinaryRelation)",
+        "(instance loves BinaryPredicate)",
+        "(domain loves 1 Dog)",
+        "(domain loves 2 Cat)",
+        "(loves Fido Rex)",
+        "(subclass Function Relation)",
+        "(subclass UnaryFunction Function)",
+        "(instance FatherFn UnaryFunction)",
+        "(range FatherFn Dog)",
+        "(loves (FatherFn Fido) Rex)",
+        "(FatherFn Fido)",
+        "(documentation Dog EnglishLanguage \"A dog.\")",
+        "(documentation Dog EnglishLanguage \"A canine.\")",
+        "(termFormat EnglishLanguage Dog \"dog\")",
+        "(format EnglishLanguage loves \"%1 loves %2\")",
+        "(instance believes PropositionalAttitude)",
+        "(instance knows PropositionalAttitude)",
+        "(subrelation knows believes)",
+        "(believes Fido (loves Fido Rex))",
+        "(knows Fido (not (loves Fido Rex)))",
+        "(subrelation adores loves)",
+        "(adores Tom Rex)",
+        "(instance Loose Relation)",
+        "(instance bad_name Dog)",
+        "(=> (instance ?X Dog) (instance ?X Animal))",
+        "(<=> (instance ?X Dog) (instance ?X Animal))",
+        "(=> (instance ?X Dog) (loves ?X ?Y))",
+        "(=> (exists (?Y) (loves ?X ?Y)) (instance ?X Dog))",
+        "(not (<=> (instance ?X Dog) (exists (?Y) (loves ?X ?Y))))",
+        "(exists (?Z) (instance Fido Dog))",
+        "(and (instance Fido Dog))",
+    ];
+
+    /// What a KB was given: each file's pool lines and whether it is
+    /// promoted, and the lines told into session `t`.
+    #[derive(Default, Debug)]
+    struct Model {
+        files: std::collections::BTreeMap<String, (Vec<usize>, bool)>,
+        told: Vec<usize>,
+    }
+
+    fn text(lines: &[usize]) -> String {
+        lines
+            .iter()
+            .map(|&i| POOL[i])
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A KB built from scratch to hold what `model` says.
+    fn rebuilt(model: &Model) -> KnowledgeBase {
+        let mut kb = KnowledgeBase::new();
+        for (name, (lines, promoted)) in &model.files {
+            let src = SourceFile::kif(PathBuf::from(name), text(lines));
+            if *promoted {
+                kb.load_and_promote(src, name);
+            } else {
+                kb.load(src, name);
+            }
+        }
+        if !model.told.is_empty() {
+            kb.tell(&text(&model.told), "t");
+        }
+        kb
+    }
+
+    /// [`finding_set`] computed afresh, past the `semantic::validate` cache.
+    fn uncached_finding_set(kb: &KnowledgeBase) -> Vec<(String, &'static str, String)> {
+        let semantic = &kb.layer.semantic;
+        let mut out: Vec<_> = semantic
+            .syntactic
+            .root_sids()
+            .into_iter()
+            .flat_map(|sid| {
+                semantic
+                    .validate_afresh(sid, crate::semantics::types::Scope::Base)
+                    .findings
+                    .iter()
+                    .flat_map(|d| {
+                        let sids = if d.sids.is_empty() {
+                            vec![sid]
+                        } else {
+                            d.sids.clone()
+                        };
+                        sids.into_iter().map(|s| {
+                            (
+                                crate::syntactic::display::sentence_to_plain_kif(
+                                    s,
+                                    &semantic.syntactic,
+                                ),
+                                d.code,
+                                d.message.clone(),
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Random loads, reloads, promotions, tells, flushes and removals: after
+    /// each, the cached findings equal findings computed afresh in the same
+    /// KB, and those of a KB built from scratch to the same content.
+    ///
+    /// A promoted sentence stays an axiom when the file that promoted it drops
+    /// it while another source still holds it, which a KB built from scratch
+    /// does not reproduce; from then on a seed compares within its own KB only.
+    #[test]
+    fn validation_after_any_edits_matches_validating_afresh() {
+        for seed in 1..=48u64 {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut next = move |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % n as u64) as usize
+            };
+            let mut kb = KnowledgeBase::new();
+            let mut model = Model::default();
+            let mut log = Vec::new();
+            let mut sticky = false;
+            for _ in 0..40 {
+                let file = format!("f{}.kif", next(3));
+                let line = next(POOL.len());
+                let before = model.files.get(&file).cloned();
+                let (mut lines, promoted) = before.clone().unwrap_or_default();
+                let op = next(13);
+                let mut load = |kb: &mut KnowledgeBase, lines: &[usize], promote: bool| {
+                    let src = SourceFile::kif(PathBuf::from(&file), text(lines));
+                    if promote {
+                        kb.load_and_promote(src, &file);
+                    } else {
+                        kb.load(src, &file);
+                    }
+                    model.files.insert(file.clone(), (lines.to_vec(), promote));
+                };
+                match op {
+                    // One line more or less, the file staying as promoted as it was.
+                    0..=3 => {
+                        if !lines.contains(&line) {
+                            lines.push(line);
+                        }
+                        load(&mut kb, &lines, promoted);
+                    }
+                    4 | 5 => {
+                        lines.retain(|&l| l != line);
+                        load(&mut kb, &lines, promoted);
+                    }
+                    6 | 7 => {
+                        let whole: Vec<usize> = (0..POOL.len()).filter(|_| next(4) == 0).collect();
+                        load(&mut kb, &whole, op == 6 || promoted);
+                    }
+                    8 => {
+                        if let Some((_, p)) = model.files.get_mut(&file) {
+                            kb.make_session_axiomatic(&file).expect("promote");
+                            *p = true;
+                        }
+                    }
+                    9 => {
+                        kb.tell(POOL[line], "t");
+                        model.told.push(line);
+                    }
+                    10 => {
+                        kb.flush_session("t");
+                        model.told.clear();
+                    }
+                    // A staged edit, committed (demoting what it dropped) and
+                    // promoted.
+                    12 => {
+                        let whole: Vec<usize> = (0..POOL.len()).filter(|_| next(4) == 0).collect();
+                        kb.reload_kif(&text(&whole), &PathBuf::from(&file), &file);
+                        kb.commit(&file);
+                        let _ = kb.make_session_axiomatic(&file);
+                        model.files.insert(file.clone(), (whole, true));
+                    }
+                    _ => {
+                        kb.remove_file(&file);
+                        model.files.remove(&file);
+                    }
+                }
+                if let (Some((old, true)), false) = (&before, op == 12) {
+                    let now = model
+                        .files
+                        .get(&file)
+                        .map(|(l, _)| l.clone())
+                        .unwrap_or_default();
+                    let held_elsewhere = |line: &usize| {
+                        model.told.contains(line)
+                            || model
+                                .files
+                                .iter()
+                                .any(|(name, (l, _))| name != &file && l.contains(line))
+                    };
+                    sticky |= old.iter().any(|l| !now.contains(l) && held_elsewhere(l));
+                }
+                log.push(format!("op {op} on {file} line {line}"));
+                let cached = finding_set(&kb);
+                assert_eq!(
+                    cached,
+                    uncached_finding_set(&kb),
+                    "seed {seed} after {log:?}\nmodel {model:?}"
+                );
+                if !sticky {
+                    assert_eq!(
+                        cached,
+                        finding_set(&rebuilt(&model)),
+                        "seed {seed} after {log:?}\nmodel {model:?} (rebuilt)"
+                    );
+                }
+            }
+        }
+    }
+
     use std::path::PathBuf;
 
     use crate::{KnowledgeBase, SourceFile};
@@ -434,8 +660,8 @@ mod tests {
         findings.sort_by(|a, b| a.range.file.cmp(&b.range.file));
 
         assert_eq!(findings.len(), 2);
-        assert_eq!(findings[0].range.file, "one.kif");
-        assert_eq!(findings[1].range.file, "two.kif");
+        assert_eq!(&*findings[0].range.file, "one.kif");
+        assert_eq!(&*findings[1].range.file, "two.kif");
     }
 
     #[test]

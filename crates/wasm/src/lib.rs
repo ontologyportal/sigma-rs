@@ -14,8 +14,10 @@ mod console_log;
 pub mod external_prover;
 pub mod lsp;
 pub mod session;
+mod store_dir;
 pub mod types;
 
 pub use config::*;
 pub use lsp::*;
 pub use session::*;
+pub use store_dir::StoreDirHandle;

@@ -41,7 +41,7 @@ use crate::{SentenceId, SymbolId};
 
 /// A lowered root sentence: the (free-var-wrapped) expression plus the
 /// constant declarations it needs.  The THF analog of `CachedFormula`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ThfCached {
     pub expr: ThfExpr,
     pub decls: Vec<ThfConst>,
@@ -54,7 +54,7 @@ pub struct ThfCached {
 
 /// Why a sentence did not lower to THF.  Structured so exclusions are
 /// auditable (surfaced as debug logs / future diagnostics), never silent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ThfDrop {
     /// Suppressed by the rewrite pass (a synthetic stands in for it).
     Suppressed,
@@ -73,7 +73,7 @@ pub enum ThfDrop {
 }
 
 /// Cache value for `translation::formulas_thf`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ThfEntry {
     Formula(ThfCached),
     Dropped(ThfDrop),

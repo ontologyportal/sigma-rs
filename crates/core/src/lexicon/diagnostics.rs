@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(diag.unmapped_synsets.total, 1);
         assert_eq!(diag.unmapped_synsets.items[0].words, vec!["cat"]);
         assert_eq!(
-            diag.unmapped_synsets.items[0].span.file,
+            &*diag.unmapped_synsets.items[0].span.file,
             "WordNetMappings30-noun.txt"
         );
         assert_eq!(diag.unmapped_synsets.items[0].span.line, 1);

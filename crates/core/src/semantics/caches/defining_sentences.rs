@@ -16,7 +16,19 @@ use crate::semantics::consts::{
     DOC_RELATION, INSTANCE_RELATION, SUBATTRIBUTE_RELATION, SUBCLASS_RELATION, SUBRELATION_RELATION,
 };
 use crate::semantics::SemanticLayer;
+use crate::syntactic::sentence::Sentence;
 use crate::types::{Element, SentenceId, SymbolId};
+
+/// The relations whose roots `(R S ...)` define `S`, in priority order.
+fn defining_heads() -> [SymbolId; 5] {
+    [
+        SUBCLASS_RELATION.id(),
+        INSTANCE_RELATION.id(),
+        SUBRELATION_RELATION.id(),
+        SUBATTRIBUTE_RELATION.id(),
+        DOC_RELATION.id(),
+    ]
+}
 
 /// Behavior for the `semantic::defining_sentences` cache.
 #[derive(Debug, Default)]
@@ -32,14 +44,8 @@ impl WholeCacheBehavior for DefiningSentences {
         let syn = &parent.syntactic;
         let located = syn.source_span_index();
         let mut out: HashMap<SymbolId, SentenceId> = HashMap::new();
-        for head in [
-            &SUBCLASS_RELATION,
-            &INSTANCE_RELATION,
-            &SUBRELATION_RELATION,
-            &SUBATTRIBUTE_RELATION,
-            &DOC_RELATION,
-        ] {
-            let mut sids = syn.by_head_id(&head.id());
+        for head in defining_heads() {
+            let mut sids = syn.by_head_id(&head);
             sids.sort_unstable();
             for sid in sids.into_iter().filter(|sid| located.contains_key(sid)) {
                 let Some(s) = syn.sentence(sid) else {
@@ -87,7 +93,7 @@ impl WholeCacheBehavior for DefiningSentences {
                 e,
                 Event::RootAdded { .. }
                     | Event::RootRemoved { .. }
-                    | Event::SourceReferencesChanged
+                    | Event::SourceReferencesChanged { .. }
             )
         }) {
             store.invalidate();
@@ -97,6 +103,33 @@ impl WholeCacheBehavior for DefiningSentences {
 }
 
 impl SemanticLayer {
+    /// The symbols whose defining sentence `root` may become or stop being
+    /// when it is added, removed or its source location changes.  A root
+    /// defines its head only as the fallback, so the head counts only while no
+    /// located root defines it ahead of the fallback.
+    pub(crate) fn definition_candidates(&self, root: &Sentence) -> Vec<SymbolId> {
+        let syn = &self.syntactic;
+        let Some(head) = root.head_symbol() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let heads = defining_heads();
+        if heads.contains(&head) {
+            if let Some(Element::Symbol(sym)) = root.elements.get(1) {
+                out.push(sym.id());
+            }
+        }
+        let defined_ahead = heads.iter().any(|&r| {
+            syn.by_head_arg1(r, head)
+                .into_iter()
+                .any(|sid| syn.is_located(sid))
+        });
+        if !defined_ahead {
+            out.push(head);
+        }
+        out
+    }
+
     /// The sentence that defines `sym` (see the module docs), if any.
     pub(crate) fn defining_sentence(&self, sym: SymbolId) -> Option<SentenceId> {
         self.defining_sentences.get(self).get(&sym).copied()

@@ -4,10 +4,10 @@
 
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]
 use sigmakee_rs_core::Parser;
+#[cfg(any(feature = "external-prover", feature = "native-prover"))]
 use sigmakee_rs_core::SourceFile;
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]
 use sigmakee_rs_core::TestCase;
-#[cfg(any(feature = "external-prover", feature = "native-prover"))]
 use sigmakee_rs_core::ToDiagnostic;
 use sigmakee_rs_core::TopLayer;
 
@@ -15,12 +15,13 @@ use super::super::{SdkError, Source};
 use super::Session;
 
 impl<L: TopLayer> Session<L> {
-    /// Read a [`Source`], auto-detect its parser, and load and promote each
-    /// file it yields under its own source key
-    /// ([`KnowledgeBase::load_and_promote`](sigmakee_rs_core::KnowledgeBase::load_and_promote)).
-    /// Every file is promoted, whatever its diagnostics; a file whose
-    /// promotion is rejected stays loaded as unpromoted session content.
-    /// Returns every file's diagnostics.  Works on every backend.
+    /// Read a [`Source`], auto-detect its parser, load each file it yields
+    /// under its own source key, then promote them all at once
+    /// ([`KnowledgeBase::promote_sessions`](sigmakee_rs_core::KnowledgeBase::promote_sessions)),
+    /// which validates the KB.  Every file is promoted, whatever its
+    /// diagnostics; a file whose promotion is rejected stays loaded as
+    /// unpromoted session content.  Returns every file's diagnostics.  Works
+    /// on every backend.
     pub fn ingest(&mut self, src: Source) -> Vec<SdkError> {
         self.ingest_counted(src).1
     }
@@ -29,15 +30,39 @@ impl<L: TopLayer> Session<L> {
     /// source files were actually read -- a single [`Source`] (e.g. a
     /// directory or a git-repo path list) can expand into many.
     pub fn ingest_counted(&mut self, src: Source) -> (usize, Vec<SdkError>) {
-        let sources = match src.read(self.sink().as_ref()).map_err(|e| vec![e]) {
-            Err(e) => return (0, e),
-            Ok(sources) => sources,
-        };
-        let count = sources.len();
-        let errs = sources
-            .into_iter()
-            .flat_map(|src| self.load_and_promote(src))
-            .collect();
+        self.ingest_all_counted([src])
+    }
+
+    /// [`ingest_counted`](Self::ingest_counted) over several sources, promoted
+    /// together: promotion validates the KB, so promoting each source on its
+    /// own would validate it again for each.
+    pub fn ingest_all_counted(
+        &mut self,
+        srcs: impl IntoIterator<Item = Source>,
+    ) -> (usize, Vec<SdkError>) {
+        let mut errs = Vec::new();
+        let mut files = Vec::new();
+        for src in srcs {
+            match src.read(self.sink().as_ref()) {
+                Ok(read) => files.extend(read),
+                Err(e) => errs.push(e),
+            }
+        }
+        let count = files.len();
+        let mut sessions = Vec::with_capacity(count);
+        for src in files {
+            let session = src.key();
+            let r = self.kb.load(src, &session);
+            errs.extend(r.diagnostics.into_iter().map(SdkError::from));
+            sessions.push(session);
+        }
+        let sessions: Vec<&str> = sessions.iter().map(String::as_str).collect();
+        errs.extend(
+            self.kb
+                .promote_sessions(&sessions)
+                .into_iter()
+                .map(|e| SdkError::from(e.to_diagnostic())),
+        );
         (count, errs)
     }
 
@@ -53,6 +78,7 @@ impl<L: TopLayer> Session<L> {
     }
 
     /// Load and promote one file under its own source key; its diagnostics.
+    #[cfg(any(feature = "external-prover", feature = "native-prover"))]
     fn load_and_promote(&mut self, src: SourceFile) -> Vec<SdkError> {
         let session = src.key();
         let r = self.kb.load_and_promote(src, &session);

@@ -235,7 +235,11 @@ fn main_worker() {
     let db = cli.db.clone().or_else(|| manager.db_path());
     let use_db = !cli.no_db && db.is_some() && (is_load || db.as_ref().is_some_and(|p| p.exists()));
     // Flush before rebuild so the store can be recreated.
-    if matches!(cli.command, Cmd::Load { flush } if flush && db.is_some()) {
+    let ingest_batch = match cli.command {
+        Cmd::Load { batch, .. } => batch.unwrap_or(0),
+        _ => 0,
+    };
+    if matches!(cli.command, Cmd::Load { flush, .. } if flush && db.is_some()) {
         run_flush(db.as_deref());
     }
 
@@ -310,6 +314,7 @@ fn main_worker() {
         };
         let kb = open_or_new(
             use_db,
+            ingest_batch,
             || KnowledgeBase::<ProverLayer>::open(db.as_deref().unwrap(), sink.clone()),
             KnowledgeBase::new_native,
         );
@@ -346,6 +351,7 @@ fn main_worker() {
         // `--backend`: the native `ProverLayer` lacks `HasTranslation`.
         let kb = open_or_new(
             use_db,
+            ingest_batch,
             || KnowledgeBase::<TranslationLayer>::open(db.as_deref().unwrap(), sink.clone()),
             KnowledgeBase::new,
         );
@@ -371,6 +377,7 @@ fn main_worker() {
             "native" => {
                 let kb = open_or_new(
                     use_db,
+                    ingest_batch,
                     || KnowledgeBase::<ProverLayer>::open(db.as_deref().unwrap(), sink.clone()),
                     KnowledgeBase::new_native,
                 );
@@ -412,6 +419,7 @@ fn main_worker() {
                 let runner = build_runner(&manager, keep, vampire_portfolio);
                 let kb = open_or_new(
                     use_db,
+                    ingest_batch,
                     || {
                         KnowledgeBase::new_external(runner.clone())
                             .open_like(db.as_deref().unwrap(), sink.clone())
@@ -524,8 +532,12 @@ fn report_load(ok: bool, db: Option<&std::path::Path>, stats: &IngestStats) {
 
 /// Open the persisted KB (exiting with a logged error on failure) or build a
 /// fresh in-memory one when `use_db` is false.
-fn open_or_new<L, E: std::fmt::Display>(
+///
+/// A nonzero `ingest_batch` makes the opened KB load files that many
+/// top-level formulas at a time (`sumo load --batch`).
+fn open_or_new<L: sigmakee_rs_sdk::TopLayer, E: std::fmt::Display>(
     use_db: bool,
+    ingest_batch: usize,
     open: impl FnOnce() -> Result<KnowledgeBase<L>, E>,
     fresh: impl FnOnce() -> KnowledgeBase<L>,
 ) -> KnowledgeBase<L> {
@@ -533,7 +545,10 @@ fn open_or_new<L, E: std::fmt::Display>(
         return fresh();
     }
     match open() {
-        Ok(kb) => kb,
+        Ok(kb) => {
+            kb.cache_config().set_ingest_batch(ingest_batch);
+            kb
+        }
         Err(d) => {
             log::error!("failed to open DB: {d}");
             process::exit(1);
@@ -585,7 +600,7 @@ where
     }
 
     match cmd {
-        Cmd::Load { flush: _ } => run_load(session, manager),
+        Cmd::Load { .. } => run_load(session, manager),
 
         Cmd::Validate {
             formula,
@@ -793,27 +808,25 @@ fn ingest_constituents<L: TopLayer>(
     branch: Option<&str>,
     stats: &mut IngestStats,
 ) {
-    for src in manager.resolve_sources(git, branch) {
-        let (n, errs) = session.ingest_counted(src);
-        stats.sources += n;
-        for e in errs {
-            match e.severity() {
-                sigmakee_rs_sdk::Severity::Error => {
-                    stats.errors += 1;
-                    log::error!("ingest: {e}");
-                }
-                sigmakee_rs_sdk::Severity::Warning => {
-                    stats.warnings += 1;
-                    log::warn!("ingest: {e}");
-                }
-                sigmakee_rs_sdk::Severity::Info => {
-                    stats.infos += 1;
-                    log::info!("ingest: {e}");
-                }
-                sigmakee_rs_sdk::Severity::Hint => {
-                    stats.hints += 1;
-                    log::debug!("ingest: {e}");
-                }
+    let (n, errs) = session.ingest_all_counted(manager.resolve_sources(git, branch));
+    stats.sources += n;
+    for e in errs {
+        match e.severity() {
+            sigmakee_rs_sdk::Severity::Error => {
+                stats.errors += 1;
+                log::error!("ingest: {e}");
+            }
+            sigmakee_rs_sdk::Severity::Warning => {
+                stats.warnings += 1;
+                log::warn!("ingest: {e}");
+            }
+            sigmakee_rs_sdk::Severity::Info => {
+                stats.infos += 1;
+                log::info!("ingest: {e}");
+            }
+            sigmakee_rs_sdk::Severity::Hint => {
+                stats.hints += 1;
+                log::debug!("ingest: {e}");
             }
         }
     }

@@ -73,11 +73,10 @@ impl FormulaValidator for DocumentationCompleteness {
             .collect();
         defined.dedup();
 
-        let coverage = cx.doc_coverage();
         let mut out: Vec<BoxedError> = Vec::new();
         for sym in defined {
             let name = cx.sym_name(sym);
-            match coverage.documentation.get(&sym) {
+            match cx.documentation_counts(sym) {
                 None => out.push(Box::new(MissingDocumentation { sym: name.clone() })),
                 Some(per_language) => {
                     for (language, &count) in per_language.iter().filter(|(_, &n)| n > 1) {
@@ -89,11 +88,11 @@ impl FormulaValidator for DocumentationCompleteness {
                     }
                 }
             }
-            if !coverage.term_format.contains(&sym) {
+            if !cx.has_term_format(sym) {
                 out.push(Box::new(MissingTermFormat { sym: name.clone() }));
             }
             let is_relation = cx.is_relation(sym) || cx.is_predicate(sym) || cx.is_function(sym);
-            if is_relation && !coverage.format.contains(&sym) {
+            if is_relation && !cx.has_format(sym) {
                 out.push(Box::new(MissingFormatString { sym: name }));
             }
         }

@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use crate::cache::events::{build_schedule_indexed, CycleError, Event, ReactorDecl};
 use crate::cache::persistence::PersistableCache;
 use crate::cache::router::{route_with_schedule, ReactorEntry, RouteOutcome};
-use crate::persist::PersistenceBackend;
+use crate::persist::{PersistenceBackend, RecordSource};
 use crate::DiagResult;
 
 /// A layer's reactor schedule, computed once and memoised.  The schedule (which
@@ -143,6 +143,39 @@ pub(crate) trait Layer {
         }
         for cache in self.own_persistable() {
             cache.thaw(backend)?;
+        }
+        Ok(())
+    }
+
+    /// Bring every registered cache (this layer down, inner layers first) up
+    /// over an opened store: paged caches attach to `records` and read their
+    /// entries on demand, the rest thaw their blobs from `backend`.  The
+    /// open-store counterpart of [`Self::restore_caches_from`].
+    fn attach_caches(
+        &self,
+        backend: &dyn PersistenceBackend,
+        records: &std::sync::Arc<dyn RecordSource>,
+    ) -> DiagResult<()> {
+        if let Some(inner) = self.inner() {
+            inner.attach_caches(backend, records)?;
+        }
+        for cache in self.own_persistable() {
+            cache.attach(backend, records)?;
+        }
+        Ok(())
+    }
+
+    /// Write every registered cache (this layer down) back to the store it was
+    /// attached from and commit atomically.  Paged caches write only the
+    /// records that changed since the last flush.
+    fn flush_caches(&self, backend: &mut dyn PersistenceBackend) -> DiagResult<()> {
+        let caches = self.persistable();
+        for cache in &caches {
+            cache.flush(backend)?;
+        }
+        backend.commit()?;
+        for cache in &caches {
+            cache.mark_clean();
         }
         Ok(())
     }

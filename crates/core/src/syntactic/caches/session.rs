@@ -8,18 +8,19 @@
 //!     (`register`, through a shared `&`).
 //!   * **axiom status** is event-driven. `SessionAxiomatized` promotes a
 //!     session's members: each newly-promoted sid (not already in the cache-wide
-//!     `promoted` set) is emitted as `AxiomsPromoted`, consumed by the
+//!     `promoted` map) is emitted as `AxiomsPromoted`, consumed by the
 //!     `axiom_index` and `sine` reactors. `SessionRetracted` drops a
 //!     non-axiomatic session wholesale; `RootRemoved` clears an individual sid
-//!     from every session's membership and the `promoted` set, dropping emptied
+//!     from every session's membership and the `promoted` map, dropping emptied
 //!     sessions.
 //!
-//! A root is an *axiom* iff it is in the `promoted` set. New sentences are
+//! A root is an *axiom* iff it is in the `promoted` map. New sentences are
 //! transient until their session is axiomatized.
 
 use std::collections::HashSet;
 
-use dashmap::{DashMap, DashSet};
+use dashmap::mapref::entry::Entry;
+use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::events::{Event, EventKind};
@@ -45,16 +46,52 @@ pub(crate) struct SessionEntry {
     pub axiomatized: bool,
 }
 
+/// The sessions an axiom was promoted from.  Never empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Promoters {
+    /// The usual case: one session.
+    One(SessionId),
+    /// Two or more sessions, in the order they promoted.
+    Many(Box<[SessionId]>),
+}
+
+impl Promoters {
+    fn ids(&self) -> &[SessionId] {
+        match self {
+            Self::One(id) => std::slice::from_ref(id),
+            Self::Many(ids) => ids,
+        }
+    }
+
+    /// Record `id` as a promoter.  Idempotent.
+    fn add(&mut self, id: SessionId) {
+        if !self.ids().contains(&id) {
+            let mut ids = self.ids().to_vec();
+            ids.push(id);
+            *self = Self::Many(ids.into_boxed_slice());
+        }
+    }
+
+    /// Forget `id` as a promoter.  `false` when no promoter would remain, in
+    /// which case `self` is left as it was and must be discarded.
+    fn remove(&mut self, id: SessionId) -> bool {
+        let rest: Vec<SessionId> = self.ids().iter().copied().filter(|&p| p != id).collect();
+        match rest.as_slice() {
+            [] => return false,
+            [only] => *self = Self::One(*only),
+            _ => *self = Self::Many(rest.into_boxed_slice()),
+        }
+        true
+    }
+}
+
 /// Cache-wide companion state.
 #[derive(Debug, Default)]
 pub(crate) struct SessionSide {
-    /// Every sid currently promoted to an axiom (across all sessions). A sentence
-    /// shared across sessions promotes at most once. Cleared per-sid on
-    /// `RootRemoved`.
-    promoted: DashSet<SentenceId>,
-    /// Which session(s) an axiom was promoted from, for lineage. Cleared per-sid
-    /// on `RootRemoved`.
-    promoted_by: DashMap<SentenceId, HashSet<String>>,
+    /// Every sid currently promoted to an axiom, with the session(s) it was
+    /// promoted from.  A sentence shared across sessions promotes at most
+    /// once.  Cleared per-sid on `RootRemoved`.
+    promoted: DashMap<SentenceId, Promoters>,
     /// Negative overlay: per session (by [`SessionId`]), the axiom sids a staged
     /// file update would remove. The axiom stays globally live but is hidden from
     /// this session's scoped view, provided no *other* session promoted it (see
@@ -111,8 +148,8 @@ impl SessionSide {
     /// take effect): no session other than `s` promoted `sid`, so committing the
     /// removal would truly drop it from Base.
     fn tombstone_active(&self, s: SessionId, sid: SentenceId) -> bool {
-        match self.promoted_by.get(&sid) {
-            Some(promoters) => promoters.iter().all(|p| session_id(p) == s),
+        match self.promoted.get(&sid) {
+            Some(promoters) => promoters.ids().iter().all(|&p| p == s),
             None => true,
         }
     }
@@ -127,7 +164,7 @@ impl EagerMapBehavior for SessionCache {
     type Key = String;
     type Value = SessionEntry;
     type Side = SessionSide;
-    type SideSnapshot = Vec<SentenceId>;
+    type SideSnapshot = Vec<(SentenceId, Promoters)>;
 
     const NAME: &'static str = "syntactic::sessions";
 
@@ -140,16 +177,19 @@ impl EagerMapBehavior for SessionCache {
     }
 
     fn produces(&self) -> &'static [EventKind] {
-        &[EventKind::AxiomsPromoted]
+        &[EventKind::AxiomsPromoted, EventKind::AxiomsRetracted]
     }
 
-    fn snapshot_side(&self, side: &SessionSide) -> Vec<SentenceId> {
-        side.promoted.iter().map(|r| *r).collect()
+    fn snapshot_side(&self, side: &SessionSide) -> Vec<(SentenceId, Promoters)> {
+        side.promoted
+            .iter()
+            .map(|r| (*r.key(), r.value().clone()))
+            .collect()
     }
 
-    fn restore_side(&self, side: &SessionSide, snap: Vec<SentenceId>) {
-        for sid in snap {
-            side.promoted.insert(sid);
+    fn restore_side(&self, side: &SessionSide, snap: Vec<(SentenceId, Promoters)>) {
+        for (sid, promoters) in snap {
+            side.promoted.insert(sid, promoters);
         }
     }
 
@@ -161,6 +201,7 @@ impl EagerMapBehavior for SessionCache {
         side: &SessionSide,
     ) -> Vec<Event> {
         let mut out = Vec::new();
+        let mut retracted = Vec::new();
         for e in events {
             match e {
                 // ── Promotion ────────────────────────────────────────────────
@@ -181,21 +222,21 @@ impl EagerMapBehavior for SessionCache {
                     let mut promoted_now: Vec<SentenceId> =
                         entry.sentences.iter().copied().collect();
                     promoted_now.sort_unstable();
-                    let newly: Vec<SentenceId> = promoted_now
-                        .iter()
-                        .copied()
-                        .filter(|sid| side.promoted.insert(*sid))
-                        .collect();
+                    let id = session_id(session);
+                    let mut newly: Vec<SentenceId> = Vec::new();
+                    for &sid in &promoted_now {
+                        match side.promoted.entry(sid) {
+                            Entry::Occupied(mut promoters) => promoters.get_mut().add(id),
+                            Entry::Vacant(slot) => {
+                                slot.insert(Promoters::One(id));
+                                newly.push(sid);
+                            }
+                        }
+                    }
                     store.modify_entry(session.clone(), |entry| {
                         entry.axiomatized = true;
                         entry.sentences.clear();
                     });
-                    for sid in &promoted_now {
-                        side.promoted_by
-                            .entry(*sid)
-                            .or_default()
-                            .insert(session.clone());
-                    }
                     if !newly.is_empty() {
                         out.push(Event::AxiomsPromoted { sids: newly });
                     }
@@ -214,8 +255,9 @@ impl EagerMapBehavior for SessionCache {
 
                 // ── Individual retraction ────────────────────────────────────
                 Event::RootRemoved { sid, .. } => {
-                    side.promoted.remove(sid);
-                    side.promoted_by.remove(sid);
+                    if side.promoted.remove(sid).is_some() {
+                        retracted.push(*sid);
+                    }
                     side.untombstone_everywhere(*sid);
                     let containing: Vec<String> = {
                         let mut v = Vec::new();
@@ -230,7 +272,12 @@ impl EagerMapBehavior for SessionCache {
                         store.modify_entry(name.clone(), |entry| {
                             entry.sentences.remove(sid);
                         });
-                        if store.get(&name).is_some_and(|e| e.sentences.is_empty()) {
+                        // An axiomatized session stays: its entry is what names
+                        // it as a promoter.
+                        if store
+                            .get(&name)
+                            .is_some_and(|e| e.sentences.is_empty() && !e.axiomatized)
+                        {
                             store.evict_keys(&[name]);
                         }
                     }
@@ -238,6 +285,9 @@ impl EagerMapBehavior for SessionCache {
 
                 _ => {}
             }
+        }
+        if !retracted.is_empty() {
+            out.push(Event::AxiomsRetracted { sids: retracted });
         }
         out
     }
@@ -254,6 +304,27 @@ impl EagerMap<SessionCache> {
             newly = entry.sentences.insert(sid);
         });
         newly
+    }
+
+    /// Forget that `session` references root `sid`, dropping the session once
+    /// it holds nothing and was never promoted (as a root's removal does).
+    /// Returns `true` iff it did reference it.
+    pub(crate) fn unregister(&self, session: &str, sid: SentenceId) -> bool {
+        let key = session.to_string();
+        let Some(entry) = self.entries().get(&key) else {
+            return false;
+        };
+        if !entry.sentences.contains(&sid) {
+            return false;
+        }
+        if entry.sentences.len() == 1 && !entry.axiomatized {
+            self.entries().evict_keys(&[key]);
+        } else {
+            self.entries().modify_entry(key, |entry| {
+                entry.sentences.remove(&sid);
+            });
+        }
+        true
     }
 
     /// The root sids recorded for `session` (empty if the session is unknown).
@@ -300,10 +371,18 @@ impl EagerMap<SessionCache> {
         out
     }
 
+    /// Whether `session` is among the sessions `sid` was promoted from.
+    pub(crate) fn promoted_by(&self, sid: SentenceId, session: &str) -> bool {
+        self.side()
+            .promoted
+            .get(&sid)
+            .is_some_and(|p| p.ids().contains(&session_id(session)))
+    }
+
     /// `true` if `sid` is currently a promoted axiom; otherwise it is a transient
     /// assertion.
     pub(crate) fn is_axiom(&self, sid: SentenceId) -> bool {
-        self.side().promoted.contains(&sid)
+        self.side().promoted.contains_key(&sid)
     }
 
     // -- Tombstones (scoped staged removals) — keyed by `SessionId` -----------
@@ -346,28 +425,32 @@ impl EagerMap<SessionCache> {
     /// provenance. Returns `true` if no promoter remains, in which case it
     /// ceases to be a Base axiom.
     pub(crate) fn demote(&self, name: &str, sid: SentenceId) -> bool {
-        let now_empty = match self.side().promoted_by.get_mut(&sid) {
-            Some(mut p) => {
-                p.remove(name);
-                p.is_empty()
+        match self.side().promoted.entry(sid) {
+            Entry::Occupied(mut promoters) => {
+                if promoters.get_mut().remove(session_id(name)) {
+                    return false;
+                }
+                promoters.remove();
+                true
             }
-            None => true,
-        };
-        if now_empty {
-            self.side().promoted_by.remove(&sid);
-            self.side().promoted.remove(&sid);
+            Entry::Vacant(_) => true,
         }
-        now_empty
     }
 
-    /// The session(s) an axiom was promoted from (lineage). Empty for a non-axiom
-    /// or unknown sid.
+    /// The session(s) an axiom was promoted from (lineage), by name and
+    /// sorted. Empty for a non-axiom or unknown sid.
     pub(crate) fn provenance_of(&self, sid: SentenceId) -> Vec<String> {
-        self.side()
-            .promoted_by
-            .get(&sid)
-            .map(|s| s.iter().cloned().collect())
-            .unwrap_or_default()
+        let Some(promoters) = self.side().promoted.get(&sid).map(|p| p.value().clone()) else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        self.entries().for_each(|(name, _)| {
+            if promoters.ids().contains(&session_id(name)) {
+                names.push(name.clone());
+            }
+        });
+        names.sort_unstable();
+        names
     }
 }
 
@@ -389,5 +472,65 @@ impl SyntacticLayer {
     #[allow(dead_code)]
     pub(crate) fn axiom_provenance(&self, sid: SentenceId) -> Vec<String> {
         self.sessions.provenance_of(sid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removing_an_axiom_reports_its_retraction() {
+        use crate::layer::Layer;
+        let mut layer = SyntacticLayer::default();
+        layer.load_kif("(subclass Dog Animal)", "a");
+        layer.load_kif_assert("(instance Rex Dog)", "t");
+        let told = layer.sessions.session_sentences("t")[0];
+        let axiom = *layer
+            .root_sids()
+            .iter()
+            .find(|&&sid| layer.is_axiom(sid))
+            .unwrap();
+        let removed = |sid| Event::RootRemoved {
+            sid,
+            sentences: vec![(*layer.sentence(sid).unwrap()).clone()],
+        };
+        let retracted = |outcome: crate::cache::router::RouteOutcome| -> Vec<SentenceId> {
+            outcome
+                .emitted
+                .into_iter()
+                .flat_map(|e| match e {
+                    Event::AxiomsRetracted { sids } => sids,
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+
+        assert!(retracted(layer.cascade(vec![removed(told)])).is_empty());
+        assert_eq!(retracted(layer.cascade(vec![removed(axiom)])), [axiom]);
+    }
+
+    #[test]
+    fn promoters_stay_two_words() {
+        assert_eq!(std::mem::size_of::<Promoters>(), 16);
+    }
+
+    #[test]
+    fn promoters_add_and_remove() {
+        let mut p = Promoters::One(1);
+        p.add(1);
+        assert_eq!(p, Promoters::One(1));
+        p.add(2);
+        p.add(3);
+        p.add(2);
+        assert_eq!(p.ids(), &[1, 2, 3]);
+
+        assert!(p.remove(9), "an unknown session changes nothing");
+        assert_eq!(p.ids(), &[1, 2, 3]);
+        assert!(p.remove(2));
+        assert!(p.remove(1));
+        assert_eq!(p, Promoters::One(3));
+        assert!(!p.remove(3), "the last promoter cannot be removed in place");
+        assert_eq!(p, Promoters::One(3));
     }
 }

@@ -8,7 +8,7 @@ use crate::{SentenceId, SymbolId};
 // ---------------------------------------------------------------------------
 
 /// Describes the expected type of a relation argument value.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum RelationDomain {
     /// Argument must be an instance of this class.
     Domain(SymbolId),
@@ -30,7 +30,7 @@ impl RelationDomain {
 
 /// Describes the expected type of a relation return value.
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum RelationRange {
     /// Argument must be an instance of this class.
     Range(SymbolId),
@@ -60,7 +60,7 @@ pub use super::taxonomy::{TaxDirection, TaxRelation};
 /// A single documentation blurb as authored in the ontology.
 ///
 /// `text` has the surrounding quotes of the KIF string literal stripped.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DocEntry {
     /// The documentation relation symbol (e.g. `documentation`).
     pub rel: SymbolId,
@@ -75,7 +75,7 @@ pub struct DocEntry {
 // ---------------------------------------------------------------------------
 
 /// Helper Enum. Used to wrap output of [`SemanticLayer::infer_class_scoped`](super::SemanticLayer::infer_class_scoped)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum ClassInference {
     /// The inference could not determine the type of the symbol
     Unknown,

@@ -7,7 +7,11 @@ import { test } from "node:test";
 const WASM_STUB =
   "data:text/javascript," +
   encodeURIComponent(
-    "export default async () => {}; export class Session {} export class Config {}" +
+    "export default async () => {}; export class Config {}" +
+      " export class Session { constructor() { this.calls = []; }" +
+      " ingest(text, tag) { this.calls.push(['ingest', tag]);" +
+      " return text.includes('(bad') ? ['parse error'] : []; }" +
+      " promoteAll(tags) { this.calls.push(['promoteAll', tags]); return []; } }" +
       " export const parseTest = () => {}, parseTptpTest = () => {}, sumoSymbols = () => ({});",
   );
 registerHooks({
@@ -17,7 +21,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { formatKif, formatTest } = await import("./sdk.mjs");
+const { formatKif, formatTest, Session, Source } = await import("./sdk.mjs");
 
 const EXPECTED = [
   "(=>",
@@ -129,4 +133,28 @@ test("formatTest preserves minimum languages and rejects invalid values", () => 
       `(minLang ${minLang})\n(query (p a))\n`,
     );
   assert.throws(() => formatTest({ minLang: "typo" }), /minLang/);
+});
+
+test("a GitHub ingest promotes files that loaded with diagnostics", async (t) => {
+  const files = {
+    "A.kif": "(subclass Dog Animal)",
+    "B.kif": "(instance Rex Dog)\n(bad",
+    "C.kif": null,
+  };
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.includes("/git/trees/"))
+      return Response.json({
+        tree: Object.keys(files).map((path) => ({ type: "blob", path })),
+      });
+    const text = files[url.split("/").pop()];
+    return text === null
+      ? new Response("", { status: 404 })
+      : new Response(text);
+  });
+  const s = new Session();
+  const report = await s.ingest(Source.gitHub({ owner: "o", repo: "r" }));
+  assert.deepEqual(report.files, ["A.kif", "B.kif"]);
+  assert.equal(report.loaded, 1);
+  assert.deepEqual(report.errors, ["B.kif: parse error", "C.kif: HTTP 404"]);
+  assert.deepEqual(s.kb.calls.at(-1), ["promoteAll", ["A.kif", "B.kif"]]);
 });

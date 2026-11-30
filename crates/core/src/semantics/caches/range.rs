@@ -76,7 +76,8 @@ impl CacheBehavior for Range {
             EventKind::RelationAdded,
             EventKind::RelationRemoved,
             EventKind::AxiomsPromoted,
-            EventKind::SessionReferenced,
+            EventKind::AxiomsRetracted,
+            EventKind::SessionScopeChanged,
             EventKind::SessionRetracted,
         ]
     }
@@ -106,7 +107,7 @@ impl CacheBehavior for Range {
         let mut out = vec![];
         let mut dirty = false;
         for event in events {
-            if let Event::AxiomsPromoted { sids } = event {
+            if let Event::AxiomsPromoted { sids } | Event::AxiomsRetracted { sids } = event {
                 for sid in sids {
                     if let Some(rel) =
                         range_edge_relation(parent, *sid).or_else(|| parent.subrelation_child(*sid))
@@ -119,7 +120,7 @@ impl CacheBehavior for Range {
             }
             // Whole session scope: the edge's relation and everything below it
             // in the subrelation lattice are affected (see `Domain`).
-            if let Event::SessionReferenced { session, sids } = event {
+            if let Event::SessionScopeChanged { session, sids } = event {
                 let s = Scope::Session(session_id(session));
                 for sid in sids {
                     if let Some(rel) =

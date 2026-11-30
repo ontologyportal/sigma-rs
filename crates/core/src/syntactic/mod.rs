@@ -27,11 +27,11 @@ use crate::DiagResult;
 use caches::axiom_index::AxiomIndex;
 use caches::occurrences::OccurrenceIndex;
 use caches::residue_index::ResidueCache;
+use caches::search_text::SearchText;
 use caches::sentence_symbols::SentenceSymbols;
 use caches::sentence_vars::SentenceVars;
 use caches::sentences::SentenceCache;
 use caches::session::SessionCache;
-use caches::sine_index::SineCache;
 use caches::source::SourceCache;
 use caches::symbol::SymbolCache;
 use caches::term_facts::TermFactsCache;
@@ -82,6 +82,9 @@ pub(crate) struct SyntacticLayer {
     /// unifying head/subject/partial-pattern lookup, with decodable two-word
     /// sketches.  See [`caches::residue_index`].
     pub residue: Eager<ResidueCache>,
+    /// Each symbol's natural-language text (`termFormat` / `documentation` /
+    /// `format`), the table search scans.  See [`caches::search_text`].
+    pub(crate) search_text: EagerMap<SearchText>,
     /// Axiom-occurrence reverse index: symbol -> axiom SentenceIds it appears in.
     pub(crate) axiom_index: EagerMap<AxiomIndex>,
     /// Compute cache listing all symbols inside a sentence (recursive).
@@ -104,8 +107,8 @@ pub(crate) struct SyntacticLayer {
     ///
     /// Use the `sine_add_axiom` / `sine_remove_axiom` / `sine_add_axioms` /
     /// `sine_rebuild` wrapper methods, which handle symbol extraction.
-    /// For read-only access use `sine.with_ref(|opt| …)`.  See [`caches::sine_index`].
-    pub(crate) sine: Eager<SineCache>,
+    /// For reads use [`Self::sine_current`].  See [`caches::sine_index`].
+    pub(crate) sine: sine::SineIndex,
 
     /// Shared cache config (an `Arc`-backed clone every cache here also holds).
     pub(crate) config: CacheConfig,
@@ -158,6 +161,7 @@ impl SyntacticLayer {
             session: std::sync::Arc::new(file.to_owned()),
             file: source,
             staged: false,
+            part: crate::cache::events::SourcePart::Whole,
         }]);
         let errors = outcome.errors;
 
@@ -187,12 +191,13 @@ impl SyntacticLayer {
             sessions: EagerMap::new(cfg, SessionCache),
             occurrences: EagerMap::new(cfg, OccurrenceIndex),
             residue: Eager::new(cfg, ResidueCache),
+            search_text: EagerMap::new(cfg, SearchText),
             axiom_index: EagerMap::new(cfg, AxiomIndex),
             sentence_symbols: Cache::new(cfg, SentenceSymbols),
             sentence_vars: Cache::new(cfg, SentenceVars),
             term_facts: Cache::new(cfg, TermFactsCache),
             synthetic_origin: HashMap::new(),
-            sine: Eager::new(cfg, SineCache),
+            sine: sine::SineIndex::new(cfg),
             config: cfg.clone(),
         }
     }
@@ -315,9 +320,8 @@ impl Layer for SyntacticLayer {
     }
 
     fn initialize_own_caches(&self) {
-        // The residue index is a derived view not in `own_persistable`; the
-        // persist-open thaw leaves it empty, so it must be rebuilt from the
-        // restored sentence store here.
+        // The residue index is persisted with the store; this completes it
+        // from the sentence store for whatever a snapshot did not carry.
         self.residue.initialize(self);
     }
 
@@ -328,6 +332,7 @@ impl Layer for SyntacticLayer {
         //   store   FormulaAdded/Removed   -> RootAdded / RootRemoved / SentencesChanged
         //   occurrences / residue_index react to RootAdded/Removed
         //   (residue_index re-emits RelationAdded/Removed for the semantic layer).
+        //   search_text reacts to RelationAdded/Removed.
         //   sessions  SessionAxiomatized -> AxiomsPromoted; RootRemoved cleanup.
         //   axiom_index / sine  react to AxiomsPromoted (add) / RootRemoved (drop).
         vec![
@@ -336,8 +341,9 @@ impl Layer for SyntacticLayer {
             bind(&self.sessions, self),
             bind(&self.occurrences, self),
             bind(&self.residue, self),
+            bind(&self.search_text, self),
             bind(&self.axiom_index, self),
-            bind(&self.sine, self),
+            bind(self.sine.cache(), self),
             bind(&self.term_facts, self),
         ]
     }
@@ -352,8 +358,10 @@ impl Layer for SyntacticLayer {
             &self.sentences,
             &self.sessions,
             &self.occurrences,
+            &self.residue,
+            &self.search_text,
             &self.axiom_index,
-            &self.sine,
+            self.sine.cache(),
         ]
     }
 
@@ -369,24 +377,54 @@ impl Layer for SyntacticLayer {
         &self,
         backend: &dyn crate::persist::PersistenceBackend,
     ) -> DiagResult<()> {
-        use crate::cache::persistence::PersistableCache;
-        use crate::syntactic::sentence::{clear_thaw_pool, seed_thaw_pool};
+        self.load_symbols_first(|cache| cache.thaw(backend))
+    }
 
-        self.symbols.thaw(backend)?;
-        seed_thaw_pool(self.symbols.snapshot());
+    /// As [`Self::restore_caches_from`], symbol table first.
+    fn attach_caches(
+        &self,
+        backend: &dyn crate::persist::PersistenceBackend,
+        records: &std::sync::Arc<dyn crate::persist::RecordSource>,
+    ) -> DiagResult<()> {
+        self.load_symbols_first(|cache| {
+            #[cfg(feature = "snapshot")]
+            if cache.cache_key() == <SentenceCache as crate::cache::EagerMapBehavior>::NAME {
+                // A sentence record names its symbols by id; each on-demand
+                // decode resolves them against the live symbol table.
+                let symbols = self.symbols.shared_entries();
+                return self.sentences.attach_records(
+                    backend,
+                    records,
+                    Some(std::sync::Arc::new(move |decode: &mut dyn FnMut()| {
+                        crate::syntactic::sentence::with_thaw_pool(&symbols, decode)
+                    })),
+                );
+            }
+            cache.attach(backend, records)
+        })
+    }
+}
+
+impl SyntacticLayer {
+    /// Run `load` over every persistable cache, the symbol table first and
+    /// the rest inside a thaw pool seeded from it.
+    fn load_symbols_first(
+        &self,
+        load: impl Fn(&dyn crate::cache::persistence::PersistableCache) -> DiagResult<()>,
+    ) -> DiagResult<()> {
+        use crate::cache::persistence::PersistableCache;
+
+        load(&self.symbols)?;
 
         let symbols_key = self.symbols.cache_key();
-        let result = (|| -> DiagResult<()> {
+        crate::syntactic::sentence::with_thaw_pool(&self.symbols.shared_entries(), || {
             for cache in self.own_persistable() {
                 if cache.cache_key() == symbols_key {
                     continue;
                 }
-                cache.thaw(backend)?;
+                load(cache)?;
             }
             Ok(())
-        })();
-
-        clear_thaw_pool();
-        result
+        })
     }
 }

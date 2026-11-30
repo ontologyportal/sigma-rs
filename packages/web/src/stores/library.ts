@@ -403,11 +403,11 @@ export const useLibraryStore = defineStore("library", {
      *  it later leaves it in the library rather than dropping it. Covers
      *  constituents saved before the library existed (a `url` whose name
      *  is the URL, a `file` restored from OPFS) and is a no-op for `sumo`
-     *  origin and for anything already listed. Never touches OPFS: a
+     *  and `project` origins and for anything already listed. Never touches OPFS: a
      *  `file` constituent's text is already there, or it could not have
      *  been loaded. */
     ensureEntry(name: string, origin: Origin, size: number): void {
-      if (origin.kind === "sumo") return;
+      if (origin.kind === "sumo" || origin.kind === "project") return;
       if (this.entries.some((e) => e.kind === origin.kind && e.name === name))
         return;
       const added = Date.now();

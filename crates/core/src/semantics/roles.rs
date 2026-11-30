@@ -51,7 +51,7 @@ pub(crate) fn disjoint_decomp_active() -> bool {
 use crate::types::{Element, OpKind, Sentence, SentenceId, Symbol, SymbolId};
 
 /// The five operator/class ids the oracle keys taxonomy reasoning on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TaxonomyRoles {
     pub instance: SymbolId,
     pub subclass: SymbolId,

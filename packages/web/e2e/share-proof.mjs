@@ -154,7 +154,7 @@ try {
       reportFiles: [{ name: "custom.kif", text: "(subclass Cat Mammal)" }],
     });
     if (!stale.reportContext.error) throw Error("Stale snapshot was accepted");
-    handlers.newSession();
+    await handlers.newSession();
     const auditFiles = [
       {
         name: "contradiction.kif",

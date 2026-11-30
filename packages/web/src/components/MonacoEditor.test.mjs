@@ -64,6 +64,10 @@ async function fixture() {
     },
     onDidChangeModelContent() {},
     onDidChangeCursorPosition() {},
+    addCommand() {
+      return null;
+    },
+    updateOptions() {},
     dispose() {},
   };
   const monaco = {
@@ -90,6 +94,7 @@ async function fixture() {
       loadMonaco: async () => monaco,
       themeName: () => "vs",
       lspEditor: () => null,
+      tabFocusKeybinding: () => 0,
     },
   };
   const exports = {};

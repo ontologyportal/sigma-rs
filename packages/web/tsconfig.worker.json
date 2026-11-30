@@ -7,6 +7,9 @@
     // same reasoning as vite.config.ts's Node-vs-DOM split, one file per
     // distinct global environment.
     "lib": ["ES2022", "WebWorker"],
+    // `import.meta.env` (constants' NATIVE_ENGINE): Vite builds the workers
+    // too.
+    "types": ["vite/client"],
     "module": "ESNext",
     "moduleResolution": "bundler",
     "isolatedModules": true,
@@ -20,6 +23,7 @@
     "src/worker/sigma.worker.ts",
     "src/worker/handlers.ts",
     "src/worker/external-prover-bridge.ts",
-    "src/worker/external-prover.worker.ts"
+    "src/worker/external-prover.worker.ts",
+    "src/worker/native-engine.ts"
   ]
 }

@@ -32,7 +32,7 @@ impl FormulaValidator for DuplicateAxiomCheck {
     type Error = DuplicateAxiom;
 
     fn check(&self, cx: &Cx<'_>, root: SentenceId) -> Vec<Self::Error> {
-        let occurrences = cx.layer.syntactic.source_spans(root).len();
+        let occurrences = cx.source_occurrences(root);
         (occurrences > 1)
             .then_some(DuplicateAxiom {
                 sid: root,
@@ -76,8 +76,8 @@ mod tests {
         duplicates.sort_by(|a, b| a.range.file.cmp(&b.range.file));
 
         assert_eq!(duplicates.len(), 2);
-        assert_eq!(duplicates[0].range.file, "first.kif");
-        assert_eq!(duplicates[1].range.file, "second.kif");
+        assert_eq!(&*duplicates[0].range.file, "first.kif");
+        assert_eq!(&*duplicates[1].range.file, "second.kif");
         assert!(duplicates
             .iter()
             .all(|d| d.message == "duplicate axiom appears in 2 source locations"));

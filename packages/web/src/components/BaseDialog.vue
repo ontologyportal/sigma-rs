@@ -53,6 +53,7 @@ onMounted(() => sync(props.modelValue));
     <div v-if="$slots.actions" class="dialog-actions">
       <slot name="actions" />
     </div>
+    <slot name="footer" />
   </dialog>
 </template>
 
@@ -64,6 +65,14 @@ dialog {
   color: var(--fg);
   padding: 22px 28px;
   box-sizing: border-box;
+}
+/* Centered between a phone's status bar and home indicator. */
+dialog:modal {
+  top: env(safe-area-inset-top);
+  bottom: env(safe-area-inset-bottom);
+  max-height: calc(
+    100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 2em
+  );
 }
 dialog::backdrop {
   background: rgba(0, 0, 0, 0.45);

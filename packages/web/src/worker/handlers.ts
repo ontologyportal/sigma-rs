@@ -41,7 +41,13 @@ import type {
   WordNetMappingKind,
   Capped,
 } from "sigmakee/sdk";
+import {
+  opfsStoreDir,
+  removeOpfsStore,
+  type OpfsStoreDir,
+} from "sigmakee/opfs";
 import { WasmLsp } from "sigmakee";
+import { NATIVE_ENGINE } from "../constants";
 import { verifyReportSources, type ReportFile } from "../utils/auditReplay";
 import { AuditRecheckTracker, type RecheckTarget } from "../utils/auditReplay";
 
@@ -72,6 +78,44 @@ export interface ProverConfig {
 }
 
 let session: Session | null = null;
+// The OPFS directory the session's KB lives in, once `openStore` has opened
+// it. The browser grants one open handle per file, so the pool of handles is
+// kept for the worker's lifetime and handed to each session that replaces the
+// last.
+let store: OpfsStoreDir | null = null;
+let storeFolder: FileSystemDirectoryHandle | null = null;
+// In the native apps the engine keeps the store itself, among the app's
+// files: its path there (`dir/name`), once `openStore` has named it.
+let nativeStore: string | null = null;
+
+/** What the native engine takes in place of an OPFS store handle: the
+ *  store's path among the app's files, and whether to empty it first
+ *  (crates/desktop/src/engine.rs). */
+function nativeStoreDir(
+  reset: boolean,
+): Parameters<Session["openStoreDir"]>[0] {
+  return { path: nativeStore, reset } as unknown as Parameters<
+    Session["openStoreDir"]
+  >[0];
+}
+
+// Files a save may need beyond those the store already holds: its new run,
+// its blobs, and the output of a merge.
+const SPARE_STORE_FILES = 8;
+
+/**
+ * Delete the store's contents and reopen its (now empty) directory. If that
+ * fails the worker is left with no store, so the next `openStore` opens the
+ * directory afresh instead of handing out closed handles.
+ */
+async function emptyStore(): Promise<void> {
+  if (!store || !storeFolder) return;
+  const closing = store;
+  store = null;
+  closing.close();
+  await removeOpfsStore(storeFolder);
+  store = await opfsStoreDir(storeFolder);
+}
 // Language-server facade over the SAME knowledge base as `session` (the
 // shared-KB seam: `new WasmLsp(active().kb)` clones the KB Arc). Lazily
 // (re)built by the `lsp` handler, dropped whenever the session is replaced.
@@ -189,10 +233,15 @@ export const handlers = {
     return { symbols: sumoSymbols() };
   },
   // Drop the session and start fresh (the page re-ingests every constituent).
-  newSession(): { ok: true } {
+  async newSession(): Promise<{ ok: true }> {
     recheck = null;
     recheckRevision++;
+    // The store must be released before it is emptied for the new session.
+    if (store || nativeStore) session?.closeStore();
+    await emptyStore();
     session = newSession();
+    if (store) session.openStoreDir(store.dir);
+    else if (nativeStore) session.openStoreDir(nativeStoreDir(true));
     return { ok: true };
   },
 
@@ -219,10 +268,11 @@ export const handlers = {
     return { ok: true };
   },
   // Promote a batch of ingested constituents into the axiom base (the deferred,
-  // heavier step). Already-promoted names are a fast no-op in core.
-  promoteAll({ names }: { names: string[] }): { ok: true } {
-    for (const n of names) active().promote(n);
-    return { ok: true };
+  // heavier step) in one go, which validates the KB too: the findings come
+  // back with it. Already-promoted names are a fast no-op in core.
+  promoteAll({ names }: { names: string[] }): { diagnostics: Diagnostic[] } {
+    active().promoteAll(names);
+    return { diagnostics: active().validate() };
   },
 
   validate(): { diagnostics: Diagnostic[] } {
@@ -252,6 +302,7 @@ export const handlers = {
     pos?: string;
     offset?: number;
     limit?: number;
+    exact?: boolean;
   }): { senses: Capped<WordNetSense> } {
     return { senses: active().wordnetSenses(query, opts) };
   },
@@ -265,15 +316,49 @@ export const handlers = {
     return { stats: active().kb.fileStats(file) };
   },
 
-  // Freeze/thaw seam for the page's OPFS boot cache (see src/kb-cache.ts's
-  // tryRestoreFromCache/saveKbCache) — native backend only, per the SDK doc.
-  snapshot(): { bytes: Uint8Array<ArrayBuffer> } {
-    return { bytes: active().snapshot() };
-  },
-  restore({ bytes }: { bytes: Uint8Array }): { ok: true } {
+  /**
+   * Put the session's KB in the OPFS directory `dir/name` (the page's boot
+   * cache, see services/kb-cache.ts) and report how many source files it
+   * holds. `reset` empties the store first. Sentences are then read from it
+   * on demand. Rejects when the directory cannot be opened for writing --
+   * OPFS unavailable, or another tab already holds it -- leaving the session
+   * in memory only.
+   */
+  async openStore({
+    dir,
+    name,
+    reset,
+  }: {
+    dir: string;
+    name: string;
+    reset: boolean;
+  }): Promise<{ files: number }> {
     recheck = null;
     recheckRevision++;
-    active().restore(bytes);
+    if (NATIVE_ENGINE) {
+      nativeStore = `${dir}/${name}`;
+      const s = active();
+      s.closeStore();
+      s.openStoreDir(nativeStoreDir(reset));
+      return { files: s.kb.stats().files };
+    }
+    if (!store) {
+      const root = await navigator.storage.getDirectory();
+      const folder = await root.getDirectoryHandle(dir, { create: true });
+      storeFolder = await folder.getDirectoryHandle(name, { create: true });
+      store = await opfsStoreDir(storeFolder);
+    }
+    const s = active();
+    s.closeStore();
+    if (reset) await emptyStore();
+    s.openStoreDir(store.dir);
+    return { files: s.kb.stats().files };
+  },
+  /** Write the KB's changes since the last call back to the opened store. */
+  async persist(): Promise<{ ok: true }> {
+    // The engine creates files synchronously, so they must exist beforehand.
+    await store?.reserve(SPARE_STORE_FILES);
+    active().persist();
     return { ok: true };
   },
 
@@ -422,10 +507,18 @@ export const handlers = {
     return { text: active().renderNl(kif, language, genericVars) };
   },
 
-  translateCelt({ text, options }: { text: string; options?: CeltOptions }): {
+  translateCelt({
+    text,
+    options,
+    context,
+  }: {
+    text: string;
+    options?: CeltOptions;
+    context?: string;
+  }): {
     translation: CeltTranslation;
   } {
-    return { translation: active().translateCelt(text, options) };
+    return { translation: active().translateCelt(text, options, context) };
   },
 
   prove({

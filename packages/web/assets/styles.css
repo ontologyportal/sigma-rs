@@ -91,17 +91,23 @@ body {
    spec, leaving width to shrink-to-fit the content instead of filling the
    viewport up to max-width -- visible as the page narrowing on a short
    "no results" message. */
+/* The page runs edge to edge (viewport-fit=cover): under a phone's status
+   bar, notch and home indicator, which the safe-area insets clear. */
 main {
   width: 100%;
   margin: 0 auto;
-  padding: 20px 20px 64px;
+  padding: calc(20px + env(safe-area-inset-top))
+    max(var(--page-pad), env(safe-area-inset-right)) 64px
+    max(var(--page-pad), env(safe-area-inset-left));
   flex: 1 0 auto;
 }
 footer {
   width: 100%;
   max-width: 900px;
   margin: 0 auto;
-  padding: 0 20px 24px;
+  padding: 0 max(var(--page-pad), env(safe-area-inset-right))
+    calc(24px + env(safe-area-inset-bottom))
+    max(var(--page-pad), env(safe-area-inset-left));
   text-align: center;
   color: var(--muted);
   font-size: 13px;
@@ -143,6 +149,21 @@ kbd {
 }
 .bad {
   color: var(--bad);
+}
+
+/* The page's side margin: narrower on phones, where every pixel of width
+   counts. The phone app bar cancels it to run edge to edge. And where a
+   pinned (sticky) element stops: the top of the page, or under the phone
+   app bar (AppHeader), which is pinned itself. */
+:root {
+  --page-pad: 20px;
+  --sticky-top: 0px;
+}
+@media (max-width: 760px) {
+  :root {
+    --page-pad: 12px;
+    --sticky-top: calc(56px + env(safe-area-inset-top));
+  }
 }
 
 /* -- Form controls ---------------------------------------------------------- */
@@ -221,6 +242,50 @@ button.btn.small {
   height: auto;
   padding: 4px 10px;
   font-size: 13px;
+}
+/* A run button and its Stop (StopButton), side by side; on phones the pair
+   spans its row, the run button taking the width. */
+.run-group {
+  display: flex;
+  gap: 8px;
+}
+@media (max-width: 760px) {
+  .run-group {
+    flex: 1 1 100%;
+  }
+  .run-group > :first-child {
+    flex: 1;
+  }
+}
+/* Phones: touch-sized controls -- 44px targets and rounder corners -- and
+   16px text in fields, below which iOS zooms the page on focus. */
+@media (max-width: 760px) {
+  button.btn,
+  a.btn {
+    min-height: 44px;
+    height: auto;
+    padding: 10px 18px;
+    border-radius: 12px;
+    font-size: 15px;
+  }
+  button.btn.small {
+    min-height: 40px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    font-size: 14px;
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  input[type="text"],
+  input[type="search"],
+  input[type="number"],
+  select {
+    min-height: 44px;
+    border-radius: 10px;
+  }
 }
 /* A button that reads as an inline link. */
 button.linkish {
@@ -366,6 +431,10 @@ ul.results li:last-child {
 .sym {
   font-weight: 600;
   font-family: var(--mono);
+  /* SUMO names run to fifty letters without a break; unbroken they widen the
+     page, and a phone then widens its layout viewport past the screen,
+     which slides the pinned app bar out of view. */
+  overflow-wrap: anywhere;
 }
 .kinds {
   font-size: 11px;

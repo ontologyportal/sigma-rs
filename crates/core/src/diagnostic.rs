@@ -23,7 +23,7 @@ use crate::types::SentenceId;
 // -- Severity -----------------------------------------------------------------
 
 /// Diagnostic severity: the four levels error, warning, info, hint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Severity {
     Error,
     Warning,
@@ -74,7 +74,7 @@ impl Severity {
 /// is passed to [`Self::render`] / [`Self::emit`], the renderer pulls each
 /// sentence in `sids` and prints it inline, highlighting the argument at
 /// `highlight_arg` in the first sid.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Diagnostic {
     /// Coarse category, e.g. `"parse"` or `"semantic"`.
     pub kind: &'static str,
@@ -107,6 +107,62 @@ impl std::fmt::Display for Diagnostic {
 }
 
 impl std::error::Error for Diagnostic {}
+
+/// A [`Diagnostic`] as it is read back from storage, its names owned.
+#[derive(serde::Deserialize)]
+struct StoredDiagnostic {
+    kind: String,
+    range: Span,
+    severity: Severity,
+    code: String,
+    message: String,
+    related: Vec<RelatedInfo>,
+    sids: Vec<SentenceId>,
+    highlight_arg: i32,
+    highlight_var: Option<String>,
+}
+
+// By hand: the derive would tie the names' `'static` to the input's lifetime.
+impl<'de> serde::Deserialize<'de> for Diagnostic {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        StoredDiagnostic::deserialize(d).map(Self::from)
+    }
+}
+
+impl From<StoredDiagnostic> for Diagnostic {
+    fn from(d: StoredDiagnostic) -> Self {
+        Self {
+            kind: static_name(d.kind),
+            range: d.range,
+            severity: d.severity,
+            code: static_name(d.code),
+            message: d.message,
+            related: d.related,
+            sids: d.sids,
+            highlight_arg: d.highlight_arg,
+            highlight_var: d.highlight_var,
+        }
+    }
+}
+
+/// A stored diagnostic's `kind` or `code`.  Both are drawn from a small fixed
+/// set of names, so each distinct one read back is kept once for the life of
+/// the process rather than per diagnostic.
+fn static_name(name: String) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut names = NAMES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&kept) = names.get(name.as_str()) {
+        return kept;
+    }
+    let kept: &'static str = Box::leak(name.into_boxed_str());
+    names.insert(kept);
+    kept
+}
 
 /// `Result` alias for fallible operations whose error is a [`Diagnostic`].
 ///
@@ -419,7 +475,7 @@ fn visible_len(s: &str) -> usize {
 }
 
 /// Supplementary source location + note attached to a [`Diagnostic`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RelatedInfo {
     /// Location this note points at.
     pub range: Span,
@@ -495,6 +551,36 @@ mod tests {
             // arg 2 → "Bar" at column 9, length 3.
             (arg == 2).then_some((9, 3))
         }
+    }
+
+    #[test]
+    fn a_stored_diagnostic_reads_back_with_its_names_shared() {
+        let d = Diagnostic {
+            kind: "semantic",
+            code: "domain-mismatch",
+            range: Span::synthetic(),
+            severity: Severity::Warning,
+            message: "a message".to_string(),
+            related: vec![RelatedInfo {
+                range: Span::synthetic(),
+                message: "a note".to_string(),
+            }],
+            sids: vec![7],
+            highlight_arg: 2,
+            highlight_var: Some("X".to_string()),
+        };
+        let json = serde_json::to_string(&d).expect("serialize");
+        let back: Diagnostic = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.to_string(), d.to_string());
+        assert_eq!(back.severity, d.severity);
+        assert_eq!(back.sids, d.sids);
+        assert_eq!(back.highlight_var, d.highlight_var);
+        assert_eq!(back.related[0].message, "a note");
+        let again: Diagnostic = serde_json::from_str(&json).expect("deserialize");
+        assert!(
+            std::ptr::eq(back.code, again.code),
+            "one copy of each name, however often it is read"
+        );
     }
 
     #[test]

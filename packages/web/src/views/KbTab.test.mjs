@@ -77,6 +77,7 @@ function fixture({
         }),
     },
     "../stores/kb": { useKBStore: () => kb },
+    "../stores/project": { useProjectStore: () => ({ active: false }) },
     "../stores/library": {
       useLibraryStore: () => ({
         defaultRepo: sumo,

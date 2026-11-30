@@ -15,7 +15,7 @@ pub mod validate;
 #[cfg_attr(not(feature = "native-prover"), allow(dead_code))]
 pub(crate) mod roles;
 
-use crate::cache::{Cache, CacheBehavior, CacheConfig, Eager, EagerMap, WholeCache};
+use crate::cache::{Cache, CacheConfig, Eager, EagerMap, WholeCache};
 use crate::layer::Layer;
 use crate::semantics::taxonomy::TaxRelation;
 use crate::syntactic::SyntacticLayer;
@@ -36,6 +36,7 @@ use caches::is_function::IsFunction;
 use caches::is_instance::IsInstance;
 use caches::is_predicate::IsPredicate;
 use caches::is_relation::IsRelation;
+use caches::kb_stats::KbStatsCache;
 use caches::range::Range;
 use caches::subrel_lattice::SubrelLattice;
 use caches::tax_edges::TaxEdges;
@@ -84,9 +85,11 @@ pub struct SemanticLayer {
     pub(crate) defining_sentences: WholeCache<DefiningSentences>,
     /// Whole-KB documentation coverage.  See [`caches::doc_coverage`].
     pub(crate) doc_coverage: WholeCache<DocCoverageCache>,
+    /// Summary counts of the promoted axioms.  See [`caches::kb_stats`].
+    pub(crate) kb_stats: WholeCache<KbStatsCache>,
     /// Memoized type inference.  See [`caches::inferred_class`].
     pub(crate) inferred_class: Cache<InferredClass>,
-    /// Validation cache. See [`caches::validate`]. Disabled by default
+    /// Validation cache. See [`caches::validate`].
     pub(crate) validate: Cache<Validate>,
     /// Contradictions found by consistency audits.  See
     /// [`caches::audit_findings`].
@@ -113,9 +116,7 @@ pub struct SemanticLayer {
 impl SemanticLayer {
     /// Create a new SemanticLayer with a default (all-enabled) cache config.
     pub(crate) fn new(syntactic: SyntacticLayer) -> Self {
-        let cfg = CacheConfig::default();
-        cfg.disable(Validate::NAME);
-        Self::with_config(syntactic, &cfg)
+        Self::with_config(syntactic, &CacheConfig::default())
     }
 
     /// Create a SemanticLayer where all caches share `cfg`.
@@ -140,6 +141,7 @@ impl SemanticLayer {
             documentation: Cache::new(cfg, Documentation),
             defining_sentences: WholeCache::new(cfg, DefiningSentences),
             doc_coverage: WholeCache::new(cfg, DocCoverageCache),
+            kb_stats: WholeCache::new(cfg, KbStatsCache),
             inferred_class: Cache::new(cfg, InferredClass),
             subrel_lattice: Cache::new(cfg, SubrelLattice),
             trans_reach: Cache::new(cfg, TransReach),
@@ -273,6 +275,8 @@ impl SemanticLayer {
         self.inferred_class.clear();
         self.subrel_lattice.clear();
         self.trans_reach.clear();
+        self.validate.clear();
+        self.kb_stats.invalidate();
         self.transitive_relations
             .modify(|set| *set = Default::default());
         self.tax_edges.initialize(self);
@@ -317,6 +321,7 @@ impl Layer for SemanticLayer {
             bind(&self.documentation, self),
             bind(&self.defining_sentences, self),
             bind(&self.doc_coverage, self),
+            bind(&self.kb_stats, self),
             bind(&self.inferred_class, self),
             bind(&self.subrel_lattice, self),
             bind(&self.trans_reach, self),
@@ -328,11 +333,10 @@ impl Layer for SemanticLayer {
     }
 
     fn own_persistable(&self) -> Vec<&dyn crate::cache::persistence::PersistableCache> {
-        // The eagerly-maintained taxonomy edges and the recorded audit
-        // findings are primary state; every other semantic cache is a lazy
-        // query cache that recomputes on a miss.
         vec![
             &self.tax_edges,
+            &self.validate,
+            &self.kb_stats,
             #[cfg(any(feature = "external-prover", feature = "native-prover"))]
             &self.audit_findings,
         ]

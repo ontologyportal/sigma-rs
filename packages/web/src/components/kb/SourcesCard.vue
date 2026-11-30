@@ -113,7 +113,7 @@ const PREF_TITLE: Record<UpdatePref, string> = {
         <span class="src-label">{{ g.label }}</span>
         <span class="src-count">{{ g.files.length }}</span>
         <button
-          v-if="g.origin.kind !== 'file'"
+          v-if="g.origin.kind === 'sumo' || g.origin.kind === 'url'"
           class="src-pref"
           type="button"
           :class="`src-pref-${kb.prefFor(g.origin)}`"
@@ -123,7 +123,7 @@ const PREF_TITLE: Record<UpdatePref, string> = {
           {{ PREF_LABEL[kb.prefFor(g.origin)] }}
         </button>
         <button
-          v-if="g.origin.kind !== 'file'"
+          v-if="g.origin.kind === 'sumo' || g.origin.kind === 'url'"
           class="src-pref src-update-now"
           type="button"
           :disabled="updating.has(g.key)"
@@ -306,5 +306,24 @@ const PREF_TITLE: Record<UpdatePref, string> = {
   background-color: var(--line);
   font-family: var(--mono);
   font-size: 12px;
+}
+/* Phones: the row's controls wrap under the source's name, at touch size. */
+@media (max-width: 760px) {
+  .src-report summary {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .src-label {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  .src-pref,
+  .src-report .cog {
+    height: 36px;
+    padding: 0 12px;
+    font-size: 13px;
+    white-space: nowrap;
+    border-radius: 9px;
+  }
 }
 </style>

@@ -1,56 +1,29 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRoute, type LocationQuery } from "vue-router";
-import { PROMOTE_TABS } from "../constants";
-import { navigate, type TabName } from "../router";
+import { useRoute } from "vue-router";
+import { PROMOTE_TABS, TAB_GROUPS } from "../constants";
+import { revisit, type TabName } from "../router";
 import { useKBStore } from "../stores/kb";
 import { fmtCount, fmtNum } from "../utils/format";
 import DropMenu from "./DropMenu.vue";
 
-/** The tab navigation, in three tiers: a grouped tab strip when it fits,
- *  one button per group (opening a menu of its tabs) when it does not, and a
- *  grouped `<select>` on narrow screens -- no horizontal scrolling at any
- *  width. Returns to the query each tab was last on, greys promote-gated tabs
- *  while the KB is post-processing, and badges Diagnostics with its count. */
+/** The tab navigation: a grouped tab strip (`bar`), collapsing to one menu
+ *  per group when it does not fit, or the side sheet's list (`sheet`). A tab
+ *  link returns to the query the tab was last on. A `sections` slot replaces
+ *  the tab list; the default slot's buttons follow it. */
+
+const props = withDefaults(defineProps<{ variant?: "bar" | "sheet" }>(), {
+  variant: "bar",
+});
+const emit = defineEmits<{
+  /** A tab was chosen (the current one included). */
+  navigate: [];
+}>();
 
 const kb = useKBStore();
 const route = useRoute();
 
-type TabGroup = { label: string; tabs: [TabName, string][] };
-
-/** The nav, grouped by activity: `[routeName, label]` pairs. */
-const TAB_GROUPS: TabGroup[] = [
-  {
-    label: "Explore",
-    tabs: [
-      ["browse", "Browse"],
-      ["visualize", "Visualize"],
-      ["translate", "Translate"],
-    ],
-  },
-  {
-    label: "Reason",
-    tabs: [
-      ["prover", "Ask/Tell"],
-      ["audit", "Audit"],
-    ],
-  },
-  {
-    label: "Develop",
-    tabs: [
-      ["edit", "Edit"],
-      ["wordnet", "WordNet"],
-      ["diagnostics", "Diagnostics"],
-    ],
-  },
-  {
-    label: "Manage",
-    tabs: [
-      ["kb", "Knowledge base"],
-      ["problems", "Inference Tests"],
-    ],
-  },
-];
+type TabGroup = (typeof TAB_GROUPS)[number];
 
 const errorCount = computed(
   () => kb.diagnostics.filter((d) => d.severity === "error").length,
@@ -67,7 +40,27 @@ function gated(name: TabName): boolean {
   return kb.promoting && PROMOTE_TABS.includes(name);
 }
 
-/** The select's option text: the label plus the diagnostics count. */
+/** Each tab's line icon in the sheet (24-unit grid, stroked; Lucide). */
+const ICONS: Record<TabName, string> = {
+  browse: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M20 20l-4.3-4.3",
+  visualize:
+    "M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M5 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M19 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4z M11 7.7 6 16.3 M13 7.7l5 8.6 M7 18h10",
+  translate: "m5 8 6 6 M4 14l6-6 2-3 M2 5h12 M7 2h1 M22 22l-5-10-5 10 M14 18h6",
+  prover:
+    "M7.9 20A9 9 0 1 0 4 16.1L2 22z M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3 M12 17h.01",
+  audit:
+    "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z M9 12l2 2 4-4",
+  edit: "M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z M15 5l4 4",
+  wordnet:
+    "M12 7v14 M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z",
+  diagnostics:
+    "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3 M12 9v4 M12 17h.01",
+  kb: "M12 8c4.97 0 9-1.34 9-3s-4.03-3-9-3-9 1.34-9 3 4.03 3 9 3z M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5 M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3",
+  problems:
+    "M14 2v6a2 2 0 0 0 .25.96l5.5 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.75-2.96l5.5-10.08A2 2 0 0 0 10 8V2 M6.45 15h11.1 M8.5 2h7",
+};
+
+/** A menu item's text: the label plus the diagnostics count. */
 function optionLabel(name: TabName, label: string): string {
   return name === "diagnostics" && kb.diagnostics.length
     ? `${label} (${kb.diagnostics.length})`
@@ -103,23 +96,11 @@ function toggleGroup(group: TabGroup) {
   openGroup.value = openGroup.value === group.label ? null : group.label;
 }
 
-// The tab bar returns to where each tab was left (its last query), so a
-// visit elsewhere never resets a man page, a filter, or an open file.
-const lastQuery = new Map<TabName, LocationQuery>();
-watch(
-  () => route.fullPath,
-  () => lastQuery.set(currentTab.value, { ...route.query }),
-  { immediate: true },
-);
-
 function go(name: TabName) {
   openGroup.value = null;
-  if (gated(name) || name === currentTab.value) return;
-  navigate(name, lastQuery.get(name));
-}
-
-function onSelect(e: Event) {
-  go((e.target as HTMLSelectElement).value as TabName);
+  if (gated(name)) return;
+  emit("navigate");
+  if (name !== currentTab.value) revisit(name);
 }
 
 // Which tier to show is a fit question, not a viewport question: the strip's
@@ -135,11 +116,7 @@ const natural = ref(0);
 const narrow = ref(false);
 
 const tier = computed(() =>
-  narrow.value
-    ? "select"
-    : natural.value > 0 && avail.value < natural.value
-      ? "rail"
-      : "strip",
+  natural.value > 0 && avail.value < natural.value ? "rail" : "strip",
 );
 
 function measure() {
@@ -165,6 +142,7 @@ const onNarrow = (e: MediaQueryListEvent | MediaQueryList) =>
   (narrow.value = e.matches);
 
 onMounted(() => {
+  if (props.variant === "sheet") return;
   mql = window.matchMedia(NARROW);
   onNarrow(mql);
   mql.addEventListener("change", onNarrow);
@@ -176,6 +154,12 @@ onMounted(() => {
   measure();
   // A fallback face measures differently from the real one.
   void document.fonts?.ready.then(measure);
+});
+
+// The bar leaves the DOM on narrow screens and comes back when they widen.
+watch(shell, (now, before) => {
+  if (before) ro?.unobserve(before);
+  if (now) ro?.observe(now);
 });
 
 onBeforeUnmount(() => {
@@ -190,7 +174,37 @@ watch(() => kb.diagnostics.length, measure, { flush: "post" });
 </script>
 
 <template>
-  <div ref="shell" class="tabnav">
+  <nav v-if="variant === 'sheet'" class="sheet-nav" aria-label="Sections">
+    <slot name="sections">
+      <section v-for="group in TAB_GROUPS" :key="group.label">
+        <h2>{{ group.label }}</h2>
+        <button
+          v-for="[name, label] in group.tabs"
+          :key="name"
+          type="button"
+          :disabled="gated(name)"
+          :aria-current="currentTab === name ? 'page' : undefined"
+          @click="go(name)"
+        >
+          <svg class="sheet-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path :d="ICONS[name]" />
+          </svg>
+          <span>{{ label }}</span>
+          <span
+            v-if="name === 'diagnostics' && kb.diagnostics.length"
+            class="tab-badge"
+            :class="{ err: errorCount > 0 }"
+            :title="badgeTitle"
+            >{{ fmtCount(kb.diagnostics.length) }}</span
+          >
+        </button>
+      </section>
+    </slot>
+    <section v-if="$slots.default" class="sheet-extra">
+      <slot />
+    </section>
+  </nav>
+  <div v-else-if="!narrow" ref="shell" class="tabnav">
     <nav v-show="tier === 'strip'" ref="strip" class="tabs" role="tablist">
       <div
         v-for="group in TAB_GROUPS"
@@ -278,26 +292,6 @@ watch(() => kb.diagnostics.length, measure, { flush: "post" });
         </DropMenu>
       </template>
     </nav>
-
-    <label v-show="tier === 'select'" class="tab-select">
-      <span class="hint">Section</span>
-      <select :value="currentTab" aria-label="Section" @change="onSelect">
-        <optgroup
-          v-for="group in TAB_GROUPS"
-          :key="group.label"
-          :label="group.label"
-        >
-          <option
-            v-for="[name, label] in group.tabs"
-            :key="name"
-            :value="name"
-            :disabled="gated(name)"
-          >
-            {{ optionLabel(name, label) }}
-          </option>
-        </optgroup>
-      </select>
-    </label>
   </div>
 </template>
 
@@ -415,17 +409,78 @@ nav.tab-rail button {
   font-weight: 600;
 }
 
-/* Narrow screens: one native select in place of the rail. */
-.tab-select {
+/* The side sheet's list: a quiet heading per group, rows with a line
+   icon, the current tab a tinted pill. */
+.sheet-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sheet-nav section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sheet-nav h2 {
+  margin: 0 14px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.sheet-nav button,
+.sheet-nav :slotted(button) {
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin: 14px 0 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
+  gap: 14px;
+  width: 100%;
+  min-height: 42px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 12px;
+  background: none;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s;
 }
-.tab-select select {
-  flex: 1 1 auto;
-  min-width: 0;
+.sheet-nav button:hover:not(:disabled),
+.sheet-nav :slotted(button:hover) {
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+}
+.sheet-icon,
+.sheet-nav :slotted(svg) {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--muted);
+}
+.sheet-nav button[aria-current="page"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.sheet-nav button[aria-current="page"] .sheet-icon {
+  color: var(--accent);
+}
+.sheet-nav .tab-badge {
+  margin-left: auto;
+}
+.sheet-nav button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.sheet-extra {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 </style>

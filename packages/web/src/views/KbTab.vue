@@ -13,6 +13,7 @@ import { Constituent } from "../models/Constituent";
 import { GitOrigin } from "../models/Origin";
 import { useKBStore } from "../stores/kb";
 import { useLibraryStore } from "../stores/library";
+import { useProjectStore } from "../stores/project";
 import { useStatus } from "../composables/useStatus";
 import { useTabQuery } from "../composables/useTabQuery";
 import { updateParams } from "../router";
@@ -30,6 +31,7 @@ import SubTabs from "../components/SubTabs.vue";
 
 const auth = useAuthStore();
 const kb = useKBStore();
+const project = useProjectStore();
 const library = useLibraryStore();
 
 onMounted(() => library.loadCatalogs());
@@ -419,7 +421,7 @@ async function loadPreset(key: string, target?: GitOrigin) {
     class="constituents-card"
     :description="summary"
   >
-    <template #header>
+    <template v-if="!project.active" #header>
       <a
         class="active-repository"
         :href="activeRepository.url"
@@ -432,30 +434,16 @@ async function loadPreset(key: string, target?: GitOrigin) {
         <span>{{ activeRepository.name }}</span>
       </a>
     </template>
-    <div class="constituent-actions">
-      <div class="import-actions">
-        <button
-          class="btn ghost"
-          type="button"
-          :disabled="presetsBusy || syncing"
-          @click="importOpen = true"
-          title="Import local files, a folder, or a file URL"
-        >
-          Import files
-        </button>
-        <button
-          class="btn ghost"
-          type="button"
-          :disabled="presetsBusy || syncing"
-          @click="switchRepository"
-          title="Switch the active knowledge base to a GitHub or GitLab repository"
-        >
-          Switch repository
-        </button>
-      </div>
+    <p v-if="project.active" class="hint project-source">
+      The <strong>{{ project.info?.kb }}</strong> KB of
+      <code>{{ project.info?.config }}</code
+      >, from <code>{{ project.info?.kbDir }}</code
+      >. Choose another project folder in Settings.
+    </p>
+    <div v-else class="constituent-actions">
       <button
         ref="branchBtn"
-        class="btn ghost branch-button"
+        class="branch-button"
         type="button"
         :title="branch"
         :disabled="presetsBusy || syncing"
@@ -463,47 +451,83 @@ async function loadPreset(key: string, target?: GitOrigin) {
         aria-haspopup="menu"
         @click="toggleBranches"
       >
-        <span>Branch:</span> <span class="branch-name">{{ branch }}</span>
-        <span aria-hidden="true">▾</span>
-      </button>
-      <button
-        ref="presetBtn"
-        class="btn ghost"
-        type="button"
-        :disabled="presetsBusy || syncing"
-        :aria-expanded="presetMenuOpen"
-        aria-haspopup="menu"
-        @click="presetMenuOpen = !presetMenuOpen"
-      >
-        {{ presetsBusy ? "Loading…" : "Load a standard set ▾" }}
-      </button>
-      <button
-        class="btn ghost sync-button"
-        type="button"
-        :disabled="!activeGitOrigin || syncing || presetsBusy || kb.promoting"
-        :title="
-          activeGitOrigin
-            ? `Sync loaded files from ${activeGitOrigin.label}`
-            : 'No repository files loaded'
-        "
-        @click="syncRepository"
-      >
-        {{ syncing ? "Syncing..." : "Sync" }}
-        <svg
-          aria-hidden="true"
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M20 7v5h-5M4 17v-5h5" />
-          <path d="M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1" />
+        <svg class="tile-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="6" cy="5" r="2" />
+          <circle cx="6" cy="19" r="2" />
+          <circle cx="18" cy="7" r="2" />
+          <path d="M6 7v10M18 9a6 6 0 0 1-6 6H6" />
+        </svg>
+        <span class="branch-label">Branch:</span>
+        <span class="branch-name">{{ branch }}</span>
+        <svg class="branch-caret" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
         </svg>
       </button>
+      <div class="action-tiles">
+        <button
+          class="action-tile"
+          type="button"
+          :disabled="presetsBusy || syncing"
+          title="Import local files, a folder, or a file URL"
+          @click="importOpen = true"
+        >
+          <svg class="tile-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v12M7 10l5 5 5-5" />
+            <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+          </svg>
+          <span>Import files</span>
+        </button>
+        <button
+          ref="presetBtn"
+          class="action-tile"
+          type="button"
+          :disabled="presetsBusy || syncing"
+          :aria-expanded="presetMenuOpen"
+          aria-haspopup="menu"
+          @click="presetMenuOpen = !presetMenuOpen"
+        >
+          <svg class="tile-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m12 3 9 5-9 5-9-5 9-5Z" />
+            <path d="m3 13 9 5 9-5" />
+          </svg>
+          <span>{{ presetsBusy ? "Loading…" : "Load a standard set" }}</span>
+        </button>
+        <button
+          class="action-tile"
+          type="button"
+          :disabled="presetsBusy || syncing"
+          title="Switch the active knowledge base to a GitHub or GitLab repository"
+          @click="switchRepository"
+        >
+          <svg class="tile-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M16 3l4 4-4 4M20 7H8" />
+            <path d="M8 21l-4-4 4-4M4 17h12" />
+          </svg>
+          <span>Switch repository</span>
+        </button>
+        <button
+          class="action-tile"
+          type="button"
+          :disabled="!activeGitOrigin || syncing || presetsBusy || kb.promoting"
+          :title="
+            activeGitOrigin
+              ? `Sync loaded files from ${activeGitOrigin.label}`
+              : 'No repository files loaded'
+          "
+          @click="syncRepository"
+        >
+          <svg
+            class="tile-icon"
+            :class="{ spinning: syncing }"
+            viewBox="0 0 24 24"
+            aria-hidden="true"
+          >
+            <path d="M20 7v5h-5M4 17v-5h5" />
+            <path d="M6 7a7 7 0 0 1 12-1l2 6M4 12l2 6a7 7 0 0 0 12-1" />
+          </svg>
+          <span>{{ syncing ? "Syncing..." : "Sync" }}</span>
+        </button>
+      </div>
     </div>
     <DropMenu v-model="branchMenuOpen" :anchor="branchBtn">
       <div class="branch-picker" @keydown.esc="branchMenuOpen = false">
@@ -665,16 +689,14 @@ async function loadPreset(key: string, target?: GitOrigin) {
 </template>
 
 <style scoped>
+.project-source {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
 .constituents-card :deep(.card-head) {
   align-items: center;
 }
 
-.sync-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
 .active-repository {
   display: inline-flex;
   align-items: center;
@@ -693,9 +715,6 @@ async function loadPreset(key: string, target?: GitOrigin) {
 }
 .active-repository:hover {
   text-decoration: underline;
-}
-.constituent-actions {
-  margin: 14px 0;
 }
 
 .repo-provider-tabs {
@@ -754,35 +773,119 @@ async function loadPreset(key: string, target?: GitOrigin) {
   box-sizing: border-box;
 }
 
-.constituent-actions,
-.import-actions {
+/* The repository's controls: the branch as a picker field, then the four
+   actions as an even grid of icon tiles -- one row on wide screens, two
+   by two on phones. */
+.constituent-actions {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0;
+}
+.branch-button {
+  font: inherit;
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
 }
-@media (max-width: 640px) {
-  .constituent-actions {
-    gap: 10px;
-  }
+.branch-button:hover:not(:disabled) {
+  border-color: var(--accent);
 }
-
-.branch-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: min(260px, 60vw);
-  min-width: 0;
+.branch-label {
+  flex-shrink: 0;
+  color: var(--muted);
 }
 .branch-name {
+  flex: 1 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  font-family: var(--mono);
+  font-weight: 600;
 }
-.branch-button > :first-child,
-.branch-button > :last-child {
+.branch-caret {
   flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.action-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.action-tile {
+  font: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 72px;
+  padding: 10px 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
+}
+.action-tile:hover:not(:disabled),
+.action-tile[aria-expanded="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+}
+.action-tile:disabled,
+.branch-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.tile-icon {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.branch-button .tile-icon {
+  width: 18px;
+  height: 18px;
+  stroke: var(--muted);
+}
+.tile-icon.spinning {
+  animation: tile-spin 1s linear infinite;
+}
+@keyframes tile-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 760px) {
+  .action-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .branch-picker {

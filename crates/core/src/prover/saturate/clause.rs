@@ -37,11 +37,11 @@ pub(crate) type AtomId = SentenceId;
 /// Canonical clause identity: hash of the ordered `(polarity, AtomId)`
 /// literal sequence after canonical variable renaming.  α-equivalent
 /// clauses collapse to one key (the prover's dedup loop-guard).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ClauseKey(pub u64);
 
 /// A signed literal: polarity + atom reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PLit {
     pub(crate) pos: bool,
     pub(crate) atom: AtomId,
@@ -50,7 +50,7 @@ pub(crate) struct PLit {
 /// A canonicalized clause.  `lits` are in canonical order (negative
 /// before positive, then structural); variables are renamed `V0..Vn`
 /// in first occurrence over that order, so `key` is α-invariant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PClause {
     pub(crate) key: ClauseKey,
     pub(crate) lits: SmallVec<[PLit; 4]>,

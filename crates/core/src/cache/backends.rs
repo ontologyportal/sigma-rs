@@ -2,7 +2,8 @@
 //! to memoise, shard locks, detect cycles, and honour the `CacheConfig` enable
 //! flag — but nothing about what any particular cached value means.
 //!
-//!   EntryCache<K, V>  -- per-entry store backed by `DashMap<K, V>`.
+//!   EntryCache<K, V>  -- per-entry store backed by `DashMap<K, V>`, optionally
+//!                        over a `ColdTier` of persisted records read on demand.
 //!   LayerCache<T>     -- whole-value lazy cache backed by `RwLock<Option<T>>`.
 //!   EagerIndex<T>     -- eagerly-maintained whole value backed by `RwLock<T>`.
 //!   CacheConfig       -- shared, runtime-mutable enable/disable set.
@@ -10,10 +11,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use dashmap::{DashMap, DashSet};
+
+use crate::persist::{PersistenceBackend, RecordSource};
+use crate::DiagResult;
 
 // ---------------------------------------------------------------------------
 // Cycle detection — `get_or_insert_with` / `get_or_init` re-entry guard
@@ -90,6 +94,31 @@ pub struct CacheConfig {
     disabled_count: Arc<AtomicUsize>,
     /// Shared parallelism knobs for the reactive router (see [`ParallelCfg`]).
     parallel: Arc<ParallelCfg>,
+    /// Shared memory bounds for paged caches (see [`PagingCfg`]).
+    paging: Arc<PagingCfg>,
+}
+
+/// Memory bounds for caches attached to a record store, shared (`Arc`) across
+/// every clone of a [`CacheConfig`].  Both are off by default.
+#[derive(Debug)]
+struct PagingCfg {
+    /// Most entries a paged cache keeps in memory.  Past it, an entry read
+    /// from the store is handed to the caller without being kept, and a
+    /// durable write-back drops every in-memory entry.  `usize::MAX` = no
+    /// bound.
+    loaded_cap: AtomicUsize,
+    /// Top-level formulas per batch when a file is ingested into a store in
+    /// batches, each written back before the next.  `0` = ingest whole.
+    ingest_batch: AtomicUsize,
+}
+
+impl Default for PagingCfg {
+    fn default() -> Self {
+        Self {
+            loaded_cap: AtomicUsize::new(usize::MAX),
+            ingest_batch: AtomicUsize::new(0),
+        }
+    }
 }
 
 /// Router parallelism settings, shared (`Arc`) across every clone of a
@@ -106,6 +135,10 @@ struct ParallelCfg {
     /// smaller than this runs serially regardless of `max_threads`.
     floor: AtomicUsize,
 }
+
+/// In-memory entries a paged cache may hold per formula of the ingest batch
+/// size: a formula yields one source entry but several sentence entries.
+const LOADED_ENTRIES_PER_BATCH_FORMULA: usize = 8;
 
 /// Default minimum batch size before the router fans out.
 const DEFAULT_PARALLEL_FLOOR: usize = 512;
@@ -128,6 +161,7 @@ impl Default for CacheConfig {
             disabled: Arc::new(RwLock::new(HashSet::new())),
             disabled_count: Arc::new(AtomicUsize::new(0)),
             parallel: Arc::new(ParallelCfg::default()),
+            paging: Arc::new(PagingCfg::default()),
         }
     }
 }
@@ -215,6 +249,29 @@ impl CacheConfig {
         self.parallel.max_threads.store(n.max(1), Ordering::Relaxed);
     }
 
+    /// Most entries a paged cache keeps in memory (`usize::MAX` = no bound).
+    pub fn loaded_cap(&self) -> usize {
+        self.paging.loaded_cap.load(Ordering::Relaxed)
+    }
+
+    /// Top-level formulas per ingest batch (`0` = ingest each file whole).
+    pub fn ingest_batch(&self) -> usize {
+        self.paging.ingest_batch.load(Ordering::Relaxed)
+    }
+
+    /// Ingest files into an attached store `formulas` top-level formulas at a
+    /// time, writing each batch back before the next, and bound each paged
+    /// cache to a few batches' worth of in-memory entries.  `0` restores the
+    /// default: whole-file ingest, no bound.  Shared with every clone.
+    pub fn set_ingest_batch(&self, formulas: usize) {
+        self.paging.ingest_batch.store(formulas, Ordering::Relaxed);
+        let cap = match formulas {
+            0 => usize::MAX,
+            n => n.saturating_mul(LOADED_ENTRIES_PER_BATCH_FORMULA),
+        };
+        self.paging.loaded_cap.store(cap, Ordering::Relaxed);
+    }
+
     /// Set the router's per-task work-unit floor (shared with every clone).
     #[allow(dead_code)]
     pub(crate) fn set_parallel_floor(&self, n: usize) {
@@ -258,6 +315,387 @@ pub(crate) struct EntryCache<K: Eq + Hash, V, T: Eq + Hash + Clone = ()> {
     /// [`retain`](Self::retain) scan.  `None` for caches that never opt in via
     /// [`with_tag_index`](Self::with_tag_index) -- zero overhead for them.
     tag_index: Option<TagIndex<K, T>>,
+    /// Persisted records this cache reads on demand, once attached (see
+    /// [`ColdTier`]).  Unset for a purely in-memory cache.
+    cold: OnceLock<ColdTier<K, V>>,
+    /// Set for a cache of [`Members`] values (see
+    /// [`with_members`](Self::with_members)): how a [`Delta`] acts on one.
+    members: Option<MemberOps<V>>,
+}
+
+/// How one cache entry maps to a persisted record.
+pub(crate) struct RecordCodec<K, V> {
+    /// The record's key bytes.
+    pub(crate) key: fn(&K) -> DiagResult<Vec<u8>>,
+    /// The record's value bytes; carries the key so a scan can recover it.
+    pub(crate) encode: fn(&K, &V) -> DiagResult<Vec<u8>>,
+    /// The entry a record value holds.  A closure, so a cache whose values
+    /// need outside context to decode can supply it.
+    pub(crate) decode: Arc<RecordDecoder<K, V>>,
+    /// Just the key a record value holds.
+    pub(crate) decode_key: fn(&[u8]) -> DiagResult<K>,
+    /// How the change records of a large [`Members`] value are stored, for a
+    /// store that can keep them.
+    pub(crate) spill: Option<SpillCodec<V>>,
+}
+
+/// A keyed value made of members that come and go one at a time: a set, or
+/// an ordered list.  A cache of such values can record a change to an entry
+/// without loading it, and stores a large entry as a base record plus the
+/// changes made since (see [`EntryCache::add_member`]).
+pub(crate) trait Members: Default + Clone {
+    /// One member of the collection.
+    type Member: Clone;
+    /// Add `member`.
+    fn insert_member(&mut self, member: Self::Member);
+    /// Remove `member` if present.
+    fn remove_member(&mut self, member: &Self::Member);
+    /// Whether the collection is empty.
+    fn has_no_members(&self) -> bool;
+    /// Add every member of `added`, as if one at a time in the order `added`
+    /// itself gained them.
+    fn absorb(&mut self, added: &Self);
+    /// Remove every member of `removed`.
+    fn shed(&mut self, removed: &Self);
+}
+
+impl<E: Eq + Hash + Clone> Members for Arc<HashSet<E>> {
+    type Member = E;
+    fn insert_member(&mut self, member: E) {
+        Arc::make_mut(self).insert(member);
+    }
+    fn remove_member(&mut self, member: &E) {
+        if self.contains(member) {
+            Arc::make_mut(self).remove(member);
+        }
+    }
+    fn has_no_members(&self) -> bool {
+        self.is_empty()
+    }
+    fn absorb(&mut self, added: &Self) {
+        if !added.is_empty() {
+            Arc::make_mut(self).extend(added.iter().cloned());
+        }
+    }
+    fn shed(&mut self, removed: &Self) {
+        if removed.iter().any(|m| self.contains(m)) {
+            let set = Arc::make_mut(self);
+            for member in removed.iter() {
+                set.remove(member);
+            }
+        }
+    }
+}
+
+/// A change to a [`Members`] value: drop `removed`, then gain `added`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Delta<V> {
+    pub(crate) removed: V,
+    pub(crate) added: V,
+}
+
+impl<V: Members> Delta<V> {
+    fn apply(value: &mut V, delta: &Self) {
+        value.shed(&delta.removed);
+        value.absorb(&delta.added);
+    }
+
+    /// Fold `later` in, so applying `delta` equals applying both in order.
+    fn compose(delta: &mut Self, later: &Self) {
+        delta.added.shed(&later.removed);
+        delta.removed.absorb(&later.removed);
+        delta.added.absorb(&later.added);
+    }
+}
+
+/// How a [`Delta`] acts on the values of a [`Members`] cache, held as plain
+/// function pointers so the cache's paging code needs no bound on its values.
+pub(crate) struct MemberOps<V> {
+    apply: fn(&mut V, &Delta<V>),
+    compose: fn(&mut Delta<V>, &Delta<V>),
+}
+
+impl<V> Clone for MemberOps<V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V> Copy for MemberOps<V> {}
+
+impl<V> std::fmt::Debug for MemberOps<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MemberOps")
+    }
+}
+
+impl<V: Members> MemberOps<V> {
+    /// The operations of `V`.
+    pub(crate) fn new() -> Self {
+        Self {
+            apply: Delta::apply,
+            compose: Delta::compose,
+        }
+    }
+}
+
+/// What the store records about an entry kept as a base record plus change
+/// records: how many change records follow it, and the sizes that decide
+/// when they are folded back in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Spill {
+    pub(crate) deltas: u32,
+    pub(crate) base_len: u64,
+    pub(crate) delta_len: u64,
+}
+
+/// Encodings of an entry's [`Spill`] header and of its change records.
+pub(crate) struct SpillCodec<V> {
+    pub(crate) encode_head: fn(&Spill) -> DiagResult<Vec<u8>>,
+    pub(crate) decode_head: fn(&[u8]) -> DiagResult<Spill>,
+    pub(crate) encode_delta: fn(&Delta<V>) -> DiagResult<Vec<u8>>,
+    pub(crate) decode_delta: fn(&[u8]) -> DiagResult<Delta<V>>,
+}
+
+/// An entry whose record reaches this size is kept as a base record plus
+/// change records from then on; smaller entries are rewritten whole.
+const SPILL_BYTES: usize = 16 << 10;
+
+/// Change records an entry may accumulate before they are merged into one.
+const MAX_DELTAS: u32 = 8;
+
+/// Decodes one record value into its entry.
+pub(crate) type RecordDecoder<K, V> = dyn Fn(&[u8]) -> DiagResult<(K, V)> + Send + Sync;
+
+/// The persisted tier under an [`EntryCache`]: one record per entry in
+/// `table`, fetched into the in-memory map on first use.
+///
+/// The in-memory map stays authoritative for every key it holds.  `dirty`
+/// names the in-memory entries not yet written back, `dead` the persisted
+/// records removed since the last write-back, and `cleared` hides every
+/// persisted record (after a `clear`/`restore`).  [`EntryCache::write_records`]
+/// writes these back and [`EntryCache::mark_clean`] forgets them once the
+/// write is durable.
+pub(crate) struct ColdTier<K, V> {
+    records: Arc<dyn RecordSource>,
+    table: &'static str,
+    codec: RecordCodec<K, V>,
+    /// Where the loaded-entry bound is read from: the owning layer's shared
+    /// config, which a side table built without one cannot reach on its own.
+    limits: CacheConfig,
+    dirty: DashSet<K>,
+    dead: DashSet<K>,
+    cleared: AtomicBool,
+    /// The table holding the header and change records of spilled entries.
+    delta_table: String,
+    /// Set by the cache when its values are [`Members`].
+    members: Option<MemberOps<V>>,
+    /// Changes to spilled entries not yet written as change records.  An
+    /// entry here is not `dirty`: its base record stays as it is.
+    pending: DashMap<K, Delta<V>>,
+    /// Entries known to be stored as a base record plus change records.
+    spilled: DashSet<K>,
+}
+
+/// A keyed table that can live in a record store: attach to read entries on
+/// demand, flush to write back what changed.  Object-safe, so a cache
+/// behavior can list its side tables without naming their key/value types.
+#[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
+pub(crate) trait RecordTable: Send + Sync {
+    /// Read entries on demand from `table` in `records`, bounded by `limits`.
+    fn attach_table(
+        &self,
+        records: &Arc<dyn RecordSource>,
+        table: &'static str,
+        limits: &CacheConfig,
+    );
+    /// Write this table's pending changes (or, detached, all of it) to
+    /// `table` in `backend`.
+    fn flush_table(&self, backend: &mut dyn PersistenceBackend, table: &str) -> DiagResult<()>;
+    /// The last flush is durable: forget what it wrote.
+    fn mark_table_clean(&self);
+}
+
+impl<K: Eq + Hash, V> std::fmt::Debug for ColdTier<K, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ColdTier")
+            .field("table", &self.table)
+            .field("dirty", &self.dirty.len())
+            .field("dead", &self.dead.len())
+            .finish()
+    }
+}
+
+impl<K: Eq + Hash + Clone, V> ColdTier<K, V> {
+    /// A tier over `table` in `records`, with nothing pending.
+    #[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
+    pub(crate) fn new(
+        records: Arc<dyn RecordSource>,
+        table: &'static str,
+        codec: RecordCodec<K, V>,
+        limits: &CacheConfig,
+    ) -> Self {
+        Self {
+            records,
+            table,
+            codec,
+            limits: limits.clone(),
+            dirty: DashSet::new(),
+            dead: DashSet::new(),
+            cleared: AtomicBool::new(false),
+            delta_table: delta_table(table),
+            members: None,
+            pending: DashMap::new(),
+            spilled: DashSet::new(),
+        }
+    }
+
+    /// The operations and encodings for spilled entries, when this tier
+    /// keeps any.
+    fn spilling(&self) -> Option<(MemberOps<V>, &SpillCodec<V>)> {
+        Some((self.members?, self.codec.spill.as_ref()?))
+    }
+
+    /// The row of `key`'s header (`index` 0) or of its `index`-th change
+    /// record.  Headers lead the table under their own prefix, so looking one
+    /// up never walks through the change records, which can be large.
+    fn delta_row(&self, key: &K, index: u32) -> Vec<u8> {
+        let entry = self.must((self.codec.key)(key));
+        let mut row = Vec::with_capacity(entry.len() + 5);
+        row.push(u8::from(index != 0));
+        row.extend_from_slice(&entry);
+        if index != 0 {
+            row.extend_from_slice(&index.to_be_bytes());
+        }
+        row
+    }
+
+    /// The header of `key` that is live for readers, if it is stored spilled.
+    fn spill_head(&self, key: &K) -> Option<Spill> {
+        if !self.visible(key) {
+            return None;
+        }
+        self.stored_head(key)
+    }
+
+    /// The header the store holds for `key`, whether or not a pending
+    /// removal hides it.
+    fn stored_head(&self, key: &K) -> Option<Spill> {
+        let (_, codec) = self.spilling()?;
+        let bytes = self.must(
+            self.records
+                .get_record(&self.delta_table, &self.delta_row(key, 0)),
+        )?;
+        Some(self.must((codec.decode_head)(&bytes)))
+    }
+
+    /// The `index`-th persisted change record of `key`.
+    fn delta(&self, key: &K, index: u32) -> Option<Delta<V>> {
+        let (_, codec) = self.spilling()?;
+        let bytes = self.must(
+            self.records
+                .get_record(&self.delta_table, &self.delta_row(key, index)),
+        )?;
+        Some(self.must((codec.decode_delta)(&bytes)))
+    }
+
+    /// Whether `key` is stored as a base record plus change records.
+    fn is_spilled(&self, key: &K) -> bool {
+        if self.spilling().is_none() {
+            return false;
+        }
+        if self.spilled.contains(key) {
+            return self.visible(key);
+        }
+        let spilled = self.spill_head(key).is_some();
+        if spilled {
+            self.spilled.insert(key.clone());
+        }
+        spilled
+    }
+
+    /// `base` with `key`'s persisted and pending changes applied.
+    fn completed(&self, key: &K, mut base: V) -> V {
+        let Some((ops, _)) = self.spilling() else {
+            return base;
+        };
+        if let Some(head) = self.spill_head(key) {
+            self.spilled.insert(key.clone());
+            for index in 1..=head.deltas {
+                if let Some(delta) = self.delta(key, index) {
+                    (ops.apply)(&mut base, &delta);
+                }
+            }
+        }
+        if let Some(pending) = self.pending.get(key) {
+            (ops.apply)(&mut base, pending.value());
+        }
+        base
+    }
+
+    /// A failed read of the record store cannot be reported through the
+    /// infallible cache API, and answering "absent" would silently drop data.
+    fn must<R>(&self, result: DiagResult<R>) -> R {
+        result.unwrap_or_else(|e| panic!("record store `{}` unreadable: {}", self.table, e.message))
+    }
+
+    /// Whether persisted records are hidden wholesale.
+    fn cleared(&self) -> bool {
+        self.cleared.load(Ordering::Acquire)
+    }
+
+    /// Whether the persisted record for `key`, if any, is still live.
+    fn visible(&self, key: &K) -> bool {
+        !self.cleared() && !self.dead.contains(key)
+    }
+
+    /// Whether a live persisted record exists for `key`.
+    fn has(&self, key: &K) -> bool {
+        self.visible(key) && {
+            let row_key = self.must((self.codec.key)(key));
+            self.must(self.records.get_record(self.table, &row_key))
+                .is_some()
+        }
+    }
+
+    /// The live persisted value for `key`.
+    fn read(&self, key: &K) -> Option<V> {
+        if !self.visible(key) {
+            return None;
+        }
+        let row_key = self.must((self.codec.key)(key));
+        let bytes = self.must(self.records.get_record(self.table, &row_key))?;
+        let base = self.must((self.codec.decode)(&bytes)).1;
+        Some(self.completed(key, base))
+    }
+
+    /// Visit the raw value of every persisted record until `visit` returns
+    /// `false`.  Liveness is the caller's concern.
+    fn scan(&self, mut visit: impl FnMut(&[u8]) -> bool) {
+        if !self.cleared() {
+            self.must(self.records.scan_records(self.table, &mut visit));
+        }
+    }
+
+    /// The whole entry for `key` is to be rewritten, which supersedes any
+    /// change recorded against its persisted form.
+    fn mark_dirty(&self, key: &K) {
+        self.dead.remove(key);
+        self.pending.remove(key);
+        self.dirty.insert(key.clone());
+    }
+
+    /// Forget everything pending against the persisted records.
+    fn forget_pending(&self) {
+        self.dirty.clear();
+        self.dead.clear();
+        self.pending.clear();
+    }
+}
+
+/// The table holding the headers and change records for `table`.
+fn delta_table(table: &str) -> String {
+    format!("{table}+")
 }
 
 /// Reverse index backing [`EntryCache::evict_by_tag`].  `tag_of` may return
@@ -291,6 +729,8 @@ impl<K: Eq + Hash, V, T: Eq + Hash + Clone> EntryCache<K, V, T> {
             name,
             epoch: Epoch::default(),
             tag_index: None,
+            cold: OnceLock::new(),
+            members: None,
         }
     }
 
@@ -312,12 +752,21 @@ impl<K: Eq + Hash, V, T: Eq + Hash + Clone> EntryCache<K, V, T> {
                 tag_of,
                 index: DashMap::new(),
             }),
+            cold: OnceLock::new(),
+            members: None,
         }
     }
 
     /// Returns `true` when this cache's name is enabled in the shared config.
     fn enabled(&self) -> bool {
         self.config.is_enabled(self.name)
+    }
+
+    /// Set how changes act on this cache's values (see
+    /// [`with_members`](Self::with_members)); `None` leaves it a plain cache.
+    pub(crate) fn with_member_ops(mut self, ops: Option<MemberOps<V>>) -> Self {
+        self.members = ops;
+        self
     }
 }
 
@@ -338,13 +787,327 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
         if !self.enabled() {
             return None;
         }
-        self.map.get(key).map(|r| r.value().clone())
+        if let Some(r) = self.map.get(key) {
+            return Some(r.value().clone());
+        }
+        self.fault_in(key)
     }
 
     /// True if `key` is present (and the cache is enabled).  Avoids cloning the
     /// value just to test membership.
     pub(crate) fn contains_key(&self, key: &K) -> bool {
-        self.enabled() && self.map.contains_key(key)
+        self.enabled()
+            && (self.map.contains_key(key) || self.cold.get().is_some_and(|c| c.has(key)))
+    }
+
+    /// The shared config this cache was built with.
+    pub(crate) fn config(&self) -> &CacheConfig {
+        &self.config
+    }
+
+    /// Insert `value` under `key` unless the cache already has an entry for
+    /// it, returning whether it was inserted.  No-op (`false`) when disabled.
+    pub(crate) fn insert_new(&self, key: K, value: V) -> bool {
+        if !self.enabled() || self.cold.get().is_some_and(|c| c.has(&key)) {
+            return false;
+        }
+        match self.map.entry(key.clone()) {
+            dashmap::mapref::entry::Entry::Occupied(_) => false,
+            dashmap::mapref::entry::Entry::Vacant(slot) => {
+                slot.insert(value);
+                self.mark_dirty(&key);
+                self.epoch.bump();
+                true
+            }
+        }
+    }
+
+    /// Remove and return the entry for `key`, if any.
+    pub(crate) fn take(&self, key: &K) -> Option<V> {
+        let value = self.get(key)?;
+        self.evict_keys(std::slice::from_ref(key));
+        Some(value)
+    }
+
+    /// Put this cache over the persisted records of `cold`: entries absent
+    /// from memory are read from it on demand.  Attach before first use; a
+    /// second attach is ignored.
+    pub(crate) fn attach_cold(&self, mut cold: ColdTier<K, V>) {
+        debug_assert!(
+            self.tag_index.is_none(),
+            "cache '{}': a tag-indexed cache cannot page",
+            self.name
+        );
+        cold.members = self.members;
+        // A store that creates tables on first use must create them now, not
+        // in the middle of a later write-back, which reads both.
+        cold.must(cold.records.get_record(cold.table, &[0]));
+        if cold.spilling().is_some() {
+            cold.must(cold.records.get_record(&cold.delta_table, &[0]));
+        }
+        let _ = self.cold.set(cold);
+    }
+
+    /// Read the persisted entry for `key`, keeping it in memory unless the
+    /// cache is at its [`CacheConfig::loaded_cap`].
+    fn fault_in(&self, key: &K) -> Option<V> {
+        let cold = self.cold.get()?;
+        let value = cold.read(key)?;
+        if self.map.len() >= cold.limits.loaded_cap() {
+            return Some(value);
+        }
+        self.keep_faulted(cold, key, value)
+    }
+
+    /// Keep an entry just read from the store in memory, returning it.
+    fn keep_faulted(&self, cold: &ColdTier<K, V>, key: &K, value: V) -> Option<V> {
+        let stored = self.map.entry(key.clone()).or_insert(value).value().clone();
+        // A removal that raced the read wins.
+        if !cold.visible(key) && !cold.dirty.contains(key) {
+            self.map.remove(key);
+            return None;
+        }
+        Some(stored)
+    }
+
+    /// Record that the in-memory entry for `key` differs from its record.
+    fn mark_dirty(&self, key: &K) {
+        if let Some(cold) = self.cold.get() {
+            cold.mark_dirty(key);
+        }
+    }
+
+    /// Record that `key` was removed; its persisted record, if any, is dead.
+    fn mark_dead(&self, key: &K) {
+        if let Some(cold) = self.cold.get() {
+            cold.dirty.remove(key);
+            cold.pending.remove(key);
+            if cold.has(key) {
+                cold.dead.insert(key.clone());
+            }
+        }
+    }
+
+    /// Visit every live persisted entry that has no in-memory counterpart,
+    /// until `visit` returns `false`.
+    fn scan_cold_only(&self, mut visit: impl FnMut(K, V, &[u8]) -> bool) {
+        let Some(cold) = self.cold.get() else { return };
+        let live = |bytes: &[u8]| {
+            let key = cold.must((cold.codec.decode_key)(bytes));
+            !(self.map.contains_key(&key) || cold.dead.contains(&key))
+        };
+        if cold.spilling().is_none() {
+            cold.scan(|bytes| {
+                if !live(bytes) {
+                    return true;
+                }
+                let (key, value) = cold.must((cold.codec.decode)(bytes));
+                visit(key, value, bytes)
+            });
+            return;
+        }
+        // Completing a spilled entry reads its change records, and a store
+        // may not allow a read while its scan is open (LMDB allows one read
+        // transaction per thread), so the scan only gathers the rows.
+        let mut rows: Vec<Vec<u8>> = Vec::new();
+        cold.scan(|bytes| {
+            if live(bytes) {
+                rows.push(bytes.to_vec());
+            }
+            true
+        });
+        for bytes in rows {
+            let (key, value) = cold.must((cold.codec.decode)(&bytes));
+            let value = cold.completed(&key, value);
+            if !visit(key, value, &bytes) {
+                break;
+            }
+        }
+    }
+
+    /// Write this cache's entries to `backend` as records in `table`.
+    ///
+    /// Attached to a record store, only what changed since the last
+    /// [`mark_clean`](Self::mark_clean) is written; otherwise the table is
+    /// rewritten from the in-memory map.
+    pub(crate) fn write_records(
+        &self,
+        backend: &mut dyn PersistenceBackend,
+        table: &str,
+        codec: &RecordCodec<K, V>,
+    ) -> DiagResult<()> {
+        // Records go in ascending key order: a B-tree store fills its pages
+        // and stays compact under ordered inserts, unlike hash-ordered ones.
+        let Some(cold) = self.cold.get() else {
+            backend.clear_records(table)?;
+            if self.members.is_some() && codec.spill.is_some() {
+                backend.clear_records(&delta_table(table))?;
+            }
+            let mut rows: Vec<(Vec<u8>, K)> = self
+                .map
+                .iter()
+                .map(|r| Ok(((codec.key)(r.key())?, r.key().clone())))
+                .collect::<DiagResult<_>>()?;
+            rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            for (row_key, key) in &rows {
+                if let Some(r) = self.map.get(key) {
+                    backend.put_record(table, row_key, &(codec.encode)(key, r.value())?)?;
+                }
+            }
+            return Ok(());
+        };
+
+        let spilling = cold.members.zip(codec.spill.as_ref());
+        let cleared = cold.cleared();
+        // What the store held for a spilled entry before this write-back.
+        let head_of = |key: &K| if cleared { None } else { cold.stored_head(key) };
+        // Writes to the change-record table (`None` deletes), made after the
+        // entry table's so each table is written in one run.
+        let mut changes: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
+        let head_of = &head_of;
+
+        if cleared {
+            backend.clear_records(table)?;
+            if spilling.is_some() {
+                backend.clear_records(&cold.delta_table)?;
+            }
+        }
+        for key in cold.dead.iter() {
+            backend.delete_record(table, &(codec.key)(key.key())?)?;
+            if let Some(head) = head_of(key.key()) {
+                changes.extend((0..=head.deltas).map(|i| (cold.delta_row(key.key(), i), None)));
+            }
+            cold.spilled.remove(key.key());
+        }
+
+        // An entry rewritten whole starts over with no change records, and is
+        // spilled from here on once it is large.
+        type Changes = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+        let rebase = |changes: &mut Changes, key: &K, bytes: &[u8]| -> DiagResult<()> {
+            let Some((_, spill)) = spilling else {
+                return Ok(());
+            };
+            let old = head_of(key);
+            if let Some(old) = old {
+                changes.extend((1..=old.deltas).map(|i| (cold.delta_row(key, i), None)));
+            }
+            if old.is_some() || bytes.len() >= SPILL_BYTES {
+                let head = Spill {
+                    deltas: 0,
+                    base_len: bytes.len() as u64,
+                    delta_len: 0,
+                };
+                changes.push((cold.delta_row(key, 0), Some((spill.encode_head)(&head)?)));
+                cold.spilled.insert(key.clone());
+            }
+            Ok(())
+        };
+
+        let mut rows: Vec<(Vec<u8>, K)> = cold
+            .dirty
+            .iter()
+            .map(|key| Ok(((codec.key)(key.key())?, key.key().clone())))
+            .collect::<DiagResult<_>>()?;
+        rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        for (row_key, key) in &rows {
+            if let Some(r) = self.map.get(key) {
+                let bytes = (codec.encode)(key, r.value())?;
+                rebase(&mut changes, key, &bytes)?;
+                backend.put_record(table, row_key, &bytes)?;
+            }
+        }
+
+        if let Some((ops, spill)) = spilling {
+            let mut pending: Vec<(Vec<u8>, K, Delta<V>)> = cold
+                .pending
+                .iter()
+                .filter(|e| !cold.dirty.contains(e.key()) && !cold.dead.contains(e.key()))
+                .map(|e| Ok(((codec.key)(e.key())?, e.key().clone(), e.value().clone())))
+                .collect::<DiagResult<_>>()?;
+            pending.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            for (row_key, key, delta) in pending {
+                let bytes = (spill.encode_delta)(&delta)?;
+                let head = head_of(&key);
+                // Changes that have grown to half the base are folded into
+                // it, so an entry is never read back through more change
+                // bytes than it has of its own.
+                let fold = head.is_none_or(|h| (h.delta_len + bytes.len() as u64) * 2 > h.base_len);
+                match head {
+                    Some(head) if !fold && head.deltas < MAX_DELTAS => {
+                        let next = Spill {
+                            deltas: head.deltas + 1,
+                            delta_len: head.delta_len + bytes.len() as u64,
+                            ..head
+                        };
+                        changes.push((cold.delta_row(&key, next.deltas), Some(bytes)));
+                        changes.push((cold.delta_row(&key, 0), Some((spill.encode_head)(&next)?)));
+                    }
+                    Some(head) if !fold => {
+                        let mut merged: Option<Delta<V>> = None;
+                        for index in 1..=head.deltas {
+                            let Some(earlier) = cold.delta(&key, index) else {
+                                continue;
+                            };
+                            match &mut merged {
+                                Some(merged) => (ops.compose)(merged, &earlier),
+                                None => merged = Some(earlier),
+                            }
+                        }
+                        let merged = match merged {
+                            Some(mut merged) => {
+                                (ops.compose)(&mut merged, &delta);
+                                merged
+                            }
+                            None => delta,
+                        };
+                        let bytes = (spill.encode_delta)(&merged)?;
+                        let next = Spill {
+                            deltas: 1,
+                            delta_len: bytes.len() as u64,
+                            ..head
+                        };
+                        changes.push((cold.delta_row(&key, 1), Some(bytes)));
+                        changes.extend((2..=head.deltas).map(|i| (cold.delta_row(&key, i), None)));
+                        changes.push((cold.delta_row(&key, 0), Some((spill.encode_head)(&next)?)));
+                    }
+                    _ => {
+                        let value = match self.map.get(&key) {
+                            Some(r) => Some(r.value().clone()),
+                            None => cold.read(&key),
+                        };
+                        if let Some(value) = value {
+                            let bytes = (codec.encode)(&key, &value)?;
+                            rebase(&mut changes, &key, &bytes)?;
+                            backend.put_record(table, &row_key, &bytes)?;
+                        }
+                    }
+                }
+            }
+        }
+
+        changes.sort_by(|a, b| a.0.cmp(&b.0));
+        for (row, value) in changes {
+            match value {
+                Some(value) => backend.put_record(&cold.delta_table, &row, &value)?,
+                None => backend.delete_record(&cold.delta_table, &row)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Forget the pending changes [`write_records`](Self::write_records)
+    /// wrote.  Call once that write is durable, with no mutation in between.
+    pub(crate) fn mark_clean(&self) {
+        if let Some(cold) = self.cold.get() {
+            cold.forget_pending();
+            cold.cleared.store(false, Ordering::Release);
+            // Everything in memory is now also in the store, so under a
+            // bound it can all go and be read back on demand.
+            if cold.limits.loaded_cap() != usize::MAX {
+                self.map.clear();
+                self.map.shrink_to_fit();
+            }
+        }
     }
 
     /// Return the cached value for `key`, computing and storing it via `f`
@@ -405,6 +1168,9 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
         if let Some(r) = self.map.get(&key) {
             return r.value().clone();
         }
+        if let Some(v) = self.fault_in(&key) {
+            return v;
+        }
         // If this key is already being computed on the current thread, surface
         // `on_cycle` instead of recursing.
         let key_hash = cache_key_hash(&key);
@@ -420,6 +1186,7 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
         if !epoch_gated || self.epoch.now() == entry_epoch {
             self.map.insert(key.clone(), v.clone());
             self.index_insert(&key);
+            self.mark_dirty(&key);
         }
         v
     }
@@ -454,6 +1221,7 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
         if self.enabled() {
             self.map.insert(key.clone(), value);
             self.index_insert(&key);
+            self.mark_dirty(&key);
             self.epoch.bump();
         }
     }
@@ -464,6 +1232,7 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
             for k in keys {
                 self.map.remove(k);
                 self.index_remove(k);
+                self.mark_dead(k);
             }
             self.epoch.bump();
         }
@@ -500,6 +1269,11 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
             if let Some(ti) = &self.tag_index {
                 ti.index.clear();
             }
+            if let Some(cold) = self.cold.get() {
+                cold.forget_pending();
+                cold.spilled.clear();
+                cold.cleared.store(true, Ordering::Release);
+            }
             self.epoch.bump();
         }
     }
@@ -523,6 +1297,42 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
                 for k in &removed {
                     self.index_remove(k);
                 }
+            } else if let Some(cold) = self.cold.get() {
+                // The predicate may edit a value in place, so every in-memory
+                // survivor is conservatively written back.
+                let mut removed = Vec::new();
+                self.map.retain(|k, v| {
+                    let keep = predicate(k, v);
+                    if keep {
+                        cold.mark_dirty(k);
+                    } else {
+                        removed.push(k.clone());
+                    }
+                    keep
+                });
+                for k in &removed {
+                    self.mark_dead(k);
+                }
+                let mut edited = Vec::new();
+                self.scan_cold_only(|k, mut v, bytes| {
+                    // A spilled entry's record is only its base, so its
+                    // value is compared against itself.
+                    let whole = cold
+                        .spilled
+                        .contains(&k)
+                        .then(|| cold.must((cold.codec.encode)(&k, &v)));
+                    let before = whole.as_deref().unwrap_or(bytes);
+                    if !predicate(&k, &mut v) {
+                        cold.dead.insert(k);
+                    } else if cold.must((cold.codec.encode)(&k, &v)) != before {
+                        edited.push((k, v));
+                    }
+                    true
+                });
+                for (k, v) in edited {
+                    cold.mark_dirty(&k);
+                    self.map.insert(k, v);
+                }
             } else {
                 self.map.retain(|k, v| predicate(k, v));
             }
@@ -534,10 +1344,17 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
 
     /// Clone the entire map for serialisation.
     pub(crate) fn snapshot(&self) -> HashMap<K, V> {
-        self.map
-            .iter()
-            .map(|r| (r.key().clone(), r.value().clone()))
-            .collect()
+        let mut all: HashMap<K, V> = HashMap::new();
+        self.scan_cold_only(|k, v, _| {
+            all.insert(k, v);
+            true
+        });
+        all.extend(
+            self.map
+                .iter()
+                .map(|r| (r.key().clone(), r.value().clone())),
+        );
+        all
     }
 
     /// Replace the entire map from a deserialised snapshot.
@@ -548,9 +1365,15 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
             if let Some(ti) = &self.tag_index {
                 ti.index.clear();
             }
+            if let Some(cold) = self.cold.get() {
+                cold.forget_pending();
+                cold.spilled.clear();
+                cold.cleared.store(true, Ordering::Release);
+            }
             for (k, v) in map {
                 self.map.insert(k.clone(), v);
                 self.index_insert(&k);
+                self.mark_dirty(&k);
             }
             self.epoch.bump();
         }
@@ -562,6 +1385,10 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
     /// writers may block briefly per shard.  Iterates over whatever is
     /// currently stored even when the cache is disabled.
     pub(crate) fn for_each(&self, mut f: impl FnMut((&K, &V))) {
+        self.scan_cold_only(|k, v, _| {
+            f((&k, &v));
+            true
+        });
         for r in self.map.iter() {
             f((r.key(), r.value()));
         }
@@ -575,12 +1402,20 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
                 return Some((r.key().clone(), r.value().clone()));
             }
         }
-        None
+        let mut found = None;
+        self.scan_cold_only(|k, v, _| {
+            if f((&k, &v)) {
+                found = Some((k, v));
+            }
+            found.is_none()
+        });
+        found
     }
 
     /// Return clones of all `(key, value)` pairs for which `f` returns `true`.
     pub(crate) fn filter(&self, mut f: impl FnMut((&K, &V)) -> bool) -> Vec<(K, V)> {
-        self.map
+        let mut out: Vec<(K, V)> = self
+            .map
             .iter()
             .filter_map(|r| {
                 if f((r.key(), r.value())) {
@@ -588,23 +1423,50 @@ impl<K: Eq + Hash + Clone, V: Clone, T: Eq + Hash + Clone> EntryCache<K, V, T> {
                 }
                 None
             })
-            .collect()
+            .collect();
+        self.scan_cold_only(|k, v, _| {
+            if f((&k, &v)) {
+                out.push((k, v));
+            }
+            true
+        });
+        out
     }
 
-    /// Returns `true` if the map contains no entries.
+    /// How many entries are held in memory, persisted-only ones excluded.
+    #[cfg(test)]
+    pub(crate) fn loaded_len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// Returns `true` if the cache holds no entries.
     #[allow(dead_code)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        if !self.map.is_empty() {
+            return false;
+        }
+        let mut empty = true;
+        self.scan_cold_only(|_, _, _| {
+            empty = false;
+            false
+        });
+        empty
     }
 
-    /// Returns the number of entries currently in the map.
+    /// Returns the number of entries in the cache.  Scans the persisted
+    /// records when a cold tier is attached.
     #[allow(dead_code)]
     pub(crate) fn len(&self) -> usize {
-        self.map.len()
+        let mut n = self.map.len();
+        self.scan_cold_only(|_, _, _| {
+            n += 1;
+            true
+        });
+        n
     }
 }
 
-impl<K: Eq + Hash + Clone, V: Default, T: Eq + Hash + Clone> EntryCache<K, V, T> {
+impl<K: Eq + Hash + Clone, V: Clone + Default, T: Eq + Hash + Clone> EntryCache<K, V, T> {
     /// Call `f` on the entry for `key`, inserting a `V::default()` if
     /// absent.  Useful for `Vec`-valued maps where individual items are
     /// pushed incrementally.  No-op when disabled.
@@ -616,9 +1478,119 @@ impl<K: Eq + Hash + Clone, V: Default, T: Eq + Hash + Clone> EntryCache<K, V, T>
         F: FnOnce(&mut V),
     {
         if self.enabled() {
+            // The edit happens in memory, so the entry is kept whatever the
+            // loaded-entry bound says.
+            if !self.map.contains_key(&key) {
+                if let Some(cold) = self.cold.get() {
+                    if let Some(value) = cold.read(&key) {
+                        self.keep_faulted(cold, &key, value);
+                    }
+                }
+            }
+            self.mark_dirty(&key);
             let mut entry = self.map.entry(key).or_default();
             f(entry.value_mut());
         }
+    }
+}
+
+impl<K: Eq + Hash + Clone, V: Members, T: Eq + Hash + Clone> EntryCache<K, V, T> {
+    /// Treat this cache's values as collections of members: an entry can
+    /// then be changed without loading it, and a large one is stored as a
+    /// base record plus the changes made since.
+    pub(crate) fn with_members(self) -> Self {
+        self.with_member_ops(Some(MemberOps::new()))
+    }
+
+    /// Add `member` to the entry for `key`, creating the entry if absent.
+    /// No-op when disabled.
+    pub(crate) fn add_member(&self, key: K, member: V::Member) {
+        let noted = member.clone();
+        self.change(
+            key,
+            |value| value.insert_member(member),
+            |delta| delta.added.insert_member(noted),
+        );
+    }
+
+    /// Remove `member` from the entry for `key`.  An entry left without
+    /// members is dropped, unless it is stored as change records (it then
+    /// stays, empty).  No-op when disabled.
+    pub(crate) fn drop_member(&self, key: &K, member: &V::Member) {
+        if !self.enabled() {
+            return;
+        }
+        let stored = self.cold.get().is_some_and(|cold| cold.is_spilled(key));
+        if !stored && !self.contains_key(key) {
+            return;
+        }
+        self.change(
+            key.clone(),
+            |value| value.remove_member(member),
+            |delta| {
+                delta.added.remove_member(member);
+                delta.removed.insert_member(member.clone());
+            },
+        );
+        if !stored && self.map.get(key).is_some_and(|v| v.has_no_members()) {
+            self.evict_keys(std::slice::from_ref(key));
+        }
+    }
+
+    /// Apply `delta` to the entry for `key`, creating the entry if absent.
+    /// No-op when disabled.
+    pub(crate) fn amend(&self, key: K, delta: &Delta<V>) {
+        self.change(
+            key,
+            |value| Delta::apply(value, delta),
+            |pending| Delta::compose(pending, delta),
+        );
+    }
+
+    /// Change the entry for `key`: `live` edits its in-memory value, `note`
+    /// records the same edit against its persisted form.  An entry stored as
+    /// change records and not in memory is only noted, never loaded.
+    fn change(&self, key: K, live: impl FnOnce(&mut V), note: impl FnOnce(&mut Delta<V>)) {
+        if !self.enabled() {
+            return;
+        }
+        let Some(cold) = self.cold.get().filter(|c| c.spilling().is_some()) else {
+            return self.modify_entry(key, live);
+        };
+        if let Some(mut entry) = self.map.get_mut(&key) {
+            live(entry.value_mut());
+            drop(entry);
+            if cold.spilled.contains(&key) && !cold.dirty.contains(&key) {
+                note(cold.pending.entry(key).or_default().value_mut());
+            } else {
+                cold.mark_dirty(&key);
+            }
+        } else if cold.is_spilled(&key) {
+            note(cold.pending.entry(key).or_default().value_mut());
+        } else {
+            self.modify_entry(key, live);
+        }
+    }
+}
+
+/// Serializes as the map of its current entries -- the same encoding as the
+/// `HashMap` [`EntryCache::snapshot`] returns, without cloning them first.
+impl<K, V, T> serde::Serialize for EntryCache<K, V, T>
+where
+    K: Eq + Hash + Clone + serde::Serialize,
+    V: Clone + serde::Serialize,
+    T: Eq + Hash + Clone,
+{
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        if self.cold.get().is_some() {
+            return self.snapshot().serialize(serializer);
+        }
+        let mut map = serializer.serialize_map(Some(self.map.len()))?;
+        for entry in self.map.iter() {
+            map.serialize_entry(entry.key(), entry.value())?;
+        }
+        map.end()
     }
 }
 
@@ -661,6 +1633,9 @@ impl Epoch {
 #[derive(Debug)]
 pub(crate) struct LayerCache<T> {
     inner: RwLock<Option<T>>,
+    /// Held while a miss computes, so threads missing together wait for one
+    /// value instead of each computing their own.
+    computing: std::sync::Mutex<()>,
     config: CacheConfig,
     name: &'static str,
     /// Invalidation clock (see [`Epoch`]); bumped on `install` / `invalidate` /
@@ -674,6 +1649,7 @@ impl<T: Clone> LayerCache<T> {
     pub(crate) fn new(config: &CacheConfig, name: &'static str) -> Self {
         Self {
             inner: RwLock::new(None),
+            computing: std::sync::Mutex::new(()),
             config: config.clone(),
             name,
             epoch: Epoch::default(),
@@ -739,6 +1715,17 @@ impl<T: Clone> LayerCache<T> {
             Some(g) => g,
             None => return on_cycle(),
         };
+        // Taken after the cycle guard, so a re-entry on this thread never waits
+        // on itself.  A thread that waited finds the value the first one stored.
+        let _computing = self
+            .computing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.enabled() {
+            if let Some(v) = self.inner.read().unwrap().as_ref() {
+                return v.clone();
+            }
+        }
         // Epoch-guarded memoisation (see [`Epoch`]): persist only if no mutation
         // batch overlapped the compute; otherwise return the value un-cached.
         let entry_epoch = self.epoch.now();
@@ -1093,6 +2080,674 @@ mod tests {
     }
 
     #[test]
+    fn entry_cache_serializes_as_its_snapshot_map() {
+        let cfg = CacheConfig::default();
+        let cache: EntryCache<u32, String> = EntryCache::new(&cfg, "test");
+        let empty: HashMap<u32, String> =
+            serde_json::from_str(&serde_json::to_string(&cache).unwrap()).unwrap();
+        assert!(empty.is_empty());
+
+        for i in 0..200 {
+            cache.update(i, format!("v{i}"));
+        }
+        let back: HashMap<u32, String> =
+            serde_json::from_str(&serde_json::to_string(&cache).unwrap()).unwrap();
+        assert_eq!(back, cache.snapshot());
+    }
+
+    // -- EntryCache over a ColdTier ------------------------------------------
+
+    use crate::persist::backend::MemoryBackend;
+
+    const TABLE: &str = "test::paged";
+
+    fn test_codec() -> RecordCodec<u32, String> {
+        RecordCodec {
+            key: |k| Ok(k.to_be_bytes().to_vec()),
+            encode: |k, v| {
+                let mut bytes = k.to_be_bytes().to_vec();
+                bytes.extend_from_slice(v.as_bytes());
+                Ok(bytes)
+            },
+            decode: Arc::new(|bytes| {
+                let (k, v) = bytes.split_at(4);
+                let k = u32::from_be_bytes(k.try_into().expect("4-byte key"));
+                Ok((k, String::from_utf8_lossy(v).into_owned()))
+            }),
+            decode_key: |bytes| Ok(u32::from_be_bytes(bytes[..4].try_into().expect("key"))),
+            spill: None,
+        }
+    }
+
+    /// A cache attached to `backend`'s record table.
+    fn attached(backend: &MemoryBackend) -> EntryCache<u32, String> {
+        let cache = EntryCache::new(&CacheConfig::default(), "test");
+        cache.attach_cold(ColdTier::new(
+            backend.records(),
+            TABLE,
+            test_codec(),
+            cache.config(),
+        ));
+        cache
+    }
+
+    fn flush(cache: &EntryCache<u32, String>, backend: &mut MemoryBackend) {
+        cache
+            .write_records(backend, TABLE, &test_codec())
+            .expect("write records");
+        cache.mark_clean();
+    }
+
+    /// A backend whose table holds `1 -> "one"`, `2 -> "two"`, `3 -> "three"`.
+    fn seeded() -> MemoryBackend {
+        let mut backend = MemoryBackend::default();
+        let cache = attached(&backend);
+        cache.update(1, "one".into());
+        cache.update(2, "two".into());
+        cache.update(3, "three".into());
+        flush(&cache, &mut backend);
+        backend
+    }
+
+    fn sorted(mut entries: Vec<(u32, String)>) -> Vec<(u32, String)> {
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn paged_cache_reads_persisted_entries_on_demand() {
+        let backend = seeded();
+        let cache = attached(&backend);
+        assert_eq!(cache.map.len(), 0, "nothing is loaded at attach");
+
+        assert!(cache.contains_key(&2));
+        assert_eq!(cache.map.len(), 0, "a membership test loads nothing");
+        assert_eq!(cache.get(&2).as_deref(), Some("two"));
+        assert_eq!(cache.map.len(), 1, "only the requested entry is loaded");
+        assert_eq!(cache.get(&9), None);
+        assert!(!cache.contains_key(&9));
+    }
+
+    #[test]
+    fn paged_cache_compute_on_miss_prefers_the_persisted_entry() {
+        let backend = seeded();
+        let cache = attached(&backend);
+        let v = cache.get_or_insert_with(1, |_| panic!("persisted entry must be used"));
+        assert_eq!(v, "one");
+        assert_eq!(cache.get_or_insert_with(7, |_| "seven".into()), "seven");
+    }
+
+    #[test]
+    fn paged_cache_whole_store_reads_merge_memory_and_records() {
+        let backend = seeded();
+        let cache = attached(&backend);
+        cache.update(2, "TWO".into());
+        cache.update(4, "four".into());
+        cache.evict_keys(&[3]);
+
+        let expected = vec![
+            (1, "one".to_string()),
+            (2, "TWO".into()),
+            (4, "four".into()),
+        ];
+        assert_eq!(sorted(cache.snapshot().into_iter().collect()), expected);
+        let mut seen = Vec::new();
+        cache.for_each(|(k, v)| seen.push((*k, v.clone())));
+        assert_eq!(sorted(seen), expected);
+        assert_eq!(cache.len(), 3);
+        assert!(!cache.is_empty());
+        assert_eq!(cache.find(|(_, v)| v == "one"), Some((1, "one".into())));
+        assert_eq!(cache.find(|(_, v)| v == "three"), None);
+        assert_eq!(
+            sorted(cache.filter(|(k, _)| *k != 2)),
+            vec![(1, "one".to_string()), (4, "four".into())]
+        );
+        let json = serde_json::to_string(&cache).unwrap();
+        let back: HashMap<u32, String> = serde_json::from_str(&json).unwrap();
+        assert_eq!(sorted(back.into_iter().collect()), expected);
+    }
+
+    #[test]
+    fn paged_cache_writes_back_only_changes_and_they_survive_reattach() {
+        let mut backend = seeded();
+        let cache = attached(&backend);
+        cache.update(2, "TWO".into());
+        cache.update(4, "four".into());
+        cache.evict_keys(&[3]);
+        cache.evict_keys(&[4]);
+        cache.update(4, "FOUR".into());
+        flush(&cache, &mut backend);
+
+        let reopened = attached(&backend);
+        assert_eq!(
+            sorted(reopened.snapshot().into_iter().collect()),
+            vec![
+                (1, "one".to_string()),
+                (2, "TWO".into()),
+                (4, "FOUR".into())
+            ]
+        );
+        // The flushed cache itself still answers from memory and the store.
+        assert_eq!(cache.get(&1).as_deref(), Some("one"));
+        assert_eq!(cache.get(&3), None);
+    }
+
+    #[test]
+    fn paged_cache_removal_hides_the_record_until_written_back() {
+        let mut backend = seeded();
+        let cache = attached(&backend);
+        assert_eq!(cache.get(&1).as_deref(), Some("one"));
+        cache.evict_keys(&[1, 2]);
+        assert_eq!(cache.get(&1), None, "removed after being loaded");
+        assert_eq!(cache.get(&2), None, "removed without ever being loaded");
+        assert!(!cache.contains_key(&2));
+        assert_eq!(cache.len(), 1);
+
+        assert_eq!(attached(&backend).len(), 3, "store untouched before flush");
+        flush(&cache, &mut backend);
+        assert_eq!(attached(&backend).len(), 1);
+    }
+
+    #[test]
+    fn paged_cache_modify_entry_starts_from_the_persisted_value() {
+        let mut backend = seeded();
+        let cache = attached(&backend);
+        cache.modify_entry(1, |v| v.push('!'));
+        cache.modify_entry(8, |v| v.push('?'));
+        assert_eq!(cache.get(&1).as_deref(), Some("one!"));
+        flush(&cache, &mut backend);
+        let reopened = attached(&backend);
+        assert_eq!(reopened.get(&1).as_deref(), Some("one!"));
+        assert_eq!(reopened.get(&8).as_deref(), Some("?"));
+    }
+
+    #[test]
+    fn paged_cache_retain_applies_to_unloaded_records_and_keeps_edits() {
+        let mut backend = seeded();
+        let cache = attached(&backend);
+        assert_eq!(cache.get(&1).as_deref(), Some("one"));
+        cache.retain(|k, v| {
+            v.push('+');
+            *k != 2
+        });
+        let expected = vec![(1, "one+".to_string()), (3, "three+".into())];
+        assert_eq!(sorted(cache.snapshot().into_iter().collect()), expected);
+        flush(&cache, &mut backend);
+        assert_eq!(
+            sorted(attached(&backend).snapshot().into_iter().collect()),
+            expected
+        );
+    }
+
+    #[test]
+    fn paged_cache_clear_and_restore_replace_the_persisted_entries() {
+        let mut backend = seeded();
+        let cache = attached(&backend);
+        cache.clear();
+        assert!(cache.is_empty());
+        assert_eq!(cache.get(&1), None);
+        cache.update(5, "five".into());
+        flush(&cache, &mut backend);
+        assert_eq!(
+            sorted(attached(&backend).snapshot().into_iter().collect()),
+            vec![(5, "five".to_string())]
+        );
+
+        cache.restore(HashMap::from([(6, "six".to_string())]));
+        assert_eq!(cache.get(&5), None);
+        flush(&cache, &mut backend);
+        assert_eq!(
+            sorted(attached(&backend).snapshot().into_iter().collect()),
+            vec![(6, "six".to_string())]
+        );
+    }
+
+    #[test]
+    fn bounded_paged_cache_reads_through_and_empties_on_write_back() {
+        let mut backend = MemoryBackend::default();
+        let unbounded = attached(&backend);
+        for i in 0..40 {
+            unbounded.update(i, format!("v{i}"));
+        }
+        flush(&unbounded, &mut backend);
+        assert_eq!(unbounded.loaded_len(), 40, "no bound: entries stay loaded");
+
+        let cfg = CacheConfig::default();
+        cfg.set_ingest_batch(1);
+        let cap = cfg.loaded_cap();
+        assert!(cap < 40);
+        let cache: EntryCache<u32, String> = EntryCache::new(&cfg, "test");
+        cache.attach_cold(ColdTier::new(
+            backend.records(),
+            TABLE,
+            test_codec(),
+            cache.config(),
+        ));
+
+        for i in 0..40 {
+            assert_eq!(cache.get(&i), Some(format!("v{i}")));
+        }
+        assert_eq!(cache.loaded_len(), cap, "reads past the bound are not kept");
+
+        // An edit is kept in memory even past the bound, until written back.
+        cache.modify_entry(39, |v| v.push('!'));
+        cache.update(100, "new".into());
+        assert_eq!(cache.loaded_len(), cap + 2);
+        flush(&cache, &mut backend);
+        assert_eq!(cache.loaded_len(), 0, "a durable write-back empties memory");
+        assert_eq!(cache.get(&39).as_deref(), Some("v39!"));
+        assert_eq!(cache.get(&100).as_deref(), Some("new"));
+        assert_eq!(cache.len(), 41);
+
+        cfg.set_ingest_batch(0);
+        assert_eq!(cfg.loaded_cap(), usize::MAX);
+        assert_eq!(cfg.ingest_batch(), 0);
+    }
+
+    #[test]
+    fn insert_new_and_take_respect_persisted_entries() {
+        let mut backend = seeded();
+        let cache = attached(&backend);
+        assert!(!cache.insert_new(1, "uno".into()), "1 is persisted");
+        assert!(cache.insert_new(4, "four".into()));
+        assert!(!cache.insert_new(4, "FOUR".into()), "4 is now in memory");
+        assert_eq!(cache.get(&1).as_deref(), Some("one"));
+        assert_eq!(cache.get(&4).as_deref(), Some("four"));
+
+        assert_eq!(cache.take(&2).as_deref(), Some("two"));
+        assert_eq!(cache.take(&2), None);
+        assert!(cache.insert_new(2, "deux".into()), "2 was taken");
+        flush(&cache, &mut backend);
+        assert_eq!(
+            sorted(attached(&backend).snapshot().into_iter().collect()),
+            vec![
+                (1, "one".to_string()),
+                (2, "deux".into()),
+                (3, "three".into()),
+                (4, "four".into())
+            ]
+        );
+
+        let detached: EntryCache<u32, String> = EntryCache::default();
+        assert!(detached.insert_new(1, "a".into()));
+        assert!(!detached.insert_new(1, "b".into()));
+        assert_eq!(detached.take(&1).as_deref(), Some("a"));
+        assert!(detached.is_empty());
+    }
+
+    #[test]
+    fn detached_cache_rewrites_its_whole_table() {
+        let mut backend = seeded();
+        let cache: EntryCache<u32, String> = EntryCache::new(&CacheConfig::default(), "test");
+        cache.update(9, "nine".into());
+        cache
+            .write_records(&mut backend, TABLE, &test_codec())
+            .unwrap();
+        cache.mark_clean();
+        assert_eq!(
+            sorted(attached(&backend).snapshot().into_iter().collect()),
+            vec![(9, "nine".to_string())]
+        );
+    }
+
+    #[test]
+    fn disabled_paged_cache_reads_nothing() {
+        let backend = seeded();
+        let cache: EntryCache<u32, String> = EntryCache::new(&disabled_cfg("test"), "test");
+        cache.attach_cold(ColdTier::new(
+            backend.records(),
+            TABLE,
+            test_codec(),
+            cache.config(),
+        ));
+        assert_eq!(cache.get(&1), None);
+        assert!(!cache.contains_key(&1));
+    }
+
+    // -- Member caches: change records ---------------------------------------
+
+    type Set = Arc<HashSet<u32>>;
+
+    const SETS: &str = "test::sets";
+    const SET_CHANGES: &str = "test::sets+";
+
+    fn put_list(bytes: &mut Vec<u8>, set: &Set) {
+        let mut members: Vec<u32> = set.iter().copied().collect();
+        members.sort_unstable();
+        bytes.extend_from_slice(&(members.len() as u32).to_be_bytes());
+        for m in members {
+            bytes.extend_from_slice(&m.to_be_bytes());
+        }
+    }
+
+    fn take_list(bytes: &[u8]) -> (Set, &[u8]) {
+        let n = u32::from_be_bytes(bytes[..4].try_into().expect("length")) as usize;
+        let (list, rest) = bytes[4..].split_at(4 * n);
+        let set = list
+            .chunks(4)
+            .map(|m| u32::from_be_bytes(m.try_into().expect("member")))
+            .collect();
+        (Arc::new(set), rest)
+    }
+
+    fn set_codec() -> RecordCodec<u32, Set> {
+        RecordCodec {
+            key: |k| Ok(k.to_be_bytes().to_vec()),
+            encode: |k, v| {
+                let mut bytes = k.to_be_bytes().to_vec();
+                put_list(&mut bytes, v);
+                Ok(bytes)
+            },
+            decode: Arc::new(|bytes| {
+                let k = u32::from_be_bytes(bytes[..4].try_into().expect("key"));
+                Ok((k, take_list(&bytes[4..]).0))
+            }),
+            decode_key: |bytes| Ok(u32::from_be_bytes(bytes[..4].try_into().expect("key"))),
+            spill: Some(SpillCodec {
+                encode_head: |h| {
+                    let mut bytes = h.deltas.to_be_bytes().to_vec();
+                    bytes.extend_from_slice(&h.base_len.to_be_bytes());
+                    bytes.extend_from_slice(&h.delta_len.to_be_bytes());
+                    Ok(bytes)
+                },
+                decode_head: |b| {
+                    Ok(Spill {
+                        deltas: u32::from_be_bytes(b[..4].try_into().expect("deltas")),
+                        base_len: u64::from_be_bytes(b[4..12].try_into().expect("base")),
+                        delta_len: u64::from_be_bytes(b[12..20].try_into().expect("delta")),
+                    })
+                },
+                encode_delta: |d| {
+                    let mut bytes = Vec::new();
+                    put_list(&mut bytes, &d.removed);
+                    put_list(&mut bytes, &d.added);
+                    Ok(bytes)
+                },
+                decode_delta: |bytes| {
+                    let (removed, rest) = take_list(bytes);
+                    Ok(Delta {
+                        removed,
+                        added: take_list(rest).0,
+                    })
+                },
+            }),
+        }
+    }
+
+    fn sets(backend: &MemoryBackend) -> EntryCache<u32, Set> {
+        let cache = EntryCache::new(&CacheConfig::default(), "test").with_members();
+        cache.attach_cold(ColdTier::new(
+            backend.records(),
+            SETS,
+            set_codec(),
+            cache.config(),
+        ));
+        cache
+    }
+
+    fn flush_sets(cache: &EntryCache<u32, Set>, backend: &mut MemoryBackend) {
+        cache
+            .write_records(backend, SETS, &set_codec())
+            .expect("write records");
+        cache.mark_clean();
+    }
+
+    fn row(backend: &MemoryBackend, table: &str, key: &[u8]) -> Option<Vec<u8>> {
+        backend.records().get_record(table, key).expect("read row")
+    }
+
+    /// The header stored for entry `key`, if it is spilled.
+    fn head(backend: &MemoryBackend, key: u32) -> Option<Spill> {
+        let mut at = vec![0];
+        at.extend_from_slice(&key.to_be_bytes());
+        let decode = set_codec().spill.expect("spill codec").decode_head;
+        row(backend, SET_CHANGES, &at).map(|bytes| decode(&bytes).expect("head"))
+    }
+
+    fn change_rows(backend: &MemoryBackend) -> usize {
+        let mut n = 0;
+        backend
+            .records()
+            .scan_records(SET_CHANGES, &mut |_| {
+                n += 1;
+                true
+            })
+            .expect("scan");
+        n
+    }
+
+    /// Enough members for an entry to be stored spilled.
+    const LARGE: u32 = 6_000;
+
+    /// A backend holding a small entry `1` and a large entry `7`.
+    fn seeded_sets() -> MemoryBackend {
+        let mut backend = MemoryBackend::default();
+        let cache = sets(&backend);
+        cache.update(1, Arc::new(HashSet::from([10, 11])));
+        cache.update(7, Arc::new((0..LARGE).collect()));
+        flush_sets(&cache, &mut backend);
+        backend
+    }
+
+    #[test]
+    fn member_cache_in_memory_adds_and_drops_members() {
+        let cache: EntryCache<u32, Set> =
+            EntryCache::new(&CacheConfig::default(), "test").with_members();
+        cache.add_member(1, 5);
+        cache.add_member(1, 6);
+        cache.drop_member(&1, &5);
+        cache.drop_member(&2, &5);
+        assert_eq!(cache.get(&1), Some(Arc::new(HashSet::from([6]))));
+        assert!(
+            !cache.contains_key(&2),
+            "dropping from nothing adds nothing"
+        );
+        cache.drop_member(&1, &6);
+        assert!(!cache.contains_key(&1), "an emptied entry is dropped");
+    }
+
+    #[test]
+    fn only_a_large_entry_is_stored_with_a_header() {
+        let backend = seeded_sets();
+        assert_eq!(head(&backend, 1), None);
+        let spill = head(&backend, 7).expect("large entry is spilled");
+        assert_eq!(spill.deltas, 0);
+        assert_eq!(change_rows(&backend), 1);
+    }
+
+    #[test]
+    fn a_spilled_entry_changes_without_being_loaded_or_rewritten() {
+        let mut backend = seeded_sets();
+        let base = row(&backend, SETS, &7u32.to_be_bytes());
+        let cache = sets(&backend);
+        cache.add_member(7, 900_000);
+        cache.drop_member(&7, &3);
+        assert_eq!(cache.loaded_len(), 0, "the entry was not loaded");
+        flush_sets(&cache, &mut backend);
+        assert_eq!(cache.loaded_len(), 0);
+        assert_eq!(row(&backend, SETS, &7u32.to_be_bytes()), base, "base kept");
+        assert_eq!(head(&backend, 7).map(|h| h.deltas), Some(1));
+
+        let reopened = sets(&backend);
+        let set = reopened.get(&7).expect("entry");
+        assert_eq!(set.len(), LARGE as usize);
+        assert!(set.contains(&900_000) && !set.contains(&3));
+    }
+
+    #[test]
+    fn unwritten_changes_show_in_every_read() {
+        let backend = seeded_sets();
+        let cache = sets(&backend);
+        cache.add_member(7, 900_000);
+        let mut seen = None;
+        cache.for_each(|(k, v)| {
+            if *k == 7 {
+                seen = Some(v.contains(&900_000));
+            }
+        });
+        assert_eq!(seen, Some(true), "a scan applies the pending change");
+        assert!(cache.snapshot()[&7].contains(&900_000));
+        assert!(cache.get(&7).expect("entry").contains(&900_000));
+        cache.add_member(7, 900_001);
+        let set = cache.get(&7).expect("entry");
+        assert!(set.contains(&900_000) && set.contains(&900_001));
+        assert_eq!(set.len(), LARGE as usize + 2, "no change applied twice");
+    }
+
+    #[test]
+    fn a_loaded_spilled_entry_still_writes_only_its_change() {
+        let mut backend = seeded_sets();
+        let base = row(&backend, SETS, &7u32.to_be_bytes());
+        let cache = sets(&backend);
+        assert_eq!(cache.get(&7).expect("entry").len(), LARGE as usize);
+        cache.add_member(7, 900_000);
+        flush_sets(&cache, &mut backend);
+        assert_eq!(row(&backend, SETS, &7u32.to_be_bytes()), base);
+        assert!(sets(&backend).get(&7).expect("entry").contains(&900_000));
+    }
+
+    #[test]
+    fn change_records_are_merged_then_folded_into_the_base() {
+        let mut backend = seeded_sets();
+        let mut expected: HashSet<u32> = (0..LARGE).collect();
+        for round in 0..(MAX_DELTAS + 3) {
+            let cache = sets(&backend);
+            cache.add_member(7, 1_000_000 + round);
+            expected.insert(1_000_000 + round);
+            flush_sets(&cache, &mut backend);
+            let spill = head(&backend, 7).expect("still spilled");
+            assert!(spill.deltas <= MAX_DELTAS, "round {round}: {spill:?}");
+            assert_eq!(change_rows(&backend), spill.deltas as usize + 1);
+        }
+        assert_eq!(*sets(&backend).get(&7).expect("entry"), expected);
+
+        // A change half the size of the base is folded into it.
+        let cache = sets(&backend);
+        for m in 0..LARGE {
+            cache.add_member(7, 2_000_000 + m);
+            expected.insert(2_000_000 + m);
+        }
+        flush_sets(&cache, &mut backend);
+        assert_eq!(head(&backend, 7).map(|h| h.deltas), Some(0));
+        assert_eq!(change_rows(&backend), 1);
+        assert_eq!(*sets(&backend).get(&7).expect("entry"), expected);
+    }
+
+    /// Folding reads the entry's base record while the write-back's own write
+    /// transaction is open, which must not need a second one.
+    #[cfg(feature = "persist")]
+    #[test]
+    fn folding_into_a_reopened_lmdb_store_does_not_deadlock() {
+        use crate::persist::{backend::LmdbBackend, LmdbEnv};
+
+        let dir = std::env::temp_dir().join(format!("sigma_fold_reopen_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open_sets = |env: &Arc<LmdbEnv>| -> EntryCache<u32, Set> {
+            let cache = EntryCache::new(&CacheConfig::default(), "test").with_members();
+            let records: Arc<dyn RecordSource> = env.clone();
+            cache.attach_cold(ColdTier::new(records, SETS, set_codec(), cache.config()));
+            cache
+        };
+        let flush = |cache: &EntryCache<u32, Set>, env: &LmdbEnv| {
+            let mut backend = LmdbBackend::new(env);
+            backend.put("other cache", b"blob").expect("put blob");
+            cache
+                .write_records(&mut backend, SETS, &set_codec())
+                .expect("write records");
+            backend.commit().expect("commit");
+            cache.mark_clean();
+        };
+        {
+            let env = Arc::new(LmdbEnv::open(&dir).expect("open"));
+            let cache = open_sets(&env);
+            cache.update(7, Arc::new((0..LARGE).collect()));
+            flush(&cache, &env);
+        }
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let fold_dir = dir.clone();
+        std::thread::spawn(move || {
+            let env = Arc::new(LmdbEnv::open(&fold_dir).expect("reopen"));
+            let cache = open_sets(&env);
+            for m in 0..LARGE {
+                cache.add_member(7, 2_000_000 + m);
+            }
+            assert_eq!(cache.loaded_len(), 0, "the entry was not loaded");
+            flush(&cache, &env);
+            let set = open_sets(&env).get(&7).expect("entry");
+            let _ = done.send(set.len());
+        });
+        let len = finished
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("folding a change into a reopened store hung or panicked");
+        assert_eq!(len, 2 * LARGE as usize);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewriting_or_removing_a_spilled_entry_clears_its_change_records() {
+        let mut backend = seeded_sets();
+        let cache = sets(&backend);
+        cache.add_member(7, 900_000);
+        flush_sets(&cache, &mut backend);
+        assert_eq!(change_rows(&backend), 2);
+
+        let cache = sets(&backend);
+        cache.add_member(7, 900_001);
+        cache.update(7, Arc::new(HashSet::from([1])));
+        flush_sets(&cache, &mut backend);
+        assert_eq!(head(&backend, 7).map(|h| h.deltas), Some(0));
+        assert_eq!(change_rows(&backend), 1);
+        assert_eq!(sets(&backend).get(&7), Some(Arc::new(HashSet::from([1]))));
+
+        let cache = sets(&backend);
+        cache.add_member(7, 2);
+        cache.evict_keys(&[7]);
+        cache.add_member(7, 3);
+        assert_eq!(cache.get(&7), Some(Arc::new(HashSet::from([3]))));
+        flush_sets(&cache, &mut backend);
+        assert_eq!(sets(&backend).get(&7), Some(Arc::new(HashSet::from([3]))));
+
+        let cache = sets(&backend);
+        cache.evict_keys(&[7]);
+        flush_sets(&cache, &mut backend);
+        assert_eq!(change_rows(&backend), 0);
+        assert_eq!(sets(&backend).get(&7), None);
+    }
+
+    #[test]
+    fn a_small_entry_is_loaded_and_rewritten_whole() {
+        let mut backend = seeded_sets();
+        let cache = sets(&backend);
+        cache.add_member(1, 12);
+        cache.add_member(3, 30);
+        assert_eq!(cache.loaded_len(), 2);
+        cache.drop_member(&1, &10);
+        cache.drop_member(&1, &11);
+        cache.drop_member(&1, &12);
+        flush_sets(&cache, &mut backend);
+        assert_eq!(change_rows(&backend), 1, "only the large entry's header");
+        let reopened = sets(&backend);
+        assert_eq!(reopened.get(&1), None, "an emptied small entry is removed");
+        assert_eq!(reopened.get(&3), Some(Arc::new(HashSet::from([30]))));
+    }
+
+    #[test]
+    fn clearing_a_member_cache_drops_its_change_records() {
+        let mut backend = seeded_sets();
+        let cache = sets(&backend);
+        cache.add_member(7, 900_000);
+        flush_sets(&cache, &mut backend);
+        let cache = sets(&backend);
+        cache.add_member(7, 900_001);
+        cache.clear();
+        cache.add_member(7, 5);
+        flush_sets(&cache, &mut backend);
+        assert_eq!(change_rows(&backend), 0);
+        assert_eq!(sets(&backend).get(&7), Some(Arc::new(HashSet::from([5]))));
+    }
+
+    #[test]
     fn entry_cache_snapshot_and_restore() {
         let cfg = CacheConfig::default();
         let cache: EntryCache<u32, u32> = EntryCache::new(&cfg, "test");
@@ -1152,6 +2807,29 @@ mod tests {
         assert_eq!(v1, 42);
         assert_eq!(v2, 42);
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn layer_cache_misses_together_compute_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cfg = CacheConfig::default();
+        let cache: LayerCache<u32> = LayerCache::new(&cfg, "test");
+        let computed = AtomicUsize::new(0);
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    barrier.wait();
+                    let v = cache.get_or_init(|| {
+                        computed.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        7
+                    });
+                    assert_eq!(v, 7);
+                });
+            }
+        });
+        assert_eq!(computed.load(Ordering::SeqCst), 1);
     }
 
     #[test]

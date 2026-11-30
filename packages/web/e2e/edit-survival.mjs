@@ -186,7 +186,13 @@ async function openEditTab(page) {
       const options = {
         timeout: Math.max(1, Math.min(1000, deadline - Date.now())),
       };
-      if (await page.locator("nav.tabs").isVisible()) {
+      if (await page.locator("[data-nav-toggle]").isVisible()) {
+        await page.locator("[data-nav-toggle]").click(options);
+        await page
+          .locator("nav.sheet-nav button", { hasText: "Edit" })
+          .first()
+          .click(options);
+      } else if (await page.locator("nav.tabs").isVisible()) {
         await page
           .locator("nav.tabs button", { hasText: "Edit" })
           .first()

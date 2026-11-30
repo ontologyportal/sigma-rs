@@ -175,8 +175,14 @@ async function gotoApp(page, url) {
 
 /** Navigate through whichever responsive layout the old or new build shows. */
 async function openTab(page, name, label, group) {
-  await page.waitForSelector(".tabnav", { timeout: BOOT_TIMEOUT });
-  if (await page.locator("nav.tabs").isVisible()) {
+  await page.waitForSelector("header", { timeout: BOOT_TIMEOUT });
+  if (await page.locator("[data-nav-toggle]").isVisible()) {
+    await page.locator("[data-nav-toggle]").click();
+    await page
+      .locator("nav.sheet-nav button", { hasText: label })
+      .first()
+      .click();
+  } else if (await page.locator("nav.tabs").isVisible()) {
     await page.locator("nav.tabs button", { hasText: label }).first().click();
   } else if (await page.locator("nav.tab-rail").isVisible()) {
     const direct = page.locator("nav.tab-rail button", { hasText: label });

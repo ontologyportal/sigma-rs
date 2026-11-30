@@ -14,7 +14,8 @@
 #               `sigmakee-vX.Y.Z` tag.
 #
 #   2. build-cli: calls release-binaries.yml with that tag — the same 5-platform
-#               binary matrix + StarExec package a manually pushed tag gets.
+#               binary matrix + StarExec package + signed Android APK a
+#               manually pushed tag gets.
 #               (Called explicitly because a tag pushed with the default
 #               GITHUB_TOKEN does not trigger tag workflows — GitHub's
 #               recursion guard.)

@@ -28,7 +28,7 @@ pub(crate) use detect::detect_predvar_schemas;
 // Constructed by `detect_predvar_schemas` (live without `ask`); the fields are
 // only READ by the `ask`-gated instantiation path below.
 #[cfg_attr(not(feature = "external-prover"), allow(dead_code))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PvGuard {
     /// `(instance ?V class)` - `?V` must be an instance of `class`.
     Instance { var: SymbolId, class: SymbolId },
@@ -47,7 +47,7 @@ pub(crate) enum PvGuard {
 
 /// One argument of a [`PvGuard::Fact`] atom.
 #[cfg_attr(not(feature = "external-prover"), allow(dead_code))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) enum GuardArg {
     /// Bound from the matching fact's symbol in this position.
     Var(SymbolId),
@@ -57,7 +57,7 @@ pub(crate) enum GuardArg {
     Lit(Literal),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum SignatureKind {
     Domain,
     DomainSubclass,
@@ -85,7 +85,7 @@ pub(crate) enum Bound {
 // Constructed by `detect_predvar_schemas` (live without `ask`); most fields are
 // only READ by the `ask`-gated instantiation path below.
 #[cfg_attr(not(feature = "external-prover"), allow(dead_code))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PredVarSchema {
     /// The (CAF-normalized) implication carrying the schema.
     pub schema_sid: SentenceId,

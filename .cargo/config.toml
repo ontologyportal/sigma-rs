@@ -73,6 +73,7 @@ SUMO_ASSIGNMENT_FN    = "AssignmentFn"
 SUMO_DOC_RELATION      = "documentation"
 SUMO_TERM_RELATION     = "termFormat"
 SUMO_FORMAT_RELATION   = "format"
+SUMO_EXTERNAL_IMAGE_RELATION = "externalImage"
 
 # ----------------------------------------------------------------------------
 # SUMO propositional attitudes: the class whose instances are belief-context

@@ -56,6 +56,11 @@ pub(crate) struct TaxEdgesSide {
     /// caches fall through to `Base` for sessions that declare no taxonomy at all.
     /// Derived state, rebuilt from `edges` in `restore_side`.
     session_overlay: DashMap<Scope, usize>,
+    /// Every root whose parent seat is a function term, with the function
+    /// heading that term.  Such a root's edge is decided by the function's
+    /// range, so a range change revisits exactly these roots whether or not
+    /// they currently resolve to an edge.
+    term_parents: DashMap<SentenceId, SymbolId>,
 }
 
 impl TaxEdgesSide {
@@ -79,6 +84,7 @@ impl TaxEdgesSide {
     pub(crate) fn clear(&self) {
         self.edges.clear();
         self.session_overlay.clear();
+        self.term_parents.clear();
     }
 }
 
@@ -120,6 +126,10 @@ fn unbump_overlay(side: &TaxEdgesSide, scope: Scope) {
 
 /// Flat, serializable form of one `EdgeRecord`.
 type EdgeSnap = (SentenceId, SymbolId, SymbolId, TaxRelation, Vec<Scope>);
+
+/// Serializable form of [`TaxEdgesSide`]: the edge records, then the
+/// `term_parents` pairs.
+type TaxEdgesSnap = (Vec<EdgeSnap>, Vec<(SentenceId, SymbolId)>);
 
 /// Insert edge `(from, to, rel)` into `scope`'s `To`/`From` adjacency entries.
 fn add_edge(store: &EdgeStore, scope: Scope, from: SymbolId, to: SymbolId, rel: TaxRelation) {
@@ -217,6 +227,13 @@ fn edge_scopes(parent: &SemanticLayer, sid: SentenceId) -> Vec<Scope> {
     }
 }
 
+/// `Base` plus every session scope that carries transient taxonomy edges.
+fn overlay_scopes(side: &TaxEdgesSide) -> Vec<Scope> {
+    std::iter::once(Scope::Base)
+        .chain(side.session_overlay.iter().map(|e| *e.key()))
+        .collect()
+}
+
 /// Behavior for the `semantic::tax_edges` adjacency index.
 #[derive(Debug, Default)]
 pub(crate) struct TaxEdges;
@@ -226,7 +243,7 @@ impl EagerMapBehavior for TaxEdges {
     type Key = Scoped<TaxDirection>;
     type Value = Arc<HashSet<(SymbolId, TaxRelation)>>;
     type Side = TaxEdgesSide;
-    type SideSnapshot = Vec<EdgeSnap>;
+    type SideSnapshot = TaxEdgesSnap;
 
     const NAME: &'static str = "semantic::tax_edges";
 
@@ -236,8 +253,9 @@ impl EagerMapBehavior for TaxEdges {
             EventKind::RelationRemoved,
             EventKind::DomainRangeChanged,
             EventKind::AxiomsPromoted,
+            EventKind::AxiomsRetracted,
             EventKind::SessionRetracted,
-            EventKind::SessionReferenced,
+            EventKind::SessionScopeChanged,
         ]
     }
 
@@ -253,8 +271,14 @@ impl EagerMapBehavior for TaxEdges {
         ]
     }
 
-    fn snapshot_side(&self, side: &TaxEdgesSide) -> Vec<EdgeSnap> {
-        side.edges
+    fn snapshot_side(&self, side: &TaxEdgesSide) -> TaxEdgesSnap {
+        let term_parents = side
+            .term_parents
+            .iter()
+            .map(|e| (*e.key(), *e.value()))
+            .collect();
+        let edges = side
+            .edges
             .iter()
             .flat_map(|e| {
                 e.value()
@@ -270,11 +294,15 @@ impl EagerMapBehavior for TaxEdges {
                     })
                     .collect::<Vec<_>>()
             })
-            .collect()
+            .collect();
+        (edges, term_parents)
     }
 
-    fn restore_side(&self, side: &TaxEdgesSide, snap: Vec<EdgeSnap>) {
-        for (sid, from, to, rel, scopes) in snap {
+    fn restore_side(&self, side: &TaxEdgesSide, (edges, term_parents): TaxEdgesSnap) {
+        for (sid, head) in term_parents {
+            side.term_parents.insert(sid, head);
+        }
+        for (sid, from, to, rel, scopes) in edges {
             for scope in &scopes {
                 bump_overlay(side, *scope);
             }
@@ -296,7 +324,7 @@ impl EagerMapBehavior for TaxEdges {
     ) -> Vec<Event> {
         let mut out = Vec::new();
         let mut sids = HashSet::new();
-        let mut refresh_terms = false;
+        let mut ranged = Vec::new();
         for event in events {
             match event {
                 Event::RelationAdded { sid, head_id } if parent.tax_role_of(*head_id).is_some() => {
@@ -306,9 +334,9 @@ impl EagerMapBehavior for TaxEdges {
                     sids.insert(*sid);
                 }
                 Event::AxiomsPromoted { sids: changed }
-                | Event::SessionReferenced { sids: changed, .. } => {
+                | Event::AxiomsRetracted { sids: changed }
+                | Event::SessionScopeChanged { sids: changed, .. } => {
                     sids.extend(changed.iter().copied());
-                    refresh_terms = true;
                 }
                 Event::SessionRetracted { session } => {
                     let scope = Scope::Session(session_id(session));
@@ -317,25 +345,20 @@ impl EagerMapBehavior for TaxEdges {
                             sids.insert(*entry.key());
                         }
                     }
-                    refresh_terms = true;
                 }
-                Event::DomainRangeChanged { .. } => refresh_terms = true,
+                Event::DomainRangeChanged { syms } => ranged.extend(syms.iter().copied()),
                 _ => {}
             }
         }
-        if refresh_terms {
-            // Include unresolved roots: they have no side record to revisit yet.
-            for sid in parent.syntactic.root_sids() {
-                let Some(sentence) = parent.syntactic.sentence(sid) else {
-                    continue;
-                };
-                if sentence
-                    .head_symbol()
-                    .and_then(|h| parent.tax_role_of(h))
-                    .is_some()
-                    && matches!(sentence.elements.get(2), Some(Element::Sub(_)))
-                {
-                    sids.insert(sid);
+        if !ranged.is_empty() && !side.term_parents.is_empty() {
+            // A range is inherited down the subrelation lattice.
+            let affected: HashSet<SymbolId> =
+                widen_with_descendants(store, &ranged, &ranged, &overlay_scopes(side))
+                    .into_iter()
+                    .collect();
+            for entry in &side.term_parents {
+                if affected.contains(entry.value()) {
+                    sids.insert(*entry.key());
                 }
             }
         }
@@ -344,9 +367,26 @@ impl EagerMapBehavior for TaxEdges {
         let mut syms = Vec::new();
         let mut children = Vec::new();
         for sid in sids {
+            let sentence = parent.syntactic.sentence(sid);
+            let scopes = edge_scopes(parent, sid);
+            let term_head = sentence
+                .as_deref()
+                .filter(|_| !scopes.is_empty())
+                .and_then(|sentence| parent_term_head(parent, sentence));
+            match term_head {
+                Some(head) => {
+                    side.term_parents.insert(sid, head);
+                }
+                None => {
+                    side.term_parents.remove(&sid);
+                }
+            }
             let mut next: Vec<EdgeRecord> = Vec::new();
-            for scope in edge_scopes(parent, sid) {
-                match parent.try_extract_edge(sid, scope) {
+            for scope in scopes {
+                let Some(sentence) = sentence.as_deref() else {
+                    break;
+                };
+                match try_extract_edge_from(parent, sid, sentence, scope) {
                     Some(Ok((from, to, rel))) => {
                         if let Some(rec) = next
                             .iter_mut()
@@ -409,11 +449,8 @@ impl EagerMapBehavior for TaxEdges {
             }
         }
         if !syms.is_empty() {
-            let scopes: Vec<_> = std::iter::once(Scope::Base)
-                .chain(side.session_overlay.iter().map(|e| *e.key()))
-                .collect();
             out.push(Event::TaxonomyChanged {
-                syms: widen_with_descendants(store, &syms, &children, &scopes),
+                syms: widen_with_descendants(store, &syms, &children, &overlay_scopes(side)),
             });
         }
         out
@@ -433,8 +470,19 @@ impl EagerMapBehavior for TaxEdges {
         // out of rule hypotheses.
         let sids: Vec<SentenceId> = parent.syntactic.root_sids();
         for sid in sids {
-            for scope in edge_scopes(parent, sid) {
-                if let Some(Ok((from, to, rel))) = parent.try_extract_edge(sid, scope) {
+            let Some(sentence) = parent.syntactic.sentence(sid) else {
+                continue;
+            };
+            let scopes = edge_scopes(parent, sid);
+            if !scopes.is_empty() {
+                if let Some(head) = parent_term_head(parent, &sentence) {
+                    side.term_parents.insert(sid, head);
+                }
+            }
+            for scope in scopes {
+                if let Some(Ok((from, to, rel))) =
+                    try_extract_edge_from(parent, sid, &sentence, scope)
+                {
                     add_edge(store, scope, from, to, rel.clone());
                     bump_overlay(side, scope);
                     side.edges.entry(sid).or_default().push(EdgeRecord {
@@ -446,25 +494,6 @@ impl EagerMapBehavior for TaxEdges {
                 }
             }
         }
-    }
-}
-
-impl SemanticLayer {
-    // -- Taxonomy management ---------------------------------------------------
-
-    /// Try to extract a taxonomy edge from a single sentence `sid`.
-    ///
-    /// * `None`        — not headed by a taxonomy predicate (not an edge; skip).
-    /// * `Some(Ok(_))` — a well-formed `(from, to, rel)` edge.
-    /// * `Some(Err(_))`— taxonomy-headed but malformed (bad arity / a literal in
-    ///   a class position); the caller surfaces it as a diagnostic.
-    fn try_extract_edge(
-        &self,
-        sid: SentenceId,
-        scope: Scope,
-    ) -> Option<Result<(SymbolId, SymbolId, TaxRelation), BoxedError>> {
-        let sentence = self.syntactic.sentence(sid)?;
-        try_extract_edge_from(self, sid, &sentence, scope)
     }
 }
 
@@ -489,6 +518,22 @@ fn classify_arg(el: Option<&Element>) -> EdgeArg {
         Some(Element::Literal(_)) => EdgeArg::Bad,
         _ => EdgeArg::Skip, // sub-term, row-variable, op, or missing
     }
+}
+
+/// The function heading the parent seat of taxonomy root `sentence`, when
+/// that seat is a term the edge could resolve through: the relation whose
+/// range decides the root's edge.
+fn parent_term_head(layer: &SemanticLayer, sentence: &Sentence) -> Option<SymbolId> {
+    layer.tax_role_of(sentence.head_symbol()?)?;
+    if sentence.elements.len() != 3
+        || !matches!(classify_arg(sentence.elements.get(1)), EdgeArg::Id(_))
+    {
+        return None;
+    }
+    let Some(Element::Sub(term)) = sentence.elements.get(2) else {
+        return None;
+    };
+    layer.syntactic.sentence(*term)?.head_symbol()
 }
 
 /// Extract a taxonomy edge directly from a sentence body.
@@ -694,6 +739,168 @@ mod class_term_tests {
             !layer.has_ancestor_scoped(body_part, hand, Scope::Base),
             "resolving a child-position term would wrongly place the whole \
              range class beneath the parent"
+        );
+    }
+}
+
+#[cfg(test)]
+mod term_parent_tests {
+    use super::*;
+    use crate::types::SourceFile;
+    use crate::{KnowledgeBase, TranslationLayer};
+    use std::path::PathBuf;
+
+    const TAXONOMY: &str = "
+        (subclass Abstract Entity)
+        (subclass Relation Abstract)
+        (subclass Function Relation)
+        (subclass Object Entity)
+        (subclass BodyPart Object)
+        (subclass Organ Object)
+        (subclass Hand BodyPart)
+        (instance BodySideFn Function)
+        (subclass LeftHand (BodySideFn Left Hand))
+    ";
+
+    fn reload(kb: &mut KnowledgeBase<TranslationLayer>, file: &str, text: &str) {
+        let source = SourceFile::kif(PathBuf::from(file), text.to_string());
+        let r = kb.load_and_promote(source, file);
+        assert!(r.ok, "load of {file} failed: {:?}", r.diagnostics);
+    }
+
+    fn under(kb: &KnowledgeBase<TranslationLayer>, child: &str, ancestor: &str) -> bool {
+        let sem = &kb.layer.semantic;
+        let child = sem.syntactic.sym_id(child).expect("child interned");
+        sem.has_ancestor_by_name_scoped(child, ancestor, Scope::Base)
+    }
+
+    fn tracked(kb: &KnowledgeBase<TranslationLayer>) -> usize {
+        kb.layer.semantic.tax_edges.side().term_parents.len()
+    }
+
+    #[test]
+    fn a_range_declared_later_resolves_the_waiting_root() {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        reload(&mut kb, "tax.kif", TAXONOMY);
+        assert_eq!(tracked(&kb), 1, "the function-term root is tracked");
+        assert!(!under(&kb, "LeftHand", "BodyPart"));
+
+        reload(&mut kb, "range.kif", "(rangeSubclass BodySideFn BodyPart)");
+        assert!(under(&kb, "LeftHand", "BodyPart"));
+    }
+
+    #[test]
+    fn a_changed_or_removed_range_moves_then_drops_the_edge() {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        reload(&mut kb, "tax.kif", TAXONOMY);
+        reload(&mut kb, "range.kif", "(rangeSubclass BodySideFn BodyPart)");
+        assert!(under(&kb, "LeftHand", "BodyPart"));
+
+        reload(&mut kb, "range.kif", "(rangeSubclass BodySideFn Organ)");
+        assert!(under(&kb, "LeftHand", "Organ"));
+        assert!(!under(&kb, "LeftHand", "BodyPart"));
+
+        reload(&mut kb, "range.kif", "(instance Unrelated Object)");
+        assert!(!under(&kb, "LeftHand", "Organ"));
+        assert_eq!(tracked(&kb), 1, "the root stays tracked while unresolved");
+    }
+
+    #[test]
+    fn a_range_inherited_through_subrelation_resolves_the_root() {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        reload(
+            &mut kb,
+            "tax.kif",
+            "
+            (subclass Object Entity)
+            (subclass BodyPart Object)
+            (subclass Hand BodyPart)
+            (subrelation NearSideFn BodySideFn)
+            (subclass LeftHand (NearSideFn Left Hand))
+            ",
+        );
+        assert!(!under(&kb, "LeftHand", "BodyPart"));
+
+        reload(&mut kb, "range.kif", "(rangeSubclass BodySideFn BodyPart)");
+        assert!(under(&kb, "LeftHand", "BodyPart"));
+    }
+
+    #[test]
+    fn removing_the_root_stops_tracking_it() {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        reload(&mut kb, "tax.kif", TAXONOMY);
+        assert_eq!(tracked(&kb), 1);
+
+        reload(&mut kb, "tax.kif", "(subclass Object Entity)");
+        assert_eq!(tracked(&kb), 0);
+    }
+
+    #[test]
+    fn a_session_root_follows_base_ranges_and_is_dropped_on_retraction() {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        reload(
+            &mut kb,
+            "tax.kif",
+            "
+            (subclass Object Entity)
+            (subclass BodyPart Object)
+            (subclass Hand BodyPart)
+            ",
+        );
+        let draft = SourceFile::kif(
+            PathBuf::from("draft.kif"),
+            "(subclass LeftHand (BodySideFn Left Hand))".to_string(),
+        );
+        assert!(kb.load(draft, "draft").ok);
+        let scope = Scope::Session(session_id("draft"));
+        let in_draft = |kb: &KnowledgeBase<TranslationLayer>| {
+            let sem = &kb.layer.semantic;
+            let left_hand = sem.syntactic.sym_id("LeftHand").expect("interned");
+            sem.has_ancestor_by_name_scoped(left_hand, "BodyPart", scope)
+        };
+        assert_eq!(tracked(&kb), 1);
+        assert!(!in_draft(&kb));
+
+        reload(&mut kb, "range.kif", "(rangeSubclass BodySideFn BodyPart)");
+        assert!(in_draft(&kb), "a base range resolves the session's root");
+        assert!(!under(&kb, "LeftHand", "BodyPart"), "but not in Base");
+
+        reload(&mut kb, "range.kif", "(instance Unrelated Object)");
+        assert!(!in_draft(&kb));
+
+        kb.flush_session("draft");
+        assert_eq!(tracked(&kb), 0);
+    }
+
+    #[test]
+    fn only_parent_seat_terms_under_a_taxonomy_head_are_tracked() {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        reload(
+            &mut kb,
+            "tax.kif",
+            "
+            (subclass Object Entity)
+            (subclass (BodySideFn Left Hand) Object)
+            (subclass (BodySideFn Left Hand) (BodySideFn Right Hand))
+            (part LeftHand (BodySideFn Left Hand))
+            (=> (subclass ?X (BodySideFn Left Hand)) (subclass ?X Object))
+            ",
+        );
+        assert_eq!(tracked(&kb), 0);
+    }
+
+    #[test]
+    fn term_parents_survive_a_side_snapshot_round_trip() {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        reload(&mut kb, "tax.kif", TAXONOMY);
+        let snap = TaxEdges.snapshot_side(kb.layer.semantic.tax_edges.side());
+
+        let restored = TaxEdgesSide::default();
+        TaxEdges.restore_side(&restored, snap);
+        assert_eq!(restored.term_parents.len(), 1);
+        assert_eq!(
+            restored.edges.len(),
+            kb.layer.semantic.tax_edges.side().edges.len()
         );
     }
 }

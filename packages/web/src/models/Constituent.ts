@@ -4,7 +4,8 @@ import { GitOrigin, Origin, RemoteOrigin } from "./Origin";
  * The name a constituent is ingested under in the worker session, and so the
  * `file` every diagnostic, citation and LSP document refers to it by.
  *
- * `sumo` keeps the bare name. Other origins are namespaced by source
+ * `sumo` and `project` keep the bare name (a session never holds both).
+ * Other origins are namespaced by source
  * (`uploads/Merge.kif`, `example.com/Merge.kif`), so an upload or a URL can
  * share a repo file's name without colliding with it in the engine. Derived
  * on every boot and never persisted -- changing this scheme must bump the KB
@@ -14,6 +15,7 @@ import { GitOrigin, Origin, RemoteOrigin } from "./Origin";
 export function engineFile(name: string, origin: Origin): string {
   switch (origin.kind) {
     case "sumo":
+    case "project":
       return name;
     case "file":
       return `uploads/${name}`;

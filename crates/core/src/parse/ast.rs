@@ -188,7 +188,6 @@ impl AstNode {
     /// is the occurrence the source store records and later retracts by file,
     /// so a node ingested under a source key other than the file it was
     /// parsed from must carry that key to be rolled back.
-    #[cfg(any(feature = "external-prover", feature = "native-prover"))]
     pub(crate) fn attribute_to(&mut self, file: &str) {
         match self {
             AstNode::Annotated { formula, .. } => formula.attribute_to(file),
@@ -198,7 +197,7 @@ impl AstNode {
             | AstNode::RowVariable { span, .. }
             | AstNode::Str { span, .. }
             | AstNode::Number { span, .. }
-            | AstNode::Operator { span, .. } => span.file = file.to_string(),
+            | AstNode::Operator { span, .. } => span.file = file.into(),
         }
     }
 
@@ -220,7 +219,7 @@ mod tests {
 
     #[test]
     fn point_is_zero_width() {
-        let s = Span::point("f".into(), 1, 1, 0);
+        let s = Span::point("f", 1, 1, 0);
         assert!(s.is_point());
         assert_eq!(s.byte_len(), 0);
         assert_eq!(s.end_offset, s.offset);
@@ -320,7 +319,7 @@ mod tests {
 
     #[test]
     fn display_elides_point_and_same_col() {
-        let p = Span::point("f".into(), 3, 5, 42);
+        let p = Span::point("f", 3, 5, 42);
         assert_eq!(p.to_string(), "f:3:5");
 
         let inline = Span {

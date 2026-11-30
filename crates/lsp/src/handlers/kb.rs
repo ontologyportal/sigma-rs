@@ -108,7 +108,7 @@ pub fn handle_set_active_files<L: TopLayer>(
             continue;
         };
 
-        let result = session.kb_mut().load_and_promote(src, &tag);
+        let result = session.kb_mut().load(src, &tag);
         let warnings = result
             .diagnostics
             .iter()
@@ -125,6 +125,13 @@ pub fn handle_set_active_files<L: TopLayer>(
                 "setActiveFiles: load '{}' surfaced parse-level diagnostics", tag);
         }
         report.added.push(tag);
+    }
+
+    // One promotion for the whole set, which also validates the base KB once,
+    // covering the removals above too.
+    let added: Vec<&str> = report.added.iter().map(String::as_str).collect();
+    for e in session.kb_mut().promote_sessions(&added) {
+        log::warn!(target: "sumo_lsp::kb", "setActiveFiles: {e}");
     }
 
     drop(session);

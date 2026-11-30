@@ -250,7 +250,7 @@ pub(crate) struct Extraction {
 /// One tuple-generating dependency: `heads(body_vars, evars) :- body`.
 /// Body literals are all POSITIVE flat atoms; head atoms may mention the
 /// existential variables (indices `>= n_body_vars`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Tgd {
     pub(crate) body: Vec<Literal>,
     pub(crate) heads: Vec<Atom>,
@@ -768,7 +768,7 @@ pub(crate) fn schema_rules(
 /// One extracted denial constraint: the (normalized `min ≤ max`) class pair
 /// declared disjoint, and the declaring root sentence — the axiom a
 /// refutation cites as its final step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Denial {
     pub classes: (SymbolId, SymbolId),
     pub sid: SentenceId,
@@ -863,7 +863,7 @@ pub(crate) fn collect_denials(syn: &SyntacticLayer, roles: &TaxonomyRoles) -> Ve
 /// under-approximation of the instance closure, so the EGD can only
 /// under-fire (sound).  Guards over any variable other than key/v1/v2
 /// still skip the sentence.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Egd {
     pub rel: super::Pred,
     pub key_pos: u8,

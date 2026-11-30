@@ -28,9 +28,18 @@ impl EagerMapBehavior for AxiomIndex {
     type SideSnapshot = ();
 
     const NAME: &'static str = "syntactic::axiom_index";
+    const PAGED: bool = true;
+
+    fn member_ops(&self) -> Option<crate::cache::MemberOps<Self::Value>> {
+        Some(crate::cache::MemberOps::new())
+    }
 
     fn consumes(&self) -> &'static [EventKind] {
-        &[EventKind::AxiomsPromoted, EventKind::RootRemoved]
+        &[
+            EventKind::AxiomsPromoted,
+            EventKind::AxiomsRetracted,
+            EventKind::RootRemoved,
+        ]
     }
 
     // Reads the sentence store, so the sentence reactor must run first.
@@ -56,9 +65,18 @@ impl EagerMapBehavior for AxiomIndex {
                         let mut ids = parent.sentence_symbols(*sid);
                         ids.extend(parent.sentence_vars(*sid).into_keys());
                         for s in ids {
-                            axiom_index.modify_entry(s, |set| {
-                                Arc::make_mut(set).insert(*sid);
-                            });
+                            axiom_index.add_member(s, *sid);
+                        }
+                    }
+                }
+                // A removed sentence is gone from the store; its `RootRemoved`
+                // carries the body.
+                Event::AxiomsRetracted { sids } => {
+                    for &sid in sids.iter().filter(|&&sid| parent.sentence(sid).is_some()) {
+                        let mut ids = parent.sentence_symbols(sid);
+                        ids.extend(parent.sentence_vars(sid).into_keys());
+                        for s in ids {
+                            axiom_index.drop_member(&s, &sid);
                         }
                     }
                 }
@@ -67,9 +85,7 @@ impl EagerMapBehavior for AxiomIndex {
                         continue;
                     };
                     for s in parent.transitive_symbols_of(root, sentences) {
-                        axiom_index.modify_entry(s, |set| {
-                            Arc::make_mut(set).remove(sid);
-                        });
+                        axiom_index.drop_member(&s, sid);
                     }
                 }
                 _ => {}

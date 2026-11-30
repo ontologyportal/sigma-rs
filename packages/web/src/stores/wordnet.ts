@@ -1,7 +1,8 @@
 /** The WordNet-SUMO synonym lexicon: fetching the upstream mapping files and
- *  installing/clearing them in the worker's session. Same repo/ref as the
- *  KIF constituents (see `WORDNET_DIR`), so a WordNet fetch tracks whatever
- *  branch the KIF fetch does.
+ *  installing/clearing them in the worker's session. They are files of the
+ *  upstream SUMO repo like its KIF constituents (see `WORDNET_DIR`): read at
+ *  the commit those are, kept beside them in the KB cache, and brought up to
+ *  date by the same update check (stores/kb.ts `checkGitSource`).
  *
  *  The four mapping files are also tracked changes (see stores/changes.ts),
  *  named by repo path: the WordNet tab rewrites a synset's anchors here, the
@@ -12,9 +13,16 @@ import { defineStore } from "pinia";
 import { toRaw } from "vue";
 import { call } from "../services/sigma";
 import { fetchText } from "../services/sources";
-import { rawUrl, WORDNET_DIR, WORDNET_ENABLED_KEY } from "../constants";
+import {
+  cachedFilePath,
+  hasCachedText,
+  readCachedText,
+  writeCachedText,
+} from "../services/kb-cache";
+import { NATIVE_ENGINE, WORDNET_DIR, WORDNET_ENABLED_KEY } from "../constants";
 import { GitOrigin } from "../models/Origin";
 import { useChangesStore } from "./changes";
+import { useKBStore } from "./kb";
 import {
   rewriteAnchors,
   synsetKey,
@@ -37,6 +45,8 @@ const EXC_FILES = ["noun.exc", "verb.exc"];
  *  crates/sdk/src/lexicon.rs. */
 const FIRST_NAMES = "FirstNames.csv";
 let installation: Promise<void> | null = null;
+/** The texts being read, while they are. */
+let reading: Promise<WordNetPayload> | null = null;
 /** How long after the last mapping edit the worker's lexicon is rebuilt. */
 const RELOAD_DELAY_MS = 800;
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
@@ -53,6 +63,112 @@ const fileByPath = (path: string) =>
 
 /** Whether `name` is one of the four tracked mapping files. */
 export const isWordNetFile = (name: string) => !!fileByPath(name);
+
+/** Every file the lexicon is built from, by repo path. */
+const SOURCE_FILES = [
+  ...MAPPING_FILES.map(([file]) => file),
+  INDEX_SENSE,
+  ...EXC_FILES,
+  FIRST_NAMES,
+].map(wordnetPath);
+
+/** Whether repo path `path` is one of the files the lexicon is built from. */
+export const isWordNetSource = (path: string) => SOURCE_FILES.includes(path);
+
+/** Upstream's text of each source file read this session. */
+const upstream = new Map<string, string>();
+/** The source files whose cached copy is `upstream`'s text. */
+const onDisk = new Set<string>();
+
+/** The cache was cleared: no source file has a cached copy any more. */
+export function forgetCachedCopies() {
+  onDisk.clear();
+}
+
+/** Upstream's `path`: its cached copy, else fetched at the commit the KB's
+ *  own upstream files are read at, and cached. */
+async function readUpstream(path: string): Promise<string> {
+  const cached = await readCachedText(path);
+  if (cached !== null) {
+    upstream.set(path, cached);
+    onDisk.add(path);
+    return cached;
+  }
+  const origin = GitOrigin.default();
+  const text = await fetchText(
+    origin.rawUrl(path, useKBStore().pinnedRef(origin)),
+  );
+  upstream.set(path, text);
+  keep(path, text);
+  return text;
+}
+
+/** Cache `text` as upstream's `path`, without waiting for the write. */
+function keep(path: string, text: string) {
+  onDisk.delete(path);
+  writeCachedText(path, text).then(
+    () => {
+      if (upstream.get(path) === text) onDisk.add(path);
+    },
+    (e) => console.warn(`WordNet: ${path} was not cached`, e),
+  );
+}
+
+/** `payload` as the engine takes it. The native engine reads a file whose
+ *  cached copy is current from disk itself rather than be sent megabytes of
+ *  text (on Android, in thousands of pieces). */
+function forEngine(payload: WordNetPayload): WordNetFiles {
+  const files = { ...toRaw(payload) };
+  if (!NATIVE_ENGINE) return files;
+  const slot = (path: string, text: string | undefined) =>
+    text !== undefined && upstream.get(path) === text && onDisk.has(path)
+      ? ({ file: cachedFilePath(path) } as unknown as string)
+      : text;
+  for (const [file, pos] of MAPPING_FILES)
+    files[pos] = slot(wordnetPath(file), files[pos])!;
+  files.indexSense = slot(wordnetPath(INDEX_SENSE), files.indexSense);
+  return files;
+}
+
+/** What the native engine is sent to build the lexicon from the cached
+ *  files alone, none of them read here: null when a mapping file has a
+ *  saved edit (sent as text) or is not cached yet. */
+async function cachedForEngine(): Promise<WordNetFiles | null> {
+  if (!NATIVE_ENGINE) return null;
+  const changes = useChangesStore();
+  const ref = async (name: string) => {
+    const path = wordnetPath(name);
+    return (await hasCachedText(path))
+      ? ({ file: cachedFilePath(path) } as unknown as string)
+      : undefined;
+  };
+  if (MAPPING_FILES.some(([file]) => changes.record(wordnetPath(file), "sumo")))
+    return null;
+  const [noun, verb, adj, adv, indexSense, firstNames, ...exceptions] =
+    await Promise.all(
+      [
+        ...MAPPING_FILES.map(([file]) => file),
+        INDEX_SENSE,
+        FIRST_NAMES,
+        ...EXC_FILES,
+      ].map(ref),
+    );
+  if (!noun || !verb || !adj || !adv) return null;
+  return {
+    noun,
+    verb,
+    adj,
+    adv,
+    indexSense,
+    firstNames,
+    // The engine joins a list's texts, as `exceptionsText` does.
+    exceptions: exceptions.filter(Boolean) as unknown as string,
+  };
+}
+
+/** The exception lists' texts, joined as the engine takes them. */
+const exceptionsText = () =>
+  EXC_FILES.flatMap((name) => upstream.get(wordnetPath(name)) ?? []).join("\n");
 
 function linesOf(file: string, text: string): string[] {
   const cached = lineCache.get(file);
@@ -122,59 +238,46 @@ export const useWordNetStore = defineStore("wordnet", {
       }
     },
 
-    /** Fetch (or reuse the cached fetch of) the WordNet-SUMO mapping files
-     *  and populate `files` with their sizes. */
+    /** Read (or reuse this session's read of) the files the lexicon is
+     *  built from -- a saved edit, else upstream's cached copy, else a fetch
+     *  -- and populate `files` with their sizes. */
     async fetchPayload(): Promise<WordNetPayload> {
       if (this.payload) return this.payload;
-      // Concurrent fetches settle in arrival order, not declaration order --
-      // Promise.all preserves the latter, so `files` stays in a stable order.
+      reading ??= this.readPayload().finally(() => (reading = null));
+      return reading;
+    },
+
+    /** `fetchPayload`'s one read of the texts. */
+    async readPayload(): Promise<WordNetPayload> {
       const changes = useChangesStore();
       const pristine: Record<string, string> = {};
-      const texts = await Promise.all(
-        MAPPING_FILES.map(async ([name, pos]) => {
-          const edited = await changes.readEdit(wordnetPath(name), "sumo");
-          if (edited !== null) return [edited, pos, name] as const;
-          const text = await fetchText(rawUrl(wordnetPath(name)));
-          pristine[name] = text;
-          return [text, pos, name] as const;
-        }),
-      );
-      const mappingFiles = texts.map(([text, , name]) => ({
-        name,
-        size: byteSize(text),
-      }));
-
-      const indexSenseText = await fetchText(
-        rawUrl(`${WORDNET_DIR}/${INDEX_SENSE}`),
-      ).catch(() => null);
-      const indexSenseFile =
-        indexSenseText === null
-          ? []
-          : [{ name: INDEX_SENSE, size: byteSize(indexSenseText) }];
-
-      const excResults = await Promise.all(
-        EXC_FILES.map((name) =>
-          fetchText(rawUrl(`${WORDNET_DIR}/${name}`))
-            .then((text) => ({ name, text }))
-            .catch(() => null),
+      const optional = (name: string) =>
+        readUpstream(wordnetPath(name)).then(
+          (text) => ({ name, text }),
+          () => null,
+        );
+      // One round for all of them; Promise.all keeps the declared order, so
+      // `files` stays in a stable order.
+      const [texts, indexSense, excHits, firstNames] = await Promise.all([
+        Promise.all(
+          MAPPING_FILES.map(async ([name, pos]) => {
+            const edited = await changes.readEdit(wordnetPath(name), "sumo");
+            if (edited !== null) return [edited, pos, name] as const;
+            const text = await readUpstream(wordnetPath(name));
+            pristine[name] = text;
+            return [text, pos, name] as const;
+          }),
         ),
-      );
-      const excHits = excResults.filter(
-        (r): r is { name: string; text: string } => r !== null,
-      );
-      const excFiles = excHits.map(({ name, text }) => ({
+        optional(INDEX_SENSE),
+        Promise.all(EXC_FILES.map(optional)).then((hits) =>
+          hits.filter((r) => r !== null),
+        ),
+        optional(FIRST_NAMES),
+      ]);
+      const size = ({ name, text }: { name: string; text: string }) => ({
         name,
         size: byteSize(text),
-      }));
-      const exceptions = excHits.map((r) => r.text).join("\n");
-
-      const firstNamesText = await fetchText(
-        rawUrl(`${WORDNET_DIR}/${FIRST_NAMES}`),
-      ).catch(() => null);
-      const firstNamesFile =
-        firstNamesText === null
-          ? []
-          : [{ name: FIRST_NAMES, size: byteSize(firstNamesText) }];
+      });
 
       const byPos = Object.fromEntries(texts.map(([text, pos]) => [pos, text]));
       this.payload = {
@@ -182,18 +285,59 @@ export const useWordNetStore = defineStore("wordnet", {
         verb: byPos.verb,
         adj: byPos.adj,
         adv: byPos.adv,
-        indexSense: indexSenseText ?? undefined,
-        exceptions,
-        firstNames: firstNamesText ?? undefined,
+        indexSense: indexSense?.text,
+        exceptions: excHits.map((r) => r.text).join("\n"),
+        firstNames: firstNames?.text,
       };
       this.pristine = pristine;
       this.files = [
-        ...mappingFiles,
-        ...indexSenseFile,
-        ...excFiles,
-        ...firstNamesFile,
+        ...texts.map(([text, , name]) => size({ name, text })),
+        ...[indexSense, ...excHits, firstNames].flatMap((r) =>
+          r ? [size(r)] : [],
+        ),
       ];
       return this.payload;
+    },
+
+    /** The source files read this session, by repo path -- what the update
+     *  check compares with upstream's next commit. */
+    sourcePaths(): string[] {
+      if (!this.payload) return [];
+      return SOURCE_FILES.filter(
+        (path) => isWordNetFile(path) || upstream.has(path),
+      );
+    },
+
+    /** A source file's text as the lexicon is built from it, or null. */
+    currentText(path: string): string | null {
+      return this.fileText(path) ?? upstream.get(path) ?? null;
+    },
+
+    /** Take upstream's new text of source file `path` from an update check,
+     *  as a KB file's update is taken (retiring a local edit of it), keep
+     *  it cached, and rebuild the lexicon. */
+    async applyUpstream(path: string, text: string): Promise<void> {
+      const payload = this.payload;
+      if (!payload || !isWordNetSource(path)) return;
+      upstream.set(path, text);
+      keep(path, text);
+      const entry = fileByPath(path);
+      if (entry) {
+        const [file, pos] = entry;
+        this.pristine[file] = text;
+        payload[pos] = text;
+        this.revision += 1;
+        await useChangesStore().forget(path, "sumo");
+      } else if (path === wordnetPath(INDEX_SENSE)) payload.indexSense = text;
+      else if (path === wordnetPath(FIRST_NAMES)) payload.firstNames = text;
+      else payload.exceptions = exceptionsText();
+      const name = path.slice(WORDNET_DIR.length + 1);
+      this.files = this.files.some((f) => f.name === name)
+        ? this.files.map((f) =>
+            f.name === name ? { name, size: byteSize(text) } : f,
+          )
+        : [...this.files, { name, size: byteSize(text) }];
+      this.scheduleReload();
     },
 
     /** Fetch + install the lexicon into the worker's current session.
@@ -206,10 +350,13 @@ export const useWordNetStore = defineStore("wordnet", {
       this.loading = true;
       installation = (async () => {
         try {
-          const payload = await this.fetchPayload();
+          // The native engine reads cached files itself: the texts are
+          // read here only once something needs them (`fetchPayload`).
+          const files =
+            (!this.payload && (await cachedForEngine())) ||
+            forEngine(await this.fetchPayload());
           if (!this.enabled) return;
-          // A reactive proxy cannot be structured-cloned across postMessage.
-          await call("loadWordNet", { ...toRaw(payload) });
+          await call("loadWordNet", files);
           this.installed = true;
         } catch (e) {
           console.warn("WordNet lexicon install failed:", e);
@@ -223,8 +370,9 @@ export const useWordNetStore = defineStore("wordnet", {
 
     /** Restore a used lexicon after session replacement, without first-use downloads. */
     async reinstall() {
+      const used = this.installed || !!this.payload;
       this.installed = false;
-      if (this.payload) await this.install();
+      if (used) await this.install();
     },
 
     /** Drop the currently installed lexicon from the worker's session. */
@@ -271,6 +419,7 @@ export const useWordNetStore = defineStore("wordnet", {
       anchors: Anchor[],
     ): Promise<void> {
       const path = wordnetPath(file);
+      await this.fetchPayload();
       const text = this.fileText(path);
       if (text === null) throw new Error(`${file} is not loaded`);
       const lines = linesOf(file, text);
@@ -294,6 +443,7 @@ export const useWordNetStore = defineStore("wordnet", {
      * quick edits never interleave their OPFS writes.
      */
     async saveFile(path: string, text: string): Promise<void> {
+      if (this.installed) await this.fetchPayload();
       const entry = fileByPath(path);
       if (!entry || !this.payload)
         throw new Error(`${path} is not a loaded WordNet mapping file`);
@@ -315,7 +465,7 @@ export const useWordNetStore = defineStore("wordnet", {
       reloadTimer = setTimeout(() => {
         reloadTimer = null;
         if (!this.installed || !this.payload) return;
-        call("loadWordNet", { ...toRaw(this.payload) }).catch((e) =>
+        call("loadWordNet", forEngine(this.payload)).catch((e) =>
           console.warn("WordNet lexicon reload failed:", e),
         );
       }, RELOAD_DELAY_MS);

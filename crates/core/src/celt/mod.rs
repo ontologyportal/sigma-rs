@@ -245,7 +245,10 @@ pub fn translate_with<L: TopLayer + Layer>(
     text: &str,
     opts: &Opts,
 ) -> Translation {
-    let lookup = Lookup::new(kb, wn);
+    let lookup = match &opts.context {
+        Some(session) => Lookup::in_context(kb, wn, session),
+        None => Lookup::new(kb, wn),
+    };
     let mut discourse = ir::Discourse::default();
     let mut out = Translation::default();
     for (i, sentence) in token::sentences(text).into_iter().enumerate() {
@@ -994,6 +997,100 @@ mod tests {
     }
 
     // -- Lexicon -----------------------------------------------------------------------
+
+    /// The KIF of each sentence of `text` read in a session holding
+    /// `context`, or `[code]` for a refusal.
+    fn kif_in_context(context: &str, text: &str) -> Vec<String> {
+        let mut kb = kb();
+        assert!(kb.tell(context, "chat").ok, "context told");
+        let opts = Opts {
+            context: Some("chat".into()),
+            ..Opts::default()
+        };
+        translate(&kb, &wn(), text, &opts)
+            .sentences
+            .iter()
+            .map(|s| match &s.outcome {
+                Ok(l) => l.formula().to_string(),
+                Err(r) => format!("[{}]", r.reason.code()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_context_names_an_instance_the_kb_lacks() {
+        assert_eq!(kif("Monty is loud."), ["[unknown-name]"]);
+        let context = "(instance Monterey Dog)\n(termFormat EnglishLanguage Monterey \"Monty\")";
+        assert_eq!(
+            kif_in_context(context, "Monty is loud. Monterey is loud."),
+            ["(attribute Monterey Loud)", "(attribute Monterey Loud)"]
+        );
+    }
+
+    #[test]
+    fn a_context_class_types_like_a_kb_class() {
+        assert_eq!(kif("An aquarium is a rock."), ["[unknown-word]"]);
+        let context =
+            "(subclass Aquarium Artifact)\n(termFormat EnglishLanguage Aquarium \"aquarium\")";
+        assert_eq!(
+            kif_in_context(context, "An aquarium is a rock."),
+            ["(subclass Aquarium Rock)"]
+        );
+    }
+
+    #[test]
+    fn labels_told_outside_the_context_are_not_read() {
+        let mut kb = kb();
+        let told =
+            "(subclass Aquarium Artifact)\n(termFormat EnglishLanguage Aquarium \"aquarium\")";
+        assert!(kb.tell(told, "another chat").ok);
+        assert!(kb.tell("(instance Rex Dog)", "chat").ok);
+        let code = |opts: &Opts| match &translate(&kb, &wn(), "An aquarium is a rock.", opts)
+            .sentences[0]
+            .outcome
+        {
+            Ok(l) => l.formula().to_string(),
+            Err(r) => format!("[{}]", r.reason.code()),
+        };
+        assert_eq!(code(&Opts::default()), "[unknown-word]");
+        let in_chat = Opts {
+            context: Some("chat".into()),
+            ..Opts::default()
+        };
+        assert_eq!(code(&in_chat), "[unknown-word]");
+    }
+
+    #[test]
+    fn a_label_counts_on_a_documented_term_too() {
+        // A documented term's search hit cites its documentation, not the
+        // label that matched; labels are read from the labels themselves.
+        let context = "(documentation Engine EnglishLanguage \"A machine.\")\n\
+                       (termFormat EnglishLanguage Engine \"car\")";
+        assert_eq!(
+            kif_in_context(context, "A car is a rock."),
+            ["(subclass Engine Rock)"]
+        );
+    }
+
+    #[test]
+    fn a_context_label_replaces_the_kbs_for_its_word() {
+        assert_eq!(one("A car is a rock."), "(subclass Automobile Rock)");
+        assert_eq!(
+            kif_in_context(
+                "(termFormat EnglishLanguage Engine \"car\")",
+                "A car is a rock."
+            ),
+            ["(subclass Engine Rock)"]
+        );
+        // Words the context does not label read as before.
+        assert_eq!(
+            kif_in_context(
+                "(termFormat EnglishLanguage Engine \"car\")",
+                "Rex is a dog."
+            ),
+            ["(instance Rex Dog)"]
+        );
+    }
 
     #[test]
     fn labels_outrank_wordnet_and_compounds_fold() {

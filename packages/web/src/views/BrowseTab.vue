@@ -21,6 +21,7 @@ import { useKBStore } from "../stores/kb";
 import { useShellStore } from "../stores/shell";
 import { useTabQuery } from "../composables/useTabQuery";
 import { errMsg } from "../utils/format";
+import { termName } from "../utils/termArticle";
 import {
   acceptCompletion,
   closeParen,
@@ -45,10 +46,26 @@ import { AuditFocus, ManPage as ManPageType, SearchHit } from "sigmakee/sdk";
 const kb = useKBStore();
 const shell = useShellStore();
 const { query, onQuery, str } = useTabQuery(["browse"]);
+/** The encyclopedia layout searches from its own bar, above every page. */
+const pedia = computed(() => shell.effectiveLayout === "pedia");
 
 const q = computed(() => str(query.value.q).trim());
 const sym = computed(() => str(query.value.sym));
 const view = computed(() => str(query.value.view));
+/** In the encyclopedia, the article the searched words would name, when no
+ *  result is it: "Annapolis" finds `City`, which WordNet files it under. */
+const newTerm = computed(() => {
+  const name = termName(q.value);
+  return pedia.value && name && hits.value?.every((h) => h.symbol !== name)
+    ? name
+    : "";
+});
+
+// A symbol opened from the results starts at the top of its page, not at
+// the results' scroll position.
+watch(sym, (now, before) => {
+  if (now && now !== before) window.scrollTo({ top: 0 });
+});
 
 const inputEl = ref<HTMLInputElement | null>(null);
 const input = ref("");
@@ -537,16 +554,17 @@ onActivated(() => {
 </script>
 
 <template>
-  <Card>
+  <Card
+    v-if="!pedia"
+    class="search-card"
+    :class="{ pinned: !page && !pageMissing }"
+  >
     <form @submit.prevent="onSubmit">
-      <label for="q"
-        >{{
-          mode === "axiom"
-            ? "Find axioms matching a formula"
-            : "Search symbols & documentation"
-        }}
-        <span class="hint kbd-hint">(press <kbd>/</kbd> anywhere)</span></label
-      >
+      <label for="q">{{
+        mode === "axiom"
+          ? "Find axioms matching a formula"
+          : "Search symbols & documentation"
+      }}</label>
       <div class="search-box" :class="{ formula: mode === 'axiom' }">
         <div class="mode-seg seg" role="radiogroup" aria-label="Search mode">
           <button
@@ -564,14 +582,14 @@ onActivated(() => {
         <div class="search-input">
           <input
             id="q"
-            ref="inputEl"
-            v-model="input"
-            type="search"
             :placeholder="
               mode === 'axiom'
                 ? 'e.g. (instance ?X Human)'
                 : 'e.g. Human, Process, part…'
             "
+            ref="inputEl"
+            v-model="input"
+            type="search"
             autocomplete="off"
             :spellcheck="mode !== 'axiom'"
             role="combobox"
@@ -634,6 +652,7 @@ onActivated(() => {
     :symbol="pageMissing || page?.name || ''"
     :view="view"
     @back="backToResults"
+    @changed="openManPage(sym)"
     @update:view="(v) => updateParams({ q, sym, view: v })"
   />
   <template v-else-if="isFormula(q)">
@@ -669,6 +688,13 @@ onActivated(() => {
     >
   </template>
   <template v-else-if="q || sym">
+    <p v-if="newTerm && !searchError" class="create">
+      Create the article
+      <router-link :to="{ name: 'pedia', query: { view: 'new', name: q } }">{{
+        newTerm
+      }}</router-link>
+      for “{{ q }}”.
+    </p>
     <Card v-if="searchError" class="hint"
       >Search failed: {{ searchError }}</Card
     >
@@ -844,6 +870,13 @@ onActivated(() => {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.create {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+.create a {
+  font-weight: 600;
+}
 ol.refs {
   list-style: none;
   margin: 8px 0 0;
@@ -856,9 +889,6 @@ ol.refs li {
 ol.refs li:last-child {
   border-bottom: none;
 }
-.kbd-hint {
-  font-size: 11px;
-}
 label.check.wordnet-only {
   margin-top: 8px;
 }
@@ -869,5 +899,13 @@ label.check.wordnet-only {
 }
 .welcome-p {
   margin: 6px 0 0;
+}
+/* The search stays in reach while the results scroll: pinned to the top of
+   the page, under the phone app bar. Not over a symbol's page, which pins
+   its own header. */
+.search-card.pinned {
+  position: sticky;
+  top: calc(var(--sticky-top) + 8px);
+  z-index: 5;
 }
 </style>

@@ -250,11 +250,9 @@ async function ingestGitHub(
         continue;
       }
       const errs = kb[load](await r.text(), path);
+      report.files.push(path);
       if (errs.length) report.errors.push(...errs.map((e) => `${path}: ${e}`));
-      else {
-        report.loaded += 1;
-        report.files.push(path);
-      }
+      else report.loaded += 1;
     } catch (e) {
       report.errors.push(`${path}: ${e}`);
     }
@@ -304,35 +302,48 @@ export class Session {
 
   /**
    * Load a {@link Source} into the KB. Async because URL/GitHub sources fetch.
-   * Pass `{ promote: false }` to ingest only (search / man pages / editing work
-   * immediately); then call {@link Session#promote} on the returned `files` to
-   * finish axiomatization (proving). Native backend only for deferred promote.
+   * Its files are promoted together, which also validates the KB once (see
+   * {@link Session#validate}). Pass `{ promote: false }` to ingest only
+   * (search / man pages / editing work immediately); then call
+   * {@link Session#promoteAll} on the returned `files` to finish
+   * axiomatization (proving).
    * @param {Source} source
    * @param {{ promote?: boolean }} [opts]
    * @returns {Promise<LoadReport>}
    */
   async ingest(source, { promote = true } = {}) {
-    const load = promote ? "loadKif" : "ingest";
+    const report = await this.#ingestOnly(source);
+    if (promote) report.errors.push(...this.promoteAll(report.files));
+    return report;
+  }
+
+  #ingestOnly(source) {
     switch (source.kind) {
       case "kif": {
         const { text, tag } = source.spec;
-        const errors = this.#kb[load](text, tag);
+        const errors = this.#kb.ingest(text, tag);
         return { loaded: errors.length ? 0 : 1, files: [tag], errors };
       }
       case "url":
-        return ingestUrl(this.#kb, source.spec, load);
+        return ingestUrl(this.#kb, source.spec, "ingest");
       case "file":
-        return ingestFile(this.#kb, source.spec, load);
+        return ingestFile(this.#kb, source.spec, "ingest");
       case "github":
-        return ingestGitHub(this.#kb, source.spec, load);
+        return ingestGitHub(this.#kb, source.spec, "ingest");
       default:
         throw new Error(`unknown Source kind: ${source.kind}`);
     }
   }
 
-  /** Promote an ingested source (by tag) into the axiom base. Native only. */
+  /** Promote an ingested source (by tag) into the axiom base. */
   promote(tag) {
     return this.#kb.promote(tag);
+  }
+
+  /** Promote ingested sources (by tag) into the axiom base in one step,
+   *  which validates the KB once. Returns error strings. */
+  promoteAll(tags) {
+    return this.#kb.promoteAll(tags);
   }
 
   /**
@@ -352,6 +363,39 @@ export class Session {
    */
   restore(bytes) {
     return this.#kb.restore(bytes);
+  }
+
+  /**
+   * Replace this session's contents with the store kept in `dir` and stay
+   * attached to it (native backend): {@link Session#persist} writes back to
+   * the same directory. An empty directory becomes an empty store. Sentences
+   * are read from the store as they are needed, and a save writes only what
+   * changed, to new files.
+   *
+   * `dir` is `(await opfsStoreDir(handle)).dir` from `sigmakee/opfs` (workers
+   * only) or, in Node, the result of `storeDir(path)` from `sigmakee/node`.
+   * @param {import("./engine.js").StoreDirHandle} dir
+   */
+  openStoreDir(dir) {
+    return this.#kb.openStoreDir(dir);
+  }
+
+  /**
+   * Detach from the store opened with {@link Session#openStoreDir}, leaving
+   * this session empty with its {@link Config}. Nothing unsaved is written.
+   * Call this before closing or reopening the store's files: they must not
+   * change under an attached session.
+   */
+  closeStore() {
+    return this.#kb.closeStore();
+  }
+
+  /**
+   * Write every change since the last `persist` back to the store opened
+   * with {@link Session#openStoreDir}, atomically.
+   */
+  persist() {
+    return this.#kb.persist();
   }
 
   /**
@@ -392,9 +436,10 @@ export class Session {
    * Translate controlled English to SUO-KIF with the loaded KB and WordNet lexicon.
    * @param {string} text
    * @param {import('./sdk').CeltOptions} [options]
+   * @param {string} [context] KIF read with the KB for this translation only.
    */
-  translateCelt(text, options = {}) {
-    return this.#kb.translateCelt(text, options);
+  translateCelt(text, options = {}, context = undefined) {
+    return this.#kb.translateCelt(text, options, context);
   }
 
   /**
@@ -547,9 +592,17 @@ export class Session {
    */
   wordnetSenses(
     query,
-    { byTerm = false, kinds, pos, offset = 0, limit = 100 } = {},
+    { byTerm = false, kinds, pos, offset = 0, limit = 100, exact = false } = {},
   ) {
-    return this.#kb.wordnetSenses(query, byTerm, kinds, pos, offset, limit);
+    return this.#kb.wordnetSenses(
+      query,
+      byTerm,
+      kinds,
+      pos,
+      offset,
+      limit,
+      exact,
+    );
   }
 
   /**

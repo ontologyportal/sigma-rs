@@ -3,6 +3,8 @@
  * `Session` / `Source` / `Backend` / `Config` for the browser.
  */
 import { Config, Session as WasmSession } from "./engine";
+import type { StoreDirHandle } from "./engine";
+export type { StoreDirHandle } from "./engine";
 
 export { Config };
 /** The raw wasm binding behind {@link Session.kb}. */
@@ -10,8 +12,11 @@ export type { WasmSession };
 
 /** Outcome of loading a {@link Source}. */
 export interface LoadReport {
+  /** How many files loaded without a diagnostic. */
   loaded: number;
+  /** Tags of every file now in the KB, diagnostics or not. */
   files: string[];
+  /** Fetch failures and load / promote diagnostics. */
   errors: string[];
 }
 
@@ -670,6 +675,8 @@ export interface ManPage {
   wordnet: WordNetMapping[];
   term_format: DocBlock[];
   format: DocBlock[];
+  /** The image URLs of the symbol's `(externalImage sym "url")` facts. */
+  external_images: string[];
   parents: Array<{ relation: string; parent: string }>;
   children: Array<{ relation: string; parent: string }>;
   arity: number | null;
@@ -748,20 +755,39 @@ export class Session {
   /** The underlying raw wasm Session binding. */
   readonly kb: WasmSession;
   configure(config: Config): this;
-  /** `{ promote: false }` ingests only (search/man pages work); call `promote` later. */
+  /** `{ promote: false }` ingests only (search/man pages work); call `promoteAll` later. */
   ingest(source: Source, opts?: { promote?: boolean }): Promise<LoadReport>;
   /** Promote an ingested source (by tag) into the axiom base. Native backend only. */
   promote(tag: string): string[];
+  /** Promote ingested sources (by tag) in one step, which validates the KB once. Returns error strings. */
+  promoteAll(tags: string[]): string[];
   /** Freeze the whole KB (promoted axioms included) to a portable byte buffer. Native backend only. */
   snapshot(): Uint8Array<ArrayBuffer>;
   /** Thaw a KB frozen by {@link Session.snapshot}, replacing this session in place. Native backend only. */
   restore(bytes: Uint8Array): void;
+  /**
+   * Replace this session with the store kept in `dir` and stay attached to
+   * it; sentences are read on demand and a save writes only what changed.
+   * `dir` is `(await opfsStoreDir(handle)).dir` from `sigmakee/opfs` or
+   * `storeDir(path)` from `sigmakee/node`. Native backend only.
+   */
+  openStoreDir(dir: StoreDirHandle): void;
+  /** Detach from the opened store, leaving this session empty. Required before the store's files are closed or reopened. */
+  closeStore(): void;
+  /** Write every change since the last `persist` back to the opened store. */
+  persist(): void;
   /** `tptp` parses `text` as TPTP instead of SUO-KIF. */
   tell(text: string, session?: string, tptp?: boolean): TellResult;
   /** Prove with this session's backend (Native or Vampire); TranslationOnly throws. */
   ask(query: string, opts?: AskOpts): AskResult;
-  /** Translate controlled English against the active KB. */
-  translateCelt(text: string, options?: CeltOptions): CeltTranslation;
+  /** Translate controlled English against the active KB; `context` (KIF,
+   *  such as a chat's told statements) is read with it for this translation
+   *  only: its terms, classes and English labels count. */
+  translateCelt(
+    text: string,
+    options?: CeltOptions,
+    context?: string,
+  ): CeltTranslation;
   /** Sampled consistency audit with this session's backend: check `request`'s slice of the KB's seeded sweep, one SInE neighborhood per subproblem. */
   auditConsistency(request?: AuditRequest): AuditResult;
   /** Every contradiction recorded in the KB's findings cache, newest first. */
@@ -800,8 +826,9 @@ export class Session {
    * a word's senses (else the senses of every lemma it prefixes), a synset
    * id (`02084071`, `02084071-n`), or -- with `byTerm` -- every synset
    * anchored to a SUMO term. `kinds` keeps synsets with an anchor of one of
-   * the named kinds, or `"unmapped"` ones; `pos` keeps one part of speech.
-   * Empty without a lexicon. */
+   * the named kinds, or `"unmapped"` ones; `pos` keeps one part of speech;
+   * `exact` keeps a word's own senses only, without the longer lemmas or
+   * nearby spellings looked up when it has none. Empty without a lexicon. */
   wordnetSenses(
     query: string,
     opts?: {
@@ -810,6 +837,7 @@ export class Session {
       pos?: string;
       offset?: number;
       limit?: number;
+      exact?: boolean;
     },
   ): Capped<WordNetSense>;
   /** Load the WordNet-SUMO lexicon from already-fetched mapping-file text

@@ -12,10 +12,11 @@ use crate::cache::events::{Event, EventKind};
 use crate::cache::{LayerCache, WholeCacheBehavior};
 use crate::semantics::consts::{DOC_RELATION, FORMAT_RELATION, TERM_RELATION};
 use crate::semantics::SemanticLayer;
+use crate::syntactic::sentence::Sentence;
 use crate::types::{Element, SymbolId};
 
 /// Documentation coverage of the whole KB.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DocCoverage {
     /// `(documentation S Lang _)` counts, per symbol and language.
     pub documentation: HashMap<SymbolId, BTreeMap<String, usize>>,
@@ -23,6 +24,29 @@ pub(crate) struct DocCoverage {
     pub term_format: HashSet<SymbolId>,
     /// Relations with a `(format _ R _)` entry.
     pub format: HashSet<SymbolId>,
+}
+
+/// Where each relation puts the symbol it documents.
+const DOC_SUBJECT: usize = 1;
+const TERM_FORMAT_SUBJECT: usize = 2;
+const FORMAT_SUBJECT: usize = 2;
+
+/// The symbol a `documentation`, `termFormat` or `format` sentence covers.
+pub(crate) fn covered_symbol(s: &Sentence) -> Option<SymbolId> {
+    let head = s.head_symbol()?;
+    let slot = if head == DOC_RELATION.id() {
+        DOC_SUBJECT
+    } else if head == TERM_RELATION.id() {
+        TERM_FORMAT_SUBJECT
+    } else if head == FORMAT_RELATION.id() {
+        FORMAT_SUBJECT
+    } else {
+        return None;
+    };
+    match s.elements.get(slot) {
+        Some(Element::Symbol(sym)) => Some(sym.id()),
+        _ => None,
+    }
 }
 
 /// Behavior for the `semantic::doc_coverage` cache.
@@ -43,7 +67,9 @@ impl WholeCacheBehavior for DocCoverageCache {
         };
         let mut out = DocCoverage::default();
         for sid in syn.by_head_id(&DOC_RELATION.id()) {
-            if let (Some(subject), Some(language)) = (symbol_at(sid, 1), symbol_at(sid, 2)) {
+            if let (Some(subject), Some(language)) =
+                (symbol_at(sid, DOC_SUBJECT), symbol_at(sid, 2))
+            {
                 let language = syn
                     .sym_name(language)
                     .map(|s| s.name().to_string())
@@ -58,12 +84,12 @@ impl WholeCacheBehavior for DocCoverageCache {
         out.term_format = syn
             .by_head_id(&TERM_RELATION.id())
             .into_iter()
-            .filter_map(|sid| symbol_at(sid, 2))
+            .filter_map(|sid| symbol_at(sid, TERM_FORMAT_SUBJECT))
             .collect();
         out.format = syn
             .by_head_id(&FORMAT_RELATION.id())
             .into_iter()
-            .filter_map(|sid| symbol_at(sid, 2))
+            .filter_map(|sid| symbol_at(sid, FORMAT_SUBJECT))
             .collect();
         Arc::new(out)
     }

@@ -58,7 +58,7 @@ use std::collections::HashSet;
 /// [`TranslationLayer::build_rewrite_program`] and held by the
 /// `translation::rewrite_rules` cache.  Pure data — building it touches neither
 /// the sentence store nor the imperative `suppressed` set.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RewriteProgram {
     /// Case-1 (numeric subclass) rules followed by Case-2 (predicate-variable)
     /// rules, with Case-2 ids offset past the Case-1 block (as in

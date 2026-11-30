@@ -129,7 +129,7 @@ impl Default for TptpParseOptions {
 pub struct TptpParser {
     tokens: Vec<Token>,
     pos: usize,
-    file: String,
+    file: std::sync::Arc<str>,
     options: TptpParseOptions,
 }
 
@@ -139,7 +139,7 @@ impl TptpParser {
         Self {
             tokens,
             pos: 0,
-            file: file.to_owned(),
+            file: file.into(),
             options: options.unwrap_or_default(),
         }
     }
@@ -623,7 +623,7 @@ impl TptpParser {
         // before this was a real parse — every ordinary axiom file omits
         // the optional fourth argument entirely).
         let mut source = Source::Input {
-            file: self.file.clone(),
+            file: self.file.to_string(),
             name: None,
         };
 

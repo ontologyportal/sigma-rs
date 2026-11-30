@@ -289,18 +289,8 @@ impl SemanticLayer {
         agent: SymbolId,
         scope: Scope,
     ) -> Vec<(SentenceId, SentenceId)> {
-        let mut family = vec![attitude];
-        let mut seen: HashSet<SymbolId> = HashSet::from([attitude]);
-        let mut i = 0;
-        while let Some(&rel) = family.get(i) {
-            i += 1;
-            for (child, tax) in self.children_of_scoped(rel, scope) {
-                if matches!(tax, TaxRelation::Subrelation) && seen.insert(child) {
-                    family.push(child);
-                }
-            }
-        }
-        let mut out: Vec<(SentenceId, SentenceId)> = family
+        let mut out: Vec<(SentenceId, SentenceId)> = self
+            .attitude_family_scoped(attitude, scope)
             .into_iter()
             .flat_map(|rel| self.subject_sids_scoped(rel, agent, scope))
             .filter_map(|root| {
@@ -316,6 +306,31 @@ impl SemanticLayer {
         out
     }
 
+    /// `attitude` and every relation declared (transitively) its subrelation.
+    pub(crate) fn attitude_family_scoped(&self, attitude: SymbolId, scope: Scope) -> Vec<SymbolId> {
+        let mut family = vec![attitude];
+        let mut seen: HashSet<SymbolId> = HashSet::from([attitude]);
+        let mut i = 0;
+        while let Some(&rel) = family.get(i) {
+            i += 1;
+            for (child, tax) in self.children_of_scoped(rel, scope) {
+                if matches!(tax, TaxRelation::Subrelation) && seen.insert(child) {
+                    family.push(child);
+                }
+            }
+        }
+        family
+    }
+
+    /// The relations whose facts `(head class M ...)` decompose `class`
+    /// exhaustively.
+    pub(crate) fn exhaustive_decomposition_heads(&self) -> [SymbolId; 2] {
+        [
+            self.partition_role(),
+            crate::types::Symbol::hash_name("exhaustiveDecomposition"),
+        ]
+    }
+
     /// The ground exhaustive decompositions of `class` visible in `scope` --
     /// its `(partition class M ...)` and `(exhaustiveDecomposition class M ...)`
     /// facts -- as `(fact sid, members)`, in sid order.
@@ -324,11 +339,8 @@ impl SemanticLayer {
         class: SymbolId,
         scope: Scope,
     ) -> Vec<(SentenceId, Vec<SymbolId>)> {
-        let heads = [
-            self.partition_role(),
-            crate::types::Symbol::hash_name("exhaustiveDecomposition"),
-        ];
-        let mut out: Vec<(SentenceId, Vec<SymbolId>)> = heads
+        let mut out: Vec<(SentenceId, Vec<SymbolId>)> = self
+            .exhaustive_decomposition_heads()
             .into_iter()
             .flat_map(|head| self.subject_sids_scoped(head, class, scope))
             .filter_map(|sid| {

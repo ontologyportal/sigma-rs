@@ -15,7 +15,7 @@
 
 use sigmakee_rs_core::{
     Diagnostic, KnowledgeBase, ManKind, ManPage, SearchHit, TopLayer, DEFAULT_LANGUAGE,
-    HIGHER_ORDER_CATEGORIES, NATURAL_LANGUAGE_CLASS,
+    NATURAL_LANGUAGE_CLASS,
 };
 
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]
@@ -51,7 +51,7 @@ impl From<&Diagnostic> for DiagnosticView {
             kind: d.kind.to_string(),
             code: d.code.to_string(),
             message: d.message.clone(),
-            file: d.range.file.clone(),
+            file: d.range.file.to_string(),
             line: d.range.line,
             col: d.range.col,
             end_line: d.range.end_line,
@@ -215,7 +215,7 @@ impl WordNetSenseView {
                     suffix: a.kind.suffix().to_string(),
                 })
                 .collect(),
-            file: synset.span.file.clone(),
+            file: synset.span.file.to_string(),
             line: synset.span.line,
         }
     }
@@ -263,6 +263,9 @@ pub struct WordNetSenseFilter {
     pub offset: usize,
     /// Most matches to return.
     pub limit: usize,
+    /// Only the word's own senses: when it has none, no longer lemmas it
+    /// prefixes and no nearby spellings.
+    pub exact: bool,
 }
 
 /// The [`WordNetSenseFilter::kinds`] name of a mapping kind, matching the
@@ -306,6 +309,7 @@ fn sense_candidates<'a>(
     wn: &'a sigmakee_rs_core::lexicon::WordNet,
     query: &str,
     by_term: bool,
+    exact: bool,
 ) -> Vec<(&'a sigmakee_rs_core::lexicon::Synset, String)> {
     let unlabeled = |s| (s, String::new());
     if query.is_empty() {
@@ -327,13 +331,16 @@ fn sense_candidates<'a>(
             .map(unlabeled)
             .collect();
     }
-    let exact = wn.senses(query);
-    if !exact.is_empty() {
-        return exact.iter().map(|s| (s.synset, s.label())).collect();
+    let own = wn.senses(query);
+    if !own.is_empty() || exact {
+        return own.iter().map(|s| (s.synset, s.label())).collect();
     }
     let prefix = query.to_lowercase().replace(' ', "_");
     let mut lemmas: Vec<&str> = wn.lemmas().filter(|l| l.starts_with(&prefix)).collect();
     lemmas.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
+    if lemmas.is_empty() {
+        lemmas = near_spellings(wn, &prefix);
+    }
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for lemma in lemmas {
@@ -346,6 +353,54 @@ fn sense_candidates<'a>(
     out
 }
 
+/// Lemmas most nearly spelled like `word` (lower-case, `_` for spaces), for
+/// a word WordNet does not know: within one edit for words of up to four
+/// letters, two otherwise; closest first, at most five.
+#[cfg(feature = "lexicon")]
+fn near_spellings<'a>(wn: &'a sigmakee_rs_core::lexicon::WordNet, word: &str) -> Vec<&'a str> {
+    const MOST: usize = 5;
+    let max = if word.chars().count() <= 4 { 1 } else { 2 };
+    let mut near: Vec<(usize, &str)> = wn
+        .lemmas()
+        .filter(|l| l.len().abs_diff(word.len()) <= max)
+        .filter_map(|l| edit_distance_within(word, l, max).map(|d| (d, l)))
+        .collect();
+    near.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.len().cmp(&b.1.len()))
+            .then(a.1.cmp(b.1))
+    });
+    near.into_iter().take(MOST).map(|(_, l)| l).collect()
+}
+
+/// The edit distance from `a` to `b` -- insertions, deletions,
+/// substitutions and swaps of adjacent letters -- when it is at most `max`.
+#[cfg(feature = "lexicon")]
+fn edit_distance_within(a: &str, b: &str, max: usize) -> Option<usize> {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > max {
+        return None;
+    }
+    let mut before: Vec<usize> = Vec::new();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            row[j] = (prev[j] + 1).min(row[j - 1] + 1).min(prev[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                row[j] = row[j].min(before[j - 2] + 1);
+            }
+        }
+        if row.iter().min().is_some_and(|&m| m > max) {
+            return None;
+        }
+        before = std::mem::replace(&mut prev, row);
+    }
+    Some(prev[b.len()]).filter(|&d| d <= max)
+}
+
 /// The synsets matching `query` and `filter` -- see
 /// [`Session::wordnet_senses_view`].
 #[cfg(feature = "lexicon")]
@@ -354,7 +409,7 @@ fn wordnet_senses(
     query: &str,
     filter: &WordNetSenseFilter,
 ) -> CappedView<WordNetSenseView> {
-    let matches: Vec<_> = sense_candidates(wn, query.trim(), filter.by_term)
+    let matches: Vec<_> = sense_candidates(wn, query.trim(), filter.by_term, filter.exact)
         .into_iter()
         .filter(|(s, _)| sense_passes(s, filter))
         .collect();
@@ -403,7 +458,7 @@ impl From<&sigmakee_rs_core::lexicon::diagnostics::UnmappedSynset> for WordNetSy
             pos: s.pos.as_char().to_string(),
             term: String::new(),
             suffix: String::new(),
-            file: s.span.file.clone(),
+            file: s.span.file.to_string(),
             line: s.span.line,
         }
     }
@@ -417,7 +472,7 @@ impl From<&sigmakee_rs_core::lexicon::diagnostics::MissingTerm> for WordNetSynse
             pos: s.pos.as_char().to_string(),
             term: s.term.clone(),
             suffix: s.kind.suffix().to_string(),
-            file: s.span.file.clone(),
+            file: s.span.file.to_string(),
             line: s.span.line,
         }
     }
@@ -468,7 +523,7 @@ impl From<&sigmakee_rs_core::lexicon::diagnostics::TaxonomyMismatch>
             term: m.term.clone(),
             hypernym_word: m.hypernym_word.clone(),
             hypernym_term: m.hypernym_term.clone(),
-            file: m.span.file.clone(),
+            file: m.span.file.to_string(),
             line: m.span.line,
         }
     }
@@ -700,6 +755,8 @@ pub struct ManPageDetail {
     pub wordnet: Vec<WordNetMappingView>,
     pub term_format: Vec<DocView>,
     pub format: Vec<DocView>,
+    /// The image URLs of the symbol's `externalImage` facts.
+    pub external_images: Vec<String>,
     pub parents: Vec<EdgeView>,
     pub children: Vec<EdgeView>,
     pub arity: Option<i32>,
@@ -889,7 +946,7 @@ impl ManPageDetail {
             ManPageRefView {
                 position,
                 kif: kb.render_sentence(sid, sigmakee_rs_core::SentenceForm::Normalized, false, 0),
-                file: span.as_ref().map(|s| s.file.clone()),
+                file: span.as_ref().map(|s| s.file.to_string()),
                 line: span.as_ref().map(|s| s.line),
                 kind,
                 arg_pos,
@@ -915,6 +972,7 @@ impl ManPageDetail {
             wordnet: Vec::new(),
             term_format: docs(&p.term_format),
             format: docs(&p.format),
+            external_images: p.external_images.clone(),
             parents: edges(&p.parents),
             children: edges(&p.children),
             arity: p.arity,
@@ -960,9 +1018,8 @@ pub struct HigherOrderCategoryView {
     pub rules: usize,
 }
 
-/// Summary counts describing the loaded KB, for an overview page.  The
-/// vocabulary/coverage fields come from `KnowledgeBase::vocab_stats`;
-/// `documented`/`labeled` divide by `symbols` for a coverage percentage.
+/// Summary counts of the promoted axioms, for an overview page (see
+/// `KnowledgeBase::kb_stats`); `documented`/`labeled` divide by `symbols` for a coverage percentage.
 /// `rules_first_order` + `rules_higher_order` always sum to `rules` -- a
 /// rule is higher-order when a formula (a relation/operator/predicate-
 /// variable application) occurs anywhere as an argument in its tree; see
@@ -1174,7 +1231,7 @@ impl ProofStepView {
                     index: s.index,
                     rule: s.rule.clone(),
                     premises: s.premises.clone(),
-                    file: loc.map(|a| a.file.clone()),
+                    file: loc.map(|a| a.file.to_string()),
                     line: loc.map(|a| a.line),
                     tptp: match tptp.converted.get(i) {
                         Some(ConvertedStmt::Converted(s)) => Some(s.to_owned()),
@@ -1390,7 +1447,7 @@ impl AuditFocusView {
         let span = sigmakee_rs_core::DiagnosticSource::sentence_location(kb, sid);
         Self {
             kif: kb.render_sentence(sid, sigmakee_rs_core::SentenceForm::Normalized, false, 0),
-            file: span.as_ref().map(|s| s.file.clone()),
+            file: span.as_ref().map(|s| s.file.to_string()),
             line: span.as_ref().map(|s| s.line),
         }
     }
@@ -1625,99 +1682,44 @@ impl<L: TopLayer> Session<L> {
         }
     }
 
-    /// Summary counts describing the loaded KB (see [`KbStatsView`]).
-    ///
-    /// `symbols` counts ontology terms a reader would recognise: KIF
-    /// variables (`?x` / `@row`), the store's scope-qualified variable
-    /// symbols, and CNF skolem constants are excluded.  Internal scratch
-    /// sessions (files starting `"__"`) are not constituents and are excluded
-    /// from every count.  `rules` are axioms whose top-level connective is
-    /// `=>` or `<=>`.
+    /// Summary counts of the promoted axioms (see [`KbStatsView`]): session
+    /// content and unpromoted files are not counted.  Read from a cache the
+    /// KB keeps up to date and stores, so it costs nothing to ask again.
     pub fn stats_view(&self) -> KbStatsView {
-        use sigmakee_rs_core::{Element, OpKind};
-        let kb = &self.kb;
-
-        let symbols = kb
-            .iter_symbols()
-            .filter(|(_, name)| !name.starts_with('?') && !name.starts_with('@'))
-            .filter(|(_, name)| !kb.symbol_is_variable(name))
-            .filter(|(_, name)| !kb.symbol_is_skolem(name))
-            .count();
-
-        let files: Vec<String> = kb
-            .iter_files()
-            .into_iter()
-            .filter(|f| !f.starts_with("__"))
-            .collect();
-
-        let mut axioms = 0usize;
-        let mut rules = 0usize;
-        let mut rules_higher_order = 0usize;
-        let mut rules_higher_order_categories: Vec<HigherOrderCategoryView> =
-            HIGHER_ORDER_CATEGORIES
-                .iter()
-                .map(|(category, _)| HigherOrderCategoryView {
-                    category: (*category).to_string(),
-                    rules: 0,
-                })
-                .collect();
-        let mut rules_higher_order_other = 0usize;
-        for f in &files {
-            for sid in kb.file_roots(f) {
-                axioms += 1;
-                if let Some(sent) = kb.sentence(sid) {
-                    if matches!(
-                        sent.elements.first(),
-                        Some(Element::Op(OpKind::Implies | OpKind::Iff))
-                    ) {
-                        rules += 1;
-                        if kb.is_higher_order(sid) {
-                            rules_higher_order += 1;
-                            let cats = kb.higher_order_categories(sid);
-                            if cats.is_empty() {
-                                rules_higher_order_other += 1;
-                            }
-                            for view in rules_higher_order_categories
-                                .iter_mut()
-                                .filter(|v| cats.contains(&v.category.as_str()))
-                            {
-                                view.rules += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let rules_first_order = rules - rules_higher_order;
-
-        let doc_langs = |v: Vec<(String, usize)>| -> Vec<DocLangView> {
-            v.into_iter()
+        let s = self.kb.kb_stats();
+        let languages = |v: &[(String, usize)]| -> Vec<DocLangView> {
+            v.iter()
                 .map(|(language, documented)| DocLangView {
-                    language,
-                    documented,
+                    language: language.clone(),
+                    documented: *documented,
                 })
                 .collect()
         };
-
-        let v = kb.vocab_stats();
         KbStatsView {
-            files: files.len(),
-            symbols,
-            axioms,
-            rules,
-            rules_first_order,
-            rules_higher_order,
-            rules_higher_order_categories,
-            rules_higher_order_other,
-            classes: v.classes,
-            instances: v.instances,
-            relations: v.relations,
-            predicates: v.predicates,
-            functions: v.functions,
-            documented: v.documented,
-            labeled: v.labeled,
-            doc_languages: doc_langs(v.doc_languages),
-            term_languages: doc_langs(v.term_languages),
+            files: s.files,
+            symbols: s.symbols,
+            axioms: s.axioms,
+            rules: s.rules,
+            rules_first_order: s.rules - s.rules_higher_order,
+            rules_higher_order: s.rules_higher_order,
+            rules_higher_order_categories: s
+                .rules_higher_order_categories
+                .iter()
+                .map(|(category, rules)| HigherOrderCategoryView {
+                    category: category.clone(),
+                    rules: *rules,
+                })
+                .collect(),
+            rules_higher_order_other: s.rules_higher_order_other,
+            classes: s.classes,
+            instances: s.instances,
+            relations: s.relations,
+            predicates: s.predicates,
+            functions: s.functions,
+            documented: s.documented,
+            labeled: s.labeled,
+            doc_languages: languages(&s.doc_languages),
+            term_languages: languages(&s.term_languages),
         }
     }
 
@@ -2245,6 +2247,42 @@ mod tests {
 
         assert_eq!(s.wordnet_senses_view("02084071-x", &page(10)).total, 0);
         assert_eq!(s.wordnet_senses_view("zzz", &page(10)).total, 0);
+    }
+
+    #[cfg(feature = "lexicon")]
+    #[test]
+    fn wordnet_senses_view_offers_near_spellings_of_an_unknown_word() {
+        let s = session_with_senses();
+        let swapped = s.wordnet_senses_view("dgo", &page(10));
+        assert_eq!(ids(&swapped), ["02084071-n", "02084071-v"]);
+        assert_eq!(swapped.items[0].label, "dog#n#1");
+        let typo = s.wordnet_senses_view("Doghoose", &page(10));
+        assert_eq!(typo.items[0].words, ["doghouse"]);
+        assert_eq!(s.wordnet_senses_view("widgettt", &page(10)).total, 1);
+        assert_eq!(s.wordnet_senses_view("wodgettt", &page(10)).total, 0);
+        // Exact: a word's own senses, or nothing.
+        let exact = WordNetSenseFilter {
+            exact: true,
+            ..page(10)
+        };
+        assert_eq!(s.wordnet_senses_view("dgo", &exact).total, 0);
+        assert_eq!(s.wordnet_senses_view("dogh", &exact).total, 0);
+        assert_eq!(
+            ids(&s.wordnet_senses_view("dog", &exact)),
+            ["02084071-n", "02084071-v"]
+        );
+    }
+
+    #[cfg(feature = "lexicon")]
+    #[test]
+    fn edit_distance_counts_each_kind_of_edit_up_to_the_bound() {
+        assert_eq!(edit_distance_within("monterey", "monterey", 2), Some(0));
+        assert_eq!(edit_distance_within("montery", "monterey", 2), Some(1));
+        assert_eq!(edit_distance_within("montreey", "monterey", 2), Some(1));
+        assert_eq!(edit_distance_within("mantery", "monterey", 2), Some(2));
+        assert_eq!(edit_distance_within("mxntxry", "monterey", 2), None);
+        assert_eq!(edit_distance_within("dog", "doghouse", 2), None);
+        assert_eq!(edit_distance_within("", "ab", 2), Some(2));
     }
 
     #[cfg(feature = "lexicon")]

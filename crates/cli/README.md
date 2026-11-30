@@ -279,7 +279,7 @@ Test files are KIF-like but may contain special directives: `(note "…")`, `(ti
 Parse KIF files and commit them to the LMDB database. **The only command that writes to the database besides `sumo serve`.**
 
 ```
-sumo load [--flush] [-f FILE]... [-d DIR]... [--db DIR]
+sumo load [--flush] [--batch N] [-f FILE]... [-d DIR]... [--db DIR]
 ```
 
 Validates all loaded formulas before committing — parse errors or promoted warnings (`-W`) abort the commit and leave the database unchanged. If no files are given, the database is created / opened but left empty.
@@ -291,6 +291,9 @@ Validates all loaded formulas before committing — parse errors or promoted war
 | Flag | Default | Description |
 |---|---|---|
 | `--flush` | — | Drop the whole DB and rebuild from just the supplied files |
+| `--batch N` | off | Load KIF files N top-level formulas at a time (experimental) |
+
+**`--batch N`** (experimental) -- read each KIF file N top-level formulas at a time and save every batch to the database before reading the next, instead of parsing and holding the whole file first. The loaded result is the same as an ordinary load. Unlike an ordinary load, batches reach the database before validation finishes; a batched load that fails or is interrupted is undone the next time the database is opened, restoring each file's previously loaded contents. It uses less memory than an ordinary load, but takes longer and writes a larger database.
 
 ### `sumo man`
 

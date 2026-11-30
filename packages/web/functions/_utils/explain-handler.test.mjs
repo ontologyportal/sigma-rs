@@ -190,6 +190,7 @@ test("success calls the model once, caches, and charges the budget", async () =>
     explanation: "**Conflict**: ok",
     cached: false,
     model: DEFAULT_MODEL,
+    tokens: 1100,
   });
   assert.equal(env.AI.calls.length, 1);
   const call = env.AI.calls[0];

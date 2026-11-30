@@ -7,6 +7,7 @@
 import { computed, ref, watch } from "vue";
 import BaseDialog from "../BaseDialog.vue";
 import MonacoDiff from "../MonacoDiff.vue";
+import { projectVersion } from "../../services/project";
 import { useChangesStore, type ChangeRow } from "../../stores/changes";
 import { errMsg } from "../../utils/format";
 
@@ -29,6 +30,15 @@ const emit = defineEmits<{
 
 const changes = useChangesStore();
 
+/** What the row is compared against: upstream's copy, or for a project file
+ *  its last commit (upstream's when upstream moved on from that). */
+async function baseText(row: ChangeRow): Promise<string> {
+  if (row.origin !== "project") return changes.fetchUpstreamText(row.path);
+  const text = await projectVersion(row.name, row.stale);
+  if (text === null) throw new Error(`${row.name} was never committed`);
+  return text;
+}
+
 const upstream = ref<string | null>(null);
 const status = ref("");
 const busy = ref(false);
@@ -39,6 +49,10 @@ const title = computed(() =>
 const message = computed(() => {
   const row = props.row;
   if (!row) return "";
+  if (row.origin === "project")
+    return row.stale
+      ? `${row.name} changed upstream since your last commit; upstream's copy is on the left, the file on disk on the right. Keeping yours leaves the merge to git; taking upstream's replaces the file on disk.`
+      : `${row.name} — your last commit on the left, the file on disk on the right.`;
   return row.stale
     ? `${row.name} changed upstream after you started editing it. Keeping yours proceeds with your copy, so your next pull request replaces the newer upstream text; taking upstream's discards every local change to this file.`
     : `${row.name} — upstream on the left, your saved copy on the right.`;
@@ -46,7 +60,9 @@ const message = computed(() => {
 const takeLabel = computed(() =>
   props.row?.stale
     ? "Take upstream (discards your changes)"
-    : "Revert to upstream",
+    : props.row?.origin === "project"
+      ? "Revert to last commit"
+      : "Revert to upstream",
 );
 const localText = computed(() =>
   props.row ? changes.trackedText(props.row) : "",
@@ -68,7 +84,7 @@ async function load() {
   if (!props.modelValue || !row) return;
   status.value = "Loading upstream copy…";
   try {
-    const text = await changes.fetchUpstreamText(row.path);
+    const text = await baseText(row);
     if (props.row !== row || !props.modelValue) return; // dialog moved on while we were fetching
     upstream.value = text;
     status.value = "";
@@ -86,7 +102,7 @@ async function take() {
   busy.value = true;
   status.value = "Replacing your copy…";
   try {
-    const text = await changes.fetchUpstreamText(row.path);
+    const text = await baseText(row);
     // Saving upstream's own content is what clears the tracking: recordSave
     // drops any record whose content matches upstream, so "revert" and "take
     // the newer upstream copy" are the same operation as an ordinary save.

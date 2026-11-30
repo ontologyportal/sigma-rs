@@ -30,10 +30,16 @@ function fixture(references) {
     }),
     watch() {},
   };
+  const modules = {
+    useKBStore: () => ({ constituents: [], byFile: () => null }),
+    useShellStore: () => ({ effectiveLayout: "comfortable" }),
+    definitionSite: () => null,
+  };
   vm.runInNewContext(source, {
     exports,
-    require: (name) => (name === "vue" ? vue : {}),
+    require: (name) => (name === "vue" ? vue : modules),
     defineProps: () => ({ page: { references } }),
+    defineEmits: () => () => {},
   });
   return exports.controls;
 }

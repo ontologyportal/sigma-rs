@@ -20,3 +20,9 @@ eval-out/
 wikipedia-kb/
 docs/
 .wrangler/
+
+# Tauri's generated capability schemas (rebuilt by every desktop build); the
+# generated Android project beside them is kept.
+crates/desktop/gen/schemas/
+# The bundled sumo CLI, staged by packages/desktop/sidecar.mjs.
+crates/desktop/binaries/

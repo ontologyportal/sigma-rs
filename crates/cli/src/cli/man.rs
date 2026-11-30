@@ -28,7 +28,7 @@ use sigmakee_rs_sdk::{
 };
 
 /// Source location of each sentence, from
-/// [`sigmakee_rs_sdk::DiagnosticSource::sentence_locations`].
+/// [`sigmakee_rs_sdk::DiagnosticSource::sentence_location`].
 type Locations = std::collections::HashMap<SentenceId, sigmakee_rs_sdk::Span>;
 
 /// How reference / antecedent formulas are rendered. Toggled with `t`
@@ -192,7 +192,16 @@ fn build_document(
     mode: FormulaMode,
 ) -> Document {
     let mut doc = Document::default();
-    let locations = sigmakee_rs_sdk::DiagnosticSource::sentence_locations(kb);
+    let locations: Locations = man
+        .antecedent_refs
+        .iter()
+        .copied()
+        .chain(man.ref_args.iter().map(|r| r.1))
+        .chain(man.ref_nested.iter().copied())
+        .filter_map(|sid| {
+            sigmakee_rs_sdk::DiagnosticSource::sentence_location(kb, sid).map(|span| (sid, span))
+        })
+        .collect();
 
     // NAME
     doc.push_header("NAME");
@@ -513,7 +522,7 @@ fn push_tptp(doc: &mut Document, kb: &KnowledgeBase, sid: SentenceId) {
 /// Sort a list of sentence ids by (file, line) for stable output.
 fn sort_sids_by_source(sids: &mut [SentenceId], locations: &Locations) {
     sids.sort_by(|a, b| match (locations.get(a), locations.get(b)) {
-        (Some(x), Some(y)) => (x.file.as_str(), x.line).cmp(&(y.file.as_str(), y.line)),
+        (Some(x), Some(y)) => (&*x.file, x.line).cmp(&(&*y.file, y.line)),
         _ => a.cmp(b),
     });
 }

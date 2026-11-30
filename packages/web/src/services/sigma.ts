@@ -7,6 +7,8 @@
 
 import { useBootStore } from "../stores/boot";
 import { spawnVampireWorker } from "./external-prover-host";
+import { holdBusy, nativeRequest } from "./native";
+import { NATIVE_ENGINE } from "../constants";
 import type { Handlers } from "../worker/handlers";
 
 /** A command the worker answers. */
@@ -39,6 +41,16 @@ function spawnWorker(): Worker {
 export function isWasmAbort(message: string): boolean {
   return /^unreachable$|recursive use of an object/i.test(message.trim());
 }
+
+/** Commands long enough to keep the Android app running in the background
+ *  for, by what they are doing. */
+const LONG_WORK: Partial<Record<Cmd, string>> = {
+  prove: "Proving",
+  audit: "Auditing",
+  recheckAudit: "Auditing",
+  ingest: "Loading the knowledge base",
+  promoteAll: "Loading the knowledge base",
+};
 
 let seq = 0;
 const pending = new Map<
@@ -109,11 +121,15 @@ export function call<C extends Cmd>(
   // The one place the cmd -> result mapping is asserted rather than checked:
   // the reply arrives as JSON with only its `id` to identify it, so the
   // pending map cannot be keyed by command type.
-  return new Promise<unknown>((resolve, reject) => {
+  const label = LONG_WORK[cmd];
+  const release = label ? holdBusy(label) : null;
+  const reply = new Promise<unknown>((resolve, reject) => {
     const id = ++seq;
     pending.set(id, { resolve, reject });
     worker.postMessage({ id, cmd, args }, transfer);
   }) as Promise<CmdResult<C>>;
+  if (release) reply.then(release, release);
+  return reply;
 }
 
 // An uncaught worker error during boot is fatal for the page: surface it
@@ -130,3 +146,18 @@ function onError(e: ErrorEvent) {
 }
 
 let worker = spawnWorker();
+
+/** Stop the proof in flight. The native engine cancels it, and the proof
+ *  comes back early; the browser engine is busy inside it, so the worker is
+ *  replaced and the KB reloaded into the new one (the proof's call rejects). */
+export async function stopProof(): Promise<void> {
+  if (NATIVE_ENGINE) {
+    await nativeRequest("/call", {
+      target: "engine",
+      method: "cancelProofs",
+      args: [],
+    });
+    return;
+  }
+  await useBootStore().recoverWorker();
+}

@@ -17,6 +17,7 @@
 pub(crate) mod axiom_index;
 pub(crate) mod occurrences;
 pub(crate) mod residue_index;
+pub(crate) mod search_text;
 pub(crate) mod sentences;
 pub(crate) mod session;
 pub(crate) mod sine_index;

@@ -1,6 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRoute, type LocationQuery } from "vue-router";
+import {
+  computed,
+  defineAsyncComponent,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
+import {
+  useRoute,
+  type LocationQuery,
+  type RouteLocationNormalizedLoaded,
+} from "vue-router";
 import LoadingScreen from "./components/LoadingScreen.vue";
 import SettingsDialog from "./components/SettingsDialog.vue";
 import LoginDialog from "./components/LoginDialog.vue";
@@ -9,23 +20,82 @@ import VersionDialog from "./components/VersionDialog.vue";
 import ReleaseHistoryDialog from "./components/ReleaseHistoryDialog.vue";
 import SourcesChangedDialog from "./components/SourcesChangedDialog.vue";
 import TabNav from "./components/TabNav.vue";
-import { PROMOTE_TABS } from "./constants";
-import { navigate, router, type TabName } from "./router";
+import PinnedRoute from "./components/PinnedRoute.vue";
+import AppHeader from "./components/AppHeader.vue";
+import AppFooter from "./components/AppFooter.vue";
+import { PROMOTE_TABS, TABS } from "./constants";
+import { navigate, recentTab, revisit, router, type TabName } from "./router";
 import { installFlushOnHide } from "./services/kb-cache";
+import { setDarkTheme } from "./services/native";
 import { useAuthStore } from "./stores/auth";
 import { useBootStore } from "./stores/boot";
 import { useKBStore } from "./stores/kb";
 import { useShellStore } from "./stores/shell";
+import { EDITOR_TAB, MANAGE_TABS } from "./utils/ideLayout";
 
 const kb = useKBStore();
 const boot = useBootStore();
 const shell = useShellStore();
 const auth = useAuthStore();
-const logoSrc = computed(
-  () =>
-    `${import.meta.env.BASE_URL}${shell.isDark ? "logo-darkmode.png" : "logo.png"}`,
-);
 const route = useRoute();
+
+/** The IDE layout: a thin app bar over a dock of panes around the editor.
+ *  Loaded on demand, so the tabbed layouts never fetch the dock. */
+const ide = computed(() => shell.effectiveLayout === "ide");
+const IdeDock = defineAsyncComponent(
+  () => import("./components/ide/IdeDock.vue"),
+);
+const TabDialog = defineAsyncComponent(
+  () => import("./components/TabDialog.vue"),
+);
+
+/** The chat layout: the conversation fills the page, and every tab opens as
+ *  a dialog over it. */
+const chat = computed(() => shell.effectiveLayout === "chat");
+const ChatTab = defineAsyncComponent(() => import("./views/ChatTab.vue"));
+const openChat = () => router.push({ name: "chat" });
+
+/** The encyclopedia layout: its own pages and Browse's articles, editable in
+ *  place, under one search bar that also asks and tells; every other tab
+ *  opens as a sheet over the page last shown. */
+const pedia = computed(() => shell.effectiveLayout === "pedia");
+const PediaSearch = defineAsyncComponent(
+  () => import("./components/pedia/PediaSearch.vue"),
+);
+const PEDIA_PAGES: readonly string[] = ["pedia", "browse"];
+const PEDIA_TOOLS = TABS.filter((t) => !PEDIA_PAGES.includes(t));
+const pediaPage = ref<RouteLocationNormalizedLoaded>(
+  router.resolve({ name: "pedia" }) as RouteLocationNormalizedLoaded,
+);
+watch(
+  () => router.currentRoute.value,
+  (now) => {
+    if (PEDIA_PAGES.includes(String(now.name))) pediaPage.value = now;
+  },
+  { immediate: true },
+);
+const frontPage = computed(
+  () =>
+    pediaPage.value.name === "pedia" &&
+    !Object.keys(pediaPage.value.query).length,
+);
+
+/** The pages only one layout has, which stand in for its home page. */
+const LAYOUT_HOMES: Partial<Record<string, string>> = {
+  chat: "chat",
+  pedia: "pedia",
+};
+
+// Entering the chat or encyclopedia layout on the home page shows its own
+// page; leaving it on that page shows Browse.
+function routeForLayout() {
+  const home = LAYOUT_HOMES[shell.effectiveLayout];
+  const name = String(route.name);
+  if (home && name === "browse" && !Object.keys(route.query).length)
+    void router.replace({ name: home });
+  else if (Object.values(LAYOUT_HOMES).includes(name) && name !== home)
+    void router.replace({ name: "browse" });
+}
 
 const currentTab = computed(() => (route.name as TabName) ?? "browse");
 const onSources = computed(
@@ -52,12 +122,13 @@ const sourceNotice = computed(() => {
 // A promote-gated tab that is showing when promotion starts is evicted to
 // Browse and restored once the KB is usable again. `router.replace`, not
 // `push`: an automatic eviction is not a navigation the user should have to
-// hit Back through.
+// hit Back through. IDE panes gate their own views instead.
 let evicted: { name: TabName; query: LocationQuery } | null = null;
 
 watch(
   () => kb.promoting,
   (promoting) => {
+    if (ide.value || chat.value || pedia.value) return;
     const current = currentTab.value;
     if (promoting) {
       if (PROMOTE_TABS.includes(current)) {
@@ -72,6 +143,7 @@ watch(
 );
 
 function onKeydown(e: KeyboardEvent) {
+  if (chat.value) return;
   const t = e.target;
   const typing =
     t instanceof HTMLInputElement ||
@@ -80,7 +152,7 @@ function onKeydown(e: KeyboardEvent) {
     (t instanceof HTMLElement && t.isContentEditable);
   if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !typing) {
     e.preventDefault();
-    navigate("browse");
+    if (!pedia.value) navigate("browse");
     shell.requestSearchFocus();
   }
 }
@@ -89,6 +161,12 @@ let removeFlush: (() => void) | null = null;
 
 onMounted(() => {
   shell.init();
+  watch(() => shell.isDark, setDarkTheme, { immediate: true });
+  void router
+    .isReady()
+    .then(() =>
+      watch(() => shell.effectiveLayout, routeForLayout, { immediate: true }),
+    );
   shell.loadVersion();
   auth.init();
   removeFlush = installFlushOnHide();
@@ -104,91 +182,8 @@ onBeforeUnmount(() => {
 <template>
   <LoadingScreen v-if="!boot.finished" />
   <template v-else>
-    <main>
-      <header>
-        <router-link
-          :to="{ name: 'browse' }"
-          class="brand"
-          aria-label="Go to home page"
-        >
-          <img :src="logoSrc" alt="SigmaKEE logo" />
-          <div class="brand-text">
-            <h1>SigmaKEE</h1>
-            <p class="sub">
-              Explore the Suggested Upper Merged Ontology (SUMO)
-            </p>
-          </div>
-        </router-link>
-        <div class="head-meta">
-          <div class="head-controls">
-            <button
-              class="head-btn"
-              type="button"
-              :title="
-                auth.githubSignedIn ? 'Manage your GitHub account' : 'Sign in'
-              "
-              :aria-label="
-                auth.githubSignedIn
-                  ? `Manage GitHub account for ${auth.accountName}`
-                  : 'Sign in'
-              "
-              aria-haspopup="dialog"
-              @click="auth.openLoginDialog()"
-            >
-              <img
-                v-if="auth.user?.avatarUrl"
-                :src="auth.user.avatarUrl"
-                alt=""
-                width="20"
-                height="20"
-                class="user-avatar"
-              />
-              <span class="user-name">{{
-                auth.githubSignedIn ? auth.accountName : "Sign in"
-              }}</span>
-            </button>
-            <button
-              class="head-btn"
-              type="button"
-              title="Report a bug"
-              aria-label="Report a bug"
-              @click="shell.openBugReport()"
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="7" y="7" width="10" height="12" rx="5" />
-                <path d="M9 7V6a3 3 0 0 1 6 0v1" />
-                <path d="M12 10v9" />
-                <path d="M7 11H3" />
-                <path d="M7 15H4" />
-                <path d="M17 11h4" />
-                <path d="M17 15h3" />
-                <path d="m8.5 4 1.5 2" />
-                <path d="m15.5 4-1.5 2" />
-              </svg>
-            </button>
-            <button
-              class="head-btn settings-btn"
-              type="button"
-              title="Settings"
-              aria-label="Settings"
-              aria-haspopup="dialog"
-              @click="shell.settingsOpen = true"
-            >
-              ⚙
-            </button>
-          </div>
-        </div>
-      </header>
+    <main :class="{ ide, chat }">
+      <AppHeader />
       <div v-if="boot.assetCacheWarning" class="recover-banner" role="status">
         {{ boot.assetCacheWarning }}
       </div>
@@ -222,28 +217,44 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <TabNav />
-
-      <router-view v-slot="{ Component }">
-        <keep-alive>
-          <component :is="Component" />
-        </keep-alive>
-      </router-view>
+      <template v-if="ide">
+        <IdeDock />
+        <TabDialog
+          title="Manage"
+          :tabs="MANAGE_TABS"
+          @close="revisit(recentTab(MANAGE_TABS, EDITOR_TAB))"
+        />
+      </template>
+      <template v-else-if="chat">
+        <ChatTab />
+        <TabDialog sheet :tabs="TABS" @close="openChat" />
+      </template>
+      <template v-else-if="pedia">
+        <PinnedRoute :route="pediaPage">
+          <PediaSearch v-if="!frontPage" />
+          <router-view v-slot="{ Component }" :route="pediaPage">
+            <keep-alive>
+              <component :is="Component" />
+            </keep-alive>
+          </router-view>
+        </PinnedRoute>
+        <TabDialog sheet :tabs="PEDIA_TOOLS" @close="router.push(pediaPage)" />
+      </template>
+      <template v-else>
+        <TabNav />
+        <router-view v-slot="{ Component }">
+          <keep-alive>
+            <component :is="Component" />
+          </keep-alive>
+        </router-view>
+      </template>
     </main>
 
-    <footer>
-      <small>
-        <a href="https://ontologyportal.github.io/sigma-rs"
-          >Latest Inference Tests</a
-        >
-        -- <a href="https://ontologyportal.org">ontologyportal.org</a> --
-        <a href="https://github.com/ontologyportal/sigma-rs/blob/main/LICENSE"
-          >GPL-3.0</a
-        >
-      </small>
+    <footer v-if="!ide && !chat">
+      <AppFooter />
     </footer>
 
-    <div class="toast" v-show="kb.promoting" role="status">
+    <div class="toast" :class="{ chat }" v-show="kb.promoting" role="status">
       <span class="spin"></span>
       <span
         >Post-processing — some features may not be available until
@@ -261,123 +272,31 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-/* Header: the brand (logo + title + tagline) is one inseparable unit; the
-   meta block (theme/bug/settings controls) sits to its right on wide screens
-   and becomes a full-width row underneath on narrow ones. */
-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 12px 16px;
-  flex-wrap: wrap;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  color: inherit;
-}
-.brand:hover {
-  text-decoration: none;
-}
-.brand img {
-  width: 50px;
-  flex: 0 0 auto;
-}
-.brand-text {
-  min-width: 0;
-}
-.head-meta {
-  margin-left: auto;
+/* IDE and chat layouts: a thin app bar over the dock or the conversation,
+   which takes the rest of the viewport. */
+main.ide,
+main.chat {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  text-align: right;
-}
-@media (max-width: 620px) {
-  .brand img {
-    width: 38px;
-  }
-  h1 {
-    font-size: 18px;
-  }
-  .sub {
-    font-size: 12px;
-  }
-  .head-meta {
-    margin-left: 0;
-    flex: 1 1 100%;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    text-align: left;
-  }
-}
-.head-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 6px;
-}
-@media (max-width: 620px) {
-  .head-controls {
-    margin-top: 0;
-  }
-}
-
-/* Header controls: GitHub login/user-menu, bug report, settings -- one
-   shared size and visual style so signing in doesn't change the row's
-   rhythm. Widths differ (icon-only vs. icon+label vs. avatar+name), which
-   is expected; height and style stay identical. */
-.head-btn {
-  font: inherit;
-  font-size: 15px;
-  line-height: 1;
-  cursor: pointer;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 34px;
-  box-sizing: border-box;
-  padding: 0 10px;
-  background: var(--bg);
-  color: var(--muted);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-.head-btn:hover {
-  color: var(--fg);
-  border-color: var(--accent);
-}
-.head-btn svg {
-  display: block;
-}
-.user-avatar {
-  border-radius: 50%;
-  display: block;
-}
-.user-name {
-  max-width: 140px;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-/* The gear glyph renders small relative to its em box compared to the SVG
-   icons beside it (bug report) or the avatar (signed in) -- bump it alone. */
-.settings-btn {
-  font-size: 20px;
+main.ide .recover-banner,
+main.chat .recover-banner {
+  flex: 0 0 auto;
+  margin: 0;
+  border-radius: 0;
+  padding: 4px 12px;
 }
 
 .toast {
   position: fixed;
-  right: 16px;
-  bottom: 16px;
+  right: calc(16px + env(safe-area-inset-right));
+  bottom: calc(16px + env(safe-area-inset-bottom));
   display: flex;
   align-items: center;
   gap: 10px;
@@ -389,6 +308,10 @@ header {
   font-size: 13px;
   color: var(--muted);
   z-index: 50;
+}
+/* Clear of the chat's message box. */
+.toast.chat {
+  bottom: calc(140px + env(safe-area-inset-bottom));
 }
 .toast .spin {
   width: 15px;

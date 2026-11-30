@@ -4,8 +4,9 @@
 //!   (termFormat     Language Symbol   "short name")
 //!   (format         Language Relation "format-string")
 //!
-//! A linear scan over these three predicates' head-indexed sentences plus a
-//! `string.contains()` against the literal payload powers the `sumo search`
+//! A linear scan over the `syntactic::search_text` cache (those three
+//! predicates' text, kept per symbol) plus a `string.contains()` against the
+//! literal payload powers the `sumo search`
 //! discovery command: `man` deep-dives a known symbol, `search` surfaces
 //! candidate symbols from an English keyword.
 //!
@@ -18,7 +19,8 @@ use std::collections::{HashMap, HashSet};
 use super::KnowledgeBase;
 use crate::kb::man::ManKind;
 use crate::layer::{Layer, TopLayer};
-use crate::types::{Element, Literal, SymbolId};
+use crate::syntactic::caches::search_text::TextKind;
+use crate::types::SymbolId;
 use crate::SentenceId;
 
 // -- Public types ------------------------------------------------------------
@@ -43,6 +45,16 @@ pub enum SearchSource {
     /// `SearchHit::sense` carries the sense tag; `SearchHit::text` carries
     /// the synset gloss.
     WordNet,
+}
+
+impl From<TextKind> for SearchSource {
+    fn from(kind: TextKind) -> Self {
+        match kind {
+            TextKind::TermFormat => Self::TermFormat,
+            TextKind::Documentation => Self::Documentation,
+            TextKind::Format => Self::Format,
+        }
+    }
 }
 
 impl SearchSource {
@@ -216,6 +228,33 @@ impl<'a> Default for SearchOpts<'a> {
 // -- KB method ---------------------------------------------------------------
 
 impl<L: TopLayer + Layer> KnowledgeBase<L> {
+    /// The symbols whose `termFormat` in `language` is `label` (without
+    /// regard to case), each with the sentence that labels it, by symbol
+    /// name.  The exact reverse of a symbol's labels, read from the index
+    /// [`search`](Self::search) scans -- whose hits cite a symbol's
+    /// description rather than the label that matched.
+    pub fn labeled(&self, label: &str, language: &str) -> Vec<(String, SentenceId)> {
+        let syn = &self.layer.semantic().syntactic;
+        let Some(language) = syn.sym_id(language) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        syn.for_each_search_text(|sym, fields| {
+            for f in fields {
+                if f.kind == TextKind::TermFormat
+                    && f.language == language
+                    && strip_quotes(&f.text).eq_ignore_ascii_case(label)
+                {
+                    if let Some(name) = syn.sym_name(sym) {
+                        out.push((name.name().to_string(), f.sid));
+                    }
+                }
+            }
+        });
+        out.sort();
+        out
+    }
+
     /// The primary search API for symbols in the `KnowledgeBase`. It takes
     /// a variety of parameters and sorts outputs based on a relevance metric.
     /// The search looks for the search query using the following strategies:
@@ -348,35 +387,22 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
         let mut backing: HashMap<SymbolId, (SentenceId, SearchSource, String, String)> =
             HashMap::new();
 
-        // (head_name, symbol_arg_index, lang_arg_index, text_arg_index, source).
-        // Arg indices are into `Sentence.elements`, where `elements[0]` is the
-        // head and arguments start at `elements[1]`.
-        const SCHEMAS: &[(&str, usize, usize, usize, SearchSource)] = &[
-            ("termFormat", 2, 1, 3, SearchSource::TermFormat),
-            ("documentation", 1, 2, 3, SearchSource::Documentation),
-            ("format", 2, 1, 3, SearchSource::Format),
-        ];
-
-        for &(head, sym_pos, lang_pos, text_pos, source) in SCHEMAS {
-            for sid in syn.by_head(head).iter().copied() {
-                let Some(sent) = syn.sentence(sid) else {
+        // Each language symbol's name, resolved once.
+        let mut languages: HashMap<SymbolId, Option<String>> = HashMap::new();
+        syn.for_each_search_text(|sym_id, fields| {
+            // Fields arrive ordered by kind (termFormat, documentation,
+            // format), so ties below resolve the same way on every run.
+            for field in fields {
+                let source = SearchSource::from(field.kind);
+                let Some(lang) = languages
+                    .entry(field.language)
+                    .or_insert_with(|| syn.sym_name(field.language).map(|s| s.to_string()))
+                    .clone()
+                else {
                     continue;
                 };
-
-                let text = match sent.elements.get(text_pos) {
-                    Some(Element::Literal(Literal::Str(s))) => s,
-                    _ => continue,
-                };
-
-                let sym_id: SymbolId = match sent.elements.get(sym_pos) {
-                    Some(Element::Symbol(sym)) => sym.id(),
-                    _ => continue,
-                };
-
-                let lang = match sent.elements.get(lang_pos) {
-                    Some(Element::Symbol(sym)) => sym.to_string(),
-                    _ => continue,
-                };
+                let text = &field.text;
+                let sid = field.sid;
 
                 // Preview preference: documentation (the real description)
                 // beats the terse termFormat label beats format; first-seen
@@ -434,7 +460,7 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
                     );
                 }
             }
-        }
+        });
         // The snippet shown is the symbol's *description*, not necessarily the
         // field the query matched: a query that hit a one-word `termFormat`
         // still displays the documentation string. Rank (relevance) is left as
@@ -932,6 +958,25 @@ mod tests {
             "a change here is a behavior change for every caller that \
              relies on the default (e.g. `sumo search`'s CLI default)"
         );
+    }
+
+    #[test]
+    fn labeled_finds_a_documented_symbol_by_its_label() {
+        let kb = kb_from(
+            r#"(documentation Engine EnglishLanguage "A machine that converts energy to motion.")
+               (termFormat EnglishLanguage Engine "motor")
+               (termFormat FrenchLanguage Engine "moteur")"#,
+        );
+        let symbols = |label, language| -> Vec<String> {
+            kb.labeled(label, language)
+                .into_iter()
+                .map(|(s, _)| s)
+                .collect()
+        };
+        assert_eq!(symbols("Motor", "EnglishLanguage"), ["Engine"]);
+        assert!(symbols("motor", "FrenchLanguage").is_empty());
+        assert!(symbols("moto", "EnglishLanguage").is_empty());
+        assert!(symbols("motor", "NoSuchLanguage").is_empty());
     }
 
     #[test]

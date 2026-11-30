@@ -32,6 +32,7 @@ import ProverOptionsCard from "../components/ProverOptionsCard.vue";
 import Row from "../components/Row.vue";
 import Segmented from "../components/Segmented.vue";
 import SourceLoc from "../components/SourceLoc.vue";
+import StopButton from "../components/StopButton.vue";
 import AuditAdvancedForm from "../components/audit/AuditAdvancedForm.vue";
 import CheckLog from "../components/audit/CheckLog.vue";
 import ContradictionCard from "../components/audit/ContradictionCard.vue";
@@ -359,13 +360,21 @@ function setAllCollapsed(fold: boolean) {
         />
 
         <div class="actions mt">
-          <BusyButton
-            :busy="auditing"
-            :label="runLabel"
-            :busy-label="busyLabel"
-            :progress="progress"
-            @click="start(false)"
-          />
+          <div class="run-group">
+            <BusyButton
+              :busy="auditing"
+              :label="runLabel"
+              :busy-label="busyLabel"
+              :progress="progress"
+              @click="start(false)"
+            />
+            <StopButton
+              v-if="auditing"
+              :stopping="stopRequested"
+              title="Stop after the current check"
+              @click="stopRequested = true"
+            />
+          </div>
           <button
             v-if="canContinue && !auditing"
             class="btn ghost"
@@ -374,16 +383,6 @@ function setAllCollapsed(fold: boolean) {
             @click="start(true)"
           >
             Start over
-          </button>
-          <button
-            v-if="auditing"
-            class="btn ghost"
-            type="button"
-            :disabled="stopRequested"
-            title="Stop after the current check"
-            @click="stopRequested = true"
-          >
-            {{ stopRequested ? "Stopping…" : "Stop" }}
           </button>
           <ProverChips
             v-model:open="optionsOpen"
@@ -541,5 +540,16 @@ function setAllCollapsed(fold: boolean) {
 }
 .history-panel {
   margin-top: 12px;
+}
+/* Phones: the fields stack, each the card's width (the run button spans
+   it too: .run-group). */
+@media (max-width: 760px) {
+  .form-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .form-row select {
+    width: 100%;
+  }
 }
 </style>

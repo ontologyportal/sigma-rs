@@ -43,6 +43,7 @@ function fixture() {
       return { saved: true };
     },
   };
+  const project = { git: null, shas: {} };
   const WN = "WordNetMappings/WordNetMappings30-noun.txt";
   const wordnet = {
     trackedFiles: [{ name: WN, origin: { kind: "sumo" }, text: "noun text" }],
@@ -69,6 +70,7 @@ function fixture() {
     },
     "./boot": { useBootStore: () => ({}) },
     "./kb": { useKBStore: () => kb },
+    "./project": { useProjectStore: () => project },
     "./tests": {
       isTestFile: (n) => /\.(tq|p|tptp)$/i.test(n),
       testDialect: (n) => (/\.tq$/i.test(n) ? "kif" : "tptp"),
@@ -105,7 +107,7 @@ function fixture() {
     require: (name) => imports[name],
     localStorage: { getItem: () => JSON.stringify(index), setItem() {} },
   });
-  return { store: exports.useChangesStore(), saves, kb, tests };
+  return { store: exports.useChangesStore(), saves, kb, tests, project };
 }
 
 const plain = (v) => JSON.parse(JSON.stringify(v));
@@ -129,6 +131,43 @@ test("edited upstream tests and local test files are change rows", () => {
     ["tests/t1.kif.tq", "sumo", "modified"],
     ["WordNetMappings/WordNetMappings30-noun.txt", "sumo", "modified"],
   ]);
+});
+
+test("project files are change rows when they differ from their last commit", () => {
+  const { store, kb, project } = fixture();
+  for (const name of ["Same.kif", "Edited.kif", "Moved.kif", "New.kif"])
+    kb.constituents.push({ name, origin: { kind: "project" }, text: "" });
+  project.git = {
+    branch: "master",
+    upstream: "origin/master",
+    files: {
+      "Same.kif": { head: "s", upstream: "s" },
+      "Edited.kif": { head: "e", upstream: "e" },
+      "Moved.kif": { head: "m", upstream: "m2" },
+      "New.kif": { head: null, upstream: null },
+    },
+  };
+  project.shas = {
+    "Same.kif": "s",
+    "Edited.kif": "e-disk",
+    "Moved.kif": "m-disk",
+    "New.kif": "n",
+  };
+  const rows = plain(
+    store.rows
+      .filter((r) => r.origin === "project")
+      .map((r) => [r.name, r.state, r.stale, r.baseBlobSha, r.savedBlobSha]),
+  );
+  assert.deepEqual(rows, [
+    ["Edited.kif", "modified", false, "e", "e-disk"],
+    ["Moved.kif", "modified", true, "m", "m-disk"],
+    ["New.kif", "local", false, null, "n"],
+  ]);
+  assert.equal(
+    store.actionableCount,
+    4,
+    "the two edited project files count with the two edited records",
+  );
 });
 
 test("WordNet mapping files are tracked through the WordNet store", async () => {

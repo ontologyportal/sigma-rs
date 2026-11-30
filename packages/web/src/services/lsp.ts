@@ -186,6 +186,21 @@ export function lspSyncDocument(
   return result;
 }
 
+/**
+ * Replace the live KB's copy of loaded file `tag`, which holds `before`, with
+ * `after`. The server ignores a `didOpen` for a file the KB already has, so a
+ * file that is not the open document is opened with the text the KB holds
+ * first, and `after` then arrives as a change, which is reconciled.
+ */
+export async function lspReplaceDocument(
+  tag: string,
+  before: string,
+  after: string,
+): Promise<Diagnostic[]> {
+  if (openTag !== tag) await lspSyncDocument(tag, before, { reconcile: false });
+  return lspSyncDocument(tag, after);
+}
+
 async function syncDocument(
   tag: string,
   text: string,

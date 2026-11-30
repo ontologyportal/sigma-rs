@@ -1,4 +1,37 @@
-use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+thread_local! {
+    static LAST_FILE: RefCell<Arc<str>> = RefCell::new(Arc::from(""));
+}
+
+/// Deserialize a span's file name, sharing one allocation across consecutive
+/// spans of the same file.
+fn shared_file<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<str>, D::Error> {
+    struct FileVisitor;
+
+    impl serde::de::Visitor<'_> for FileVisitor {
+        type Value = Arc<str>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a file name")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<Arc<str>, E> {
+            Ok(LAST_FILE.with(|last| {
+                let mut last = last.borrow_mut();
+                if &**last != name {
+                    *last = Arc::from(name);
+                }
+                Arc::clone(&last)
+            }))
+        }
+    }
+
+    deserializer.deserialize_str(FileVisitor)
+}
 
 /// Source range (1-based line / column, byte offset at both ends).
 ///
@@ -15,7 +48,9 @@ use serde::{Deserialize, Serialize};
 /// when mapping to `Range { start, end }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
 pub struct Span {
-    pub file: String,
+    /// Source file tag, shared by every span of the same file.
+    #[serde(deserialize_with = "shared_file")]
+    pub file: Arc<str>,
     /// Start line (1-based).
     pub line: u32,
     /// Start column (1-based).
@@ -34,9 +69,9 @@ impl Span {
     /// Construct a zero-width span at a single position.  Useful when
     /// only a start position is known (e.g. synthetic / placeholder
     /// spans).
-    pub fn point(file: String, line: u32, col: u32, offset: usize) -> Self {
+    pub fn point(file: impl Into<Arc<str>>, line: u32, col: u32, offset: usize) -> Self {
         Self {
-            file,
+            file: file.into(),
             line,
             col,
             offset,
@@ -57,15 +92,15 @@ impl Span {
     /// `file == "<synthetic>"` is synthetic.
     pub fn synthetic() -> Self {
         Self {
-            file: "<synthetic>".to_string(),
+            file: Arc::from("<synthetic>"),
             ..Default::default()
         }
     }
 
     /// Span for file-level parse errors (no specific line)
-    pub fn whole_file(filename: String) -> Self {
+    pub fn whole_file(filename: impl Into<Arc<str>>) -> Self {
         Self {
-            file: filename,
+            file: filename.into(),
             ..Default::default()
         }
     }
@@ -76,7 +111,7 @@ impl Span {
     /// wants to treat "no real origin" the same way regardless of
     /// which sentinel was used.
     pub fn is_synthetic(&self) -> bool {
-        self.file == "<synthetic>" || self.file.starts_with("<lmdb:")
+        &*self.file == "<synthetic>" || self.file.starts_with("<lmdb:")
     }
 
     /// True if the span covers zero bytes (a point span).
@@ -136,5 +171,50 @@ impl std::fmt::Display for Span {
                 self.file, self.line, self.col, self.end_line, self.end_col
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserialized_spans_of_one_file_share_the_file_allocation() {
+        let spans = vec![
+            Span::point("a.kif", 1, 1, 0),
+            Span::point("a.kif", 2, 1, 10),
+            Span::point("b.kif", 1, 1, 0),
+            Span::point("b.kif", 3, 1, 20),
+        ];
+        let json = serde_json::to_string(&spans).unwrap();
+        let back: Vec<Span> = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(back, spans);
+        assert!(Arc::ptr_eq(&back[0].file, &back[1].file));
+        assert!(Arc::ptr_eq(&back[2].file, &back[3].file));
+        assert!(!Arc::ptr_eq(&back[1].file, &back[2].file));
+    }
+
+    #[test]
+    fn file_serializes_as_a_plain_string() {
+        let json = serde_json::to_value(Span::point("a.kif", 1, 1, 0)).unwrap();
+        assert_eq!(json["file"], "a.kif");
+    }
+
+    #[test]
+    fn empty_and_escaped_file_names_round_trip() {
+        for name in ["", "dir\\\"quoted\".kif"] {
+            let span = Span::whole_file(name);
+            let json = serde_json::to_string(&span).unwrap();
+            let back: Span = serde_json::from_str(&json).unwrap();
+            assert_eq!(&*back.file, name);
+        }
+    }
+
+    #[test]
+    fn synthetic_spans_are_recognized() {
+        assert!(Span::synthetic().is_synthetic());
+        assert!(Span::point("<lmdb:7>", 0, 0, 0).is_synthetic());
+        assert!(!Span::point("a.kif", 1, 1, 0).is_synthetic());
     }
 }

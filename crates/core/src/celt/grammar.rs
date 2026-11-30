@@ -162,6 +162,10 @@ pub struct Opts {
     /// own `Now` is used when it defines it; otherwise the past tense is
     /// refused.
     pub now: Option<String>,
+    /// The session the text is read in, as well as the KB: its class and
+    /// instance statements count in every typing check, and a word it
+    /// labels (`termFormat`) means only the terms it labels that way.
+    pub context: Option<String>,
 }
 
 /// The KB terms third-person pronoun resolution consults; each is used

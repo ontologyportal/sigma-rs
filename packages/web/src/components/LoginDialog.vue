@@ -3,7 +3,8 @@ import { ref, watch, onBeforeUnmount } from "vue";
 import ProviderIcon from "./ProviderIcon.vue";
 import { navigate } from "../router";
 import BaseDialog from "./BaseDialog.vue";
-import { useAuthStore } from "../stores/auth";
+import { useAuthStore, type DeviceSignIn } from "../stores/auth";
+import { NATIVE_ENGINE } from "../constants";
 import { errMsg } from "../utils/format";
 
 const auth = useAuthStore();
@@ -11,6 +12,14 @@ const token = ref("");
 const busy = ref(false);
 const error = ref("");
 let request: AbortController | null = null;
+/** The native apps' device sign-in in progress: the code to enter. */
+const device = ref<DeviceSignIn | null>(null);
+/** Bumped to stop a polling loop: closing or restarting the dialog. */
+let deviceRun = 0;
+/** Whether the code went to the clipboard on the way to GitHub. */
+const copied = ref(false);
+/** Polls in a row that failed before the sign-in is given up. */
+const POLL_ATTEMPTS = 5;
 
 function reset() {
   request?.abort();
@@ -18,6 +27,10 @@ function reset() {
   token.value = "";
   error.value = "";
   busy.value = false;
+  if (device.value) void auth.cancelDeviceSignIn().catch(() => {});
+  device.value = null;
+  copied.value = false;
+  deviceRun += 1;
 }
 watch(() => auth.loginDialogOpen, reset, { flush: "sync" });
 onBeforeUnmount(reset);
@@ -37,6 +50,89 @@ async function useToken() {
       request = null;
       busy.value = false;
     }
+  }
+}
+/**
+ * When to poll next: after `ms`, but never while the page is hidden -- the
+ * phone apps lose the network in the background (Android firewalls a
+ * backgrounded app within seconds), which is where the user is while they
+ * approve on GitHub -- and at once when it is shown again.
+ */
+function nextPoll(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+      resolve();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) finish();
+    };
+    const timer = setTimeout(onVisibility, ms);
+    document.addEventListener("visibilitychange", onVisibility);
+  });
+}
+
+/** Native apps: show the code and poll at GitHub's pace until the
+ *  sign-in is approved, declined or expired. A failed poll -- the network
+ *  dropped, or came back a moment after the app did -- is tried again; only
+ *  {@link POLL_ATTEMPTS} failures in a row end the sign-in. */
+async function signInWithDevice() {
+  if (busy.value) return;
+  const run = ++deviceRun;
+  busy.value = true;
+  error.value = "";
+  try {
+    const started = await auth.startDeviceSignIn();
+    device.value = started;
+    let interval = started.interval;
+    let failures = 0;
+    for (;;) {
+      await nextPoll(interval * 1000);
+      if (run !== deviceRun) return;
+      let outcome;
+      try {
+        outcome = await auth.pollDeviceSignIn();
+        failures = 0;
+      } catch (e) {
+        if (run !== deviceRun) return;
+        if (++failures >= POLL_ATTEMPTS) throw e;
+        continue;
+      }
+      if (run !== deviceRun) return;
+      if (outcome.status === "pending") interval = outcome.interval;
+      else {
+        if (outcome.status === "expired")
+          error.value = "The code expired before it was entered. Start again.";
+        else if (outcome.status === "denied")
+          error.value = "The sign-in was declined on GitHub.";
+        break;
+      }
+    }
+  } catch (e) {
+    if (run === deviceRun) error.value = errMsg(e);
+  } finally {
+    if (run === deviceRun) {
+      device.value = null;
+      busy.value = false;
+    }
+  }
+}
+/** Native apps: put the code on the clipboard, for pasting into GitHub's
+ *  device page, and open that page. */
+async function copyCodeAndOpen() {
+  const code = device.value?.userCode;
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code);
+    copied.value = true;
+  } catch {
+    copied.value = false;
+  }
+  try {
+    await auth.openDeviceSignIn();
+  } catch (e) {
+    error.value = errMsg(e);
   }
 }
 function chooseRepository() {
@@ -87,7 +183,38 @@ function signOut() {
     <p v-if="!auth.githubSignedIn" class="intro">
       Connect your account to save changes to your repositories.
     </p>
+    <div v-if="device" class="device-code" role="status">
+      <p>Enter this code on GitHub to sign in:</p>
+      <code class="user-code">{{ device.userCode }}</code>
+      <button
+        class="btn oauth-button provider-button open-github"
+        type="button"
+        @click="copyCodeAndOpen"
+      >
+        <ProviderIcon provider="github" :size="22" />
+        <span>Copy code and open GitHub</span>
+      </button>
+      <p class="hint">
+        {{
+          copied
+            ? "The code is copied: paste it on GitHub, approve, then come back here."
+            : `Enter it at ${device.verificationUri}, approve, then come back here.`
+        }}
+        This dialog finishes signing in on its own.
+      </p>
+    </div>
+    <button
+      v-else-if="NATIVE_ENGINE"
+      class="btn oauth-button provider-button"
+      type="button"
+      :disabled="busy"
+      @click="signInWithDevice"
+    >
+      <ProviderIcon provider="github" :size="22" />
+      <span>Continue with GitHub</span>
+    </button>
     <a
+      v-else
       class="btn oauth-button provider-button"
       :href="busy ? undefined : '/api/github-auth'"
       :aria-disabled="busy"
@@ -109,7 +236,11 @@ function signOut() {
         aria-describedby="github-token-help"
       />
       <p id="github-token-help" class="hint">
-        Your token is used for this browser session.
+        {{
+          NATIVE_ENGINE
+            ? "Your token is kept on this device."
+            : "Your token is used for this browser session."
+        }}
       </p>
       <p v-if="error" class="login-error" role="alert">{{ error }}</p>
       <button
@@ -191,6 +322,28 @@ input {
   padding: 12px 16px;
   font-weight: 600;
   text-decoration: none;
+}
+.device-code {
+  text-align: center;
+}
+.device-code p {
+  margin: 0 0 10px;
+}
+.user-code {
+  display: inline-block;
+  padding: 10px 18px;
+  font-size: 24px;
+  letter-spacing: 0.12em;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  user-select: all;
+}
+.device-code .hint {
+  margin-top: 12px;
+  font-size: 12px;
+}
+.open-github {
+  margin-top: 14px;
 }
 .separator {
   display: flex;

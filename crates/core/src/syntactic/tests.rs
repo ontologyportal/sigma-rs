@@ -262,11 +262,7 @@ fn promotion_populates_axiom_index_and_sine() {
         layer.axiom_sentences_of(sub).is_empty(),
         "axiom_index empty pre-promotion"
     );
-    assert_eq!(
-        layer.sine.with_ref(|idx| idx.generality(sub)),
-        0,
-        "SInE empty pre-promotion"
-    );
+    assert_eq!(layer.sine.generality(sub), 0, "SInE empty pre-promotion");
 
     // Promote the session -> AxiomsPromoted cascade.
     let _ = layer.cascade(vec![Event::SessionAxiomatized {
@@ -279,7 +275,7 @@ fn promotion_populates_axiom_index_and_sine() {
         "axiom_index indexes the promoted axiom"
     );
     assert!(
-        layer.sine.with_ref(|idx| idx.generality(sub)) > 0,
+        layer.sine.generality(sub) > 0,
         "SInE indexes the promoted axiom"
     );
 }
@@ -304,11 +300,7 @@ fn retracting_axiom_drops_it_from_axiom_index_and_sine() {
         !layer.axiom_sentences_of(sub).contains(&sid),
         "dropped from axiom_index"
     );
-    assert_eq!(
-        layer.sine.with_ref(|idx| idx.generality(sub)),
-        0,
-        "dropped from SInE"
-    );
+    assert_eq!(layer.sine.generality(sub), 0, "dropped from SInE");
     assert!(!layer.is_axiom(sid), "no longer an axiom");
 }
 
@@ -365,11 +357,7 @@ fn shared_axiom_promoted_once_and_survives_until_last_ref() {
         !layer.axiom_sentences_of(inst).contains(&sid),
         "gone from axiom_index"
     );
-    assert_eq!(
-        layer.sine.with_ref(|idx| idx.generality(inst)),
-        0,
-        "gone from SInE"
-    );
+    assert_eq!(layer.sine.generality(inst), 0, "gone from SInE");
 }
 
 // 11 ─ The whole store round-trips through the unified cache-snapshot seam:
@@ -388,7 +376,7 @@ fn cache_snapshot_round_trips_the_store() {
     }]); // promote -> sine + axiom_index + promoted set
     let roots_before = roots(&layer);
     let sub = layer.sym_id("subclass").unwrap();
-    let gen_before = layer.sine.with_ref(|idx| idx.generality(sub));
+    let gen_before = layer.sine.generality(sub);
     assert_eq!(roots_before.len(), 2);
 
     // Freeze to an in-memory backend, thaw into a fresh layer.
@@ -411,7 +399,7 @@ fn cache_snapshot_round_trips_the_store() {
     }
     // SInE index (eager value) round-trips.
     assert_eq!(
-        restored.sine.with_ref(|idx| idx.generality(sub)),
+        restored.sine.generality(sub),
         gen_before,
         "SInE generality round-trips"
     );
@@ -444,6 +432,7 @@ fn ingest_outcome(
         session: std::sync::Arc::new(file.to_owned()),
         file: source,
         staged: false,
+        part: crate::cache::events::SourcePart::Whole,
     }])
 }
 
@@ -539,4 +528,30 @@ fn symbols_with_prefix_matches_case_insensitively_and_stays_fresh() {
         layer.symbols_with_prefix("zz").is_empty(),
         "no symbol starts with an unmatched prefix"
     );
+}
+
+/// A thawed residue index already holds every root, including the over-wide
+/// ones it files outside its per-root table; the open-time top-up must not
+/// index those a second time.
+#[cfg(feature = "snapshot")]
+#[test]
+fn residue_top_up_after_thaw_does_not_duplicate_over_wide_roots() {
+    use crate::persist::MemoryBackend;
+
+    let wide_args: Vec<String> = (0..70).map(|i| format!("Arg{i}")).collect();
+    let mut layer = SyntacticLayer::default();
+    layer.load_kif(
+        &format!("(wide {})\n(subclass Dog Animal)", wide_args.join(" ")),
+        "w.kif",
+    );
+    assert_eq!(layer.by_head("wide").len(), 1);
+
+    let mut backend = MemoryBackend::default();
+    layer.snapshot_caches(&mut backend).expect("snapshot");
+
+    let restored = SyntacticLayer::default();
+    restored.restore_caches_from(&backend).expect("restore");
+    restored.initialize_caches();
+    assert_eq!(restored.by_head("wide").len(), 1);
+    assert_eq!(restored.by_head("subclass").len(), 1);
 }

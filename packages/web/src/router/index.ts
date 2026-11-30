@@ -8,9 +8,11 @@
  * `navigate`/`updateParams`.
  */
 
+import { defineAsyncComponent, type Component } from "vue";
 import {
   createRouter,
   createWebHistory,
+  type LocationQuery,
   type LocationQueryRaw,
   type RouteLocationRaw,
 } from "vue-router";
@@ -71,6 +73,20 @@ export const router = createRouter({
       path: "/problems",
       component: () => import("../views/ProblemsTab.vue"),
     },
+    // The chat layout's conversation; not a tab (App.vue routes away from it
+    // in the other layouts).
+    {
+      name: "chat",
+      path: "/chat",
+      component: () => import("../views/ChatTab.vue"),
+    },
+    // The encyclopedia layout's front page and ask/tell results; not a tab
+    // either.
+    {
+      name: "pedia",
+      path: "/pedia",
+      component: () => import("../views/PediaTab.vue"),
+    },
     { path: "/:pathMatch(.*)*", redirect: { name: "browse" } },
   ],
 });
@@ -99,6 +115,50 @@ router.beforeEach((to) => {
     return { name: "browse" };
   return true;
 });
+
+// Every tab is returned to where it was left (its last query), so a visit
+// elsewhere never resets a man page, a filter, or an open file. Insertion
+// order is recency order: an entry is re-inserted on every visit.
+const lastQuery = new Map<TabName, LocationQuery>();
+router.afterEach((to) => {
+  const tab = to.name as TabName;
+  if (!tab) return;
+  lastQuery.delete(tab);
+  lastQuery.set(tab, { ...to.query });
+});
+
+/** Navigate to `tab` at the query it was last left on. */
+export function revisit(tab: TabName) {
+  return navigate(tab, lastQuery.get(tab));
+}
+
+/** The most recently visited tab not in `exclude`, else `fallback`. */
+export function recentTab(
+  exclude: readonly TabName[],
+  fallback: TabName,
+): TabName {
+  const tabs = [...lastQuery.keys()].reverse();
+  return tabs.find((t) => !exclude.includes(t)) ?? fallback;
+}
+
+const views = new Map<TabName, Component>();
+
+/** `tab`'s view, from its route record, for rendering outside the
+ *  `<router-view>` (the IDE layout's panes and TabDialog). */
+export function viewComponent(tab: TabName): Component {
+  let view = views.get(tab);
+  if (!view) {
+    const record = router.getRoutes().find((r) => r.name === tab);
+    const loader = record?.components?.default;
+    if (!loader) throw new Error(`no route component for tab "${tab}"`);
+    view =
+      typeof loader === "function"
+        ? defineAsyncComponent(loader as () => Promise<Component>)
+        : loader;
+    views.set(tab, view);
+  }
+  return view;
+}
 
 /** The active tab. */
 export function currentTab(): TabName {

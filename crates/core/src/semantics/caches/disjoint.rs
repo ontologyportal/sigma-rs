@@ -15,6 +15,7 @@ use crate::cache::events::{Event, EventKind};
 use crate::cache::{CacheBehavior, EntryCache};
 use crate::semantics::types::{Scope, Scoped};
 use crate::semantics::SemanticLayer;
+use crate::syntactic::sentence::Sentence;
 use crate::types::{Element, SentenceId, Symbol, SymbolId};
 
 /// Classes disjoint with the keyed class, as `(class, declaring fact sid)`.
@@ -70,7 +71,8 @@ impl CacheBehavior for Disjoint {
             EventKind::RootAdded,
             EventKind::RootRemoved,
             EventKind::AxiomsPromoted,
-            EventKind::SessionReferenced,
+            EventKind::AxiomsRetracted,
+            EventKind::SessionScopeChanged,
             EventKind::SessionRetracted,
         ]
     }
@@ -92,11 +94,11 @@ impl CacheBehavior for Disjoint {
     ) -> Vec<Event> {
         let dirty = events.iter().any(|e| match e {
             Event::RootAdded { sid } => disjoint_members(parent, *sid).is_some(),
-            Event::AxiomsPromoted { sids } => sids
+            Event::AxiomsPromoted { sids } | Event::AxiomsRetracted { sids } => sids
                 .iter()
                 .any(|&sid| disjoint_members(parent, sid).is_some()),
             Event::RootRemoved { .. }
-            | Event::SessionReferenced { .. }
+            | Event::SessionScopeChanged { .. }
             | Event::SessionRetracted { .. } => true,
             _ => false,
         });
@@ -110,7 +112,11 @@ impl CacheBehavior for Disjoint {
 /// The pairwise-disjoint classes a ground disjointness fact declares, or
 /// `None` when `sid` is not one.
 fn disjoint_members(parent: &SemanticLayer, sid: SentenceId) -> Option<Vec<SymbolId>> {
-    let s = parent.syntactic.sentence(sid)?;
+    disjoint_members_of(parent, &*parent.syntactic.sentence(sid)?)
+}
+
+/// [`disjoint_members`] of a sentence in hand.
+pub(crate) fn disjoint_members_of(parent: &SemanticLayer, s: &Sentence) -> Option<Vec<SymbolId>> {
     let head = s.head_symbol()?;
     let first_member = if head == parent.disjoint_role() {
         1
