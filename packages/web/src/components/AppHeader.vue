@@ -12,14 +12,10 @@ import { useAuthStore } from "../stores/auth";
 import { useShellStore } from "../stores/shell";
 import { IDE_KEYS } from "../utils/ideLayout";
 
-/** The page header. Wide: the brand with its tagline, the account, bug
- *  report and settings buttons (the IDE layout's thin app bar adds its pane
- *  actions). Phone-sized, and in the chat layout: an app bar -- a menu
- *  button opening a side sheet with the sections, bug report and settings;
- *  the logo and the section's name; and the account as an avatar, or a Sign
- *  in button. In the chat layout the sheet lists the chats instead, and in the
- *  encyclopedia layout the recent searches, with the sections folded under
- *  Tools; those two layouts, which have no tab strip, open it at every width. */
+/** The page header: the brand with the account, bug report and settings
+ *  buttons when wide, else an app bar whose menu opens a side sheet. Layouts
+ *  without a tab strip (chat, encyclopedia) use the app bar at every width
+ *  and fill the sheet with their own list. */
 
 const shell = useShellStore();
 const auth = useAuthStore();

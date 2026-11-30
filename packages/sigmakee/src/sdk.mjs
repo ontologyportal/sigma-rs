@@ -250,11 +250,9 @@ async function ingestGitHub(
         continue;
       }
       const errs = kb[load](await r.text(), path);
+      report.files.push(path);
       if (errs.length) report.errors.push(...errs.map((e) => `${path}: ${e}`));
-      else {
-        report.loaded += 1;
-        report.files.push(path);
-      }
+      else report.loaded += 1;
     } catch (e) {
       report.errors.push(`${path}: ${e}`);
     }

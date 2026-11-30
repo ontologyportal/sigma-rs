@@ -6,9 +6,11 @@
 //! build's synchronous engine calls keep their shape and the UI code above
 //! them is shared unchanged), and the page with requests to `/github` for
 //! GitHub sign-in, `/fs` for its file storage, `/project` for the KB
-//! project (config.xml and the KB's files) and `/site` for the hosted site's
-//! API.
+//! project (config.xml and the KB's files), `/site` for the hosted site's
+//! API and `/cli` for installing the bundled `sumo` command-line tool.
 
+#[cfg(desktop)]
+mod cli_tool;
 mod engine;
 mod github_auth;
 mod native_fs;
@@ -125,6 +127,8 @@ pub fn run() {
                 folder_picker(app),
             );
             app.manage(Arc::new(project));
+            #[cfg(desktop)]
+            app.manage(Arc::new(cli_tool::CliTool::new()));
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("engine", move |ctx, request, responder| {
@@ -133,6 +137,8 @@ pub fn run() {
             let auth = Arc::clone(ctx.app_handle().state::<Arc<GitHubAuth>>().inner());
             let files = Arc::clone(ctx.app_handle().state::<Arc<NativeFs>>().inner());
             let project = Arc::clone(ctx.app_handle().state::<Arc<Project>>().inner());
+            #[cfg(desktop)]
+            let cli = Arc::clone(ctx.app_handle().state::<Arc<cli_tool::CliTool>>().inner());
             let call = match bodies.accept(request.uri().query()) {
                 Body::Own => request.body().clone(),
                 Body::Whole(body) => body,
@@ -150,6 +156,8 @@ pub fn run() {
                     "/fs" => json_call(&call, "fs", |c| files.call(c)),
                     "/project" => json_call(&call, "project", |c| project.call(c)),
                     "/site" => json_call(&call, "site", |c| site.call(c)),
+                    #[cfg(desktop)]
+                    "/cli" => json_call(&call, "cli", |c| cli.call(c)),
                     _ => engine.handle(&call),
                 };
                 responder.respond(reply_with(body));

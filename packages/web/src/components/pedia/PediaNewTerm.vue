@@ -1,14 +1,8 @@
 <script setup lang="ts">
-/** A new term, written as its article: a name, what it is a kind or an
- *  instance of, a description, an English name and an image, saved as the
- *  statements they stand for (shown as they are typed) into a KB file -- by
- *  default after the parent's own definition -- as an ordinary saved change
- *  the Changes panel can propose. Started from the words a search was made
- *  with, it shows the WordNet sense those words name and offers the parents
- *  WordNet files them under. A statement naming a term with no article can
- *  have that article written now, in a form over this one, or be set aside
- *  with the wanted terms until it is. In the chat it is a card whose draft
- *  the chat keeps, and whose AI helper talks in the chat itself. */
+/** A new term, written as its article and saved as the statements its
+ *  fields stand for into a KB file, by default after the parent's
+ *  definition. Started from a search's words, it offers WordNet's sense and
+ *  parents for them. */
 import { computed, reactive, ref, toRefs, useId, watch } from "vue";
 import { defineAvailable } from "../../api/define";
 import { ownModel } from "../../api/ownModel";
@@ -18,13 +12,15 @@ import Card from "../Card.vue";
 import CiteRow from "../CiteRow.vue";
 import DefineDialogue from "./DefineDialogue.vue";
 import { readEnglish } from "../../composables/useChatReplies";
+import { LocalOrigin } from "../../models/Origin";
 import { navigate } from "../../router";
 import { call } from "../../services/sigma";
 import { useAuthStore } from "../../stores/auth";
 import { useKBStore } from "../../stores/kb";
+import { useLibraryStore } from "../../stores/library";
 import { useWantedStore } from "../../stores/wanted";
 import { definitionSite, insertLine, symbolsOf } from "../../utils/chat";
-import { errMsg } from "../../utils/format";
+import { errMsg, isPlainFileName } from "../../utils/format";
 import { highlightKif } from "../../utils/highlight-kif";
 import { isFormula, parensBalanced } from "../../utils/kifInput";
 import {
@@ -236,7 +232,16 @@ function pick(a: AmbiguousPhrase, term: string) {
 const taken = ref("");
 /** The parent's article: missing, or where it is defined. */
 const parentKnown = ref(true);
-const file = ref(kb.constituents.at(-1)?.file ?? "");
+/** `file`'s value when the statements go to a new local file. */
+const NEW_FILE = ":new";
+const file = ref(kb.constituents.at(-1)?.file ?? NEW_FILE);
+/** The file was picked by hand, so the parent's file no longer replaces it. */
+const filePicked = ref(false);
+const newFileName = ref("");
+/** The new file's name: as typed, else named after the term. */
+const newFile = computed(
+  () => newFileName.value.trim() || `${name.value || "untitled"}.kif`,
+);
 const site = ref<{ file: string; line: number } | null>(null);
 
 let nameSeq = 0;
@@ -266,7 +271,7 @@ watch(parent, async (p) => {
   const found = page && definitionSite(page.references);
   if (found && kb.byFile(found.file)) {
     site.value = found;
-    file.value = found.file;
+    if (!filePicked.value) file.value = found.file;
   }
 });
 
@@ -365,6 +370,17 @@ const problem = computed(() => {
   const lacking = [...new Set(Object.values(missing.value).flat())];
   if (lacking.length)
     return `${lacking.join(", ")} ${lacking.length > 1 ? "have" : "has"} no article yet: define ${lacking.length > 1 ? "them" : "it"} now, or set the statement aside for later.`;
+  return newFileProblem.value;
+});
+
+const library = useLibraryStore();
+const newFileProblem = computed(() => {
+  if (file.value !== NEW_FILE) return "";
+  const n = newFile.value;
+  if (!isPlainFileName(n)) return "Enter a file name without path separators.";
+  if (!/\.kif$/i.test(n)) return "End the file name in .kif.";
+  if (kb.find(n) || library.entry(n, "file"))
+    return `${n} already exists. Choose a different name.`;
   return "";
 });
 
@@ -436,17 +452,23 @@ async function save() {
     });
     const errors = assertions.filter((d) => d.severity === "error");
     if (errors.length) throw new Error(errors.map((d) => d.message).join("; "));
-    const c = kb.byFile(file.value);
-    if (!c) throw new Error(`${file.value} is no longer loaded.`);
-    // Looked up again: an article written meanwhile may have moved it.
-    const { page } = await call("manpage", { symbol: parent.value.trim() });
-    const at = page && definitionSite(page.references);
-    const after = at?.file === c.file ? at.line : c.text.split("\n").length;
-    await kb.updateConstituentText(
-      c.name,
-      insertLine(c.text, after, kif.value),
-      c.origin,
-    );
+    if (file.value === NEW_FILE) {
+      const n = newFile.value;
+      await kb.updateConstituentText(n, `${kif.value}\n`, new LocalOrigin());
+      file.value = kb.find(n, "file")?.file ?? NEW_FILE;
+    } else {
+      const c = kb.byFile(file.value);
+      if (!c) throw new Error(`${file.value} is no longer loaded.`);
+      // Looked up again: an article written meanwhile may have moved it.
+      const { page } = await call("manpage", { symbol: parent.value.trim() });
+      const at = page && definitionSite(page.references);
+      const after = at?.file === c.file ? at.line : c.text.split("\n").length;
+      await kb.updateConstituentText(
+        c.name,
+        insertLine(c.text, after, kif.value),
+        c.origin,
+      );
+    }
     wanted.drop([
       ...offered.value,
       ...statements.value.map((kif) => ({ kif, missing: [], for: "" })),
@@ -797,7 +819,7 @@ defineExpose({ save, problem });
 
         <div class="row actions">
           <label for="new-term-file" class="hint">Add to</label>
-          <select id="new-term-file" v-model="file">
+          <select id="new-term-file" v-model="file" @change="filePicked = true">
             <option v-for="c in kb.constituents" :key="c.file" :value="c.file">
               {{ c.name
               }}{{
@@ -806,7 +828,16 @@ defineExpose({ save, problem });
                   : ", at the end"
               }}
             </option>
+            <option :value="NEW_FILE">A new file…</option>
           </select>
+          <input
+            v-if="file === NEW_FILE"
+            v-model="newFileName"
+            class="new-file-name"
+            aria-label="New file name"
+            :placeholder="newFile"
+            spellcheck="false"
+          />
           <span class="spacer"></span>
           <BusyButton
             :busy="busy"
@@ -1113,6 +1144,10 @@ button.link {
 }
 .actions select {
   flex: 0 1 320px;
+  min-width: 0;
+}
+.actions .new-file-name {
+  flex: 0 1 200px;
   min-width: 0;
 }
 .spacer {

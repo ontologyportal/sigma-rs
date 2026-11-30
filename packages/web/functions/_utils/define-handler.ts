@@ -1,12 +1,6 @@
 // The handler behind /api/define (functions/api/define.ts): one model turn of
-// the define-a-term dialogue (see _utils/define.ts). The browser runs the
-// loop and the tools; this adds the fixed system prompt and tool list and
-// meters the call exactly as /api/explain does (explain-handler.ts): same
-// bindings, sign-in, per-IP limiter and global daily neuron budget, with a
-// per-user daily count of its own. Responses are not cached, as every turn
-// differs; the model's prompt cache is, as each turn's prompt starts with the
-// previous one, and the request's session id keeps a dialogue on one
-// instance.
+// the define-a-term dialogue (see _utils/define.ts), metered as /api/explain
+// is (explain-handler.ts) plus a per-user daily count.
 //
 // The browser sends the whole dialogue each turn, so each assistant turn
 // returned is signed (HMAC over the login, session and turn) and a request

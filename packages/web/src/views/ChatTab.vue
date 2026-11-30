@@ -1,13 +1,8 @@
 <script setup lang="ts">
 /**
- * The chat layout's conversation. A message is read as a command (see
- * utils/chat.ts): a term is looked up, a formula or English statement is told
- * to the chat, a question is proved against what it was told. Each reply is a
- * card built from the tabs' own components; the editor, WordNet, Audit and
- * every other tab open over the chat (App.vue's TabDialog), and the Changes
- * panel is the Edit tab's Contribute panel. A term is defined in the chat
- * itself (useChatDefine): while one is, what the user says goes to it --
- * statements to its draft, everything to its AI helper once that runs.
+ * The chat layout's conversation: each message is read as a command (see
+ * utils/chat.ts) and answered with cards built from the tabs' own components.
+ * While a term is being defined (useChatDefine), messages go to its draft.
  */
 import { computed, nextTick, provide, ref, watch } from "vue";
 import { aiSession, explainAvailable } from "../api/explain";

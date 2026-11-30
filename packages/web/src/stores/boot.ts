@@ -122,9 +122,6 @@ export const useBootStore = defineStore("boot", {
             /* an unsupported browser: nothing to adopt */
           });
 
-        // A cache hit is a short, fixed sequence (restore, cache restored); a
-        // miss is one step per saved constituent. The WordNet lexicon loads
-        // once the app is up.
         await useLibraryStore().recoverSavedRepos();
         // The desktop app's project KB, when its config.xml names one,
         // replaces the saved constituents.

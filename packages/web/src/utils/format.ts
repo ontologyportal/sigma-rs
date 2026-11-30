@@ -68,3 +68,15 @@ export function downloadText(name: string, text: string): void {
 export function errMsg(e: unknown): string {
   return String((e as { message?: unknown })?.message ?? e);
 }
+
+/** Whether `name` can name a new local file: non-empty, no path separators
+ *  or control characters, and not `.` or `..`. */
+export function isPlainFileName(name: string): boolean {
+  return (
+    !!name &&
+    !/[\\/:]/.test(name) &&
+    ![...name].some((c) => c.charCodeAt(0) < 32) &&
+    name !== "." &&
+    name !== ".."
+  );
+}

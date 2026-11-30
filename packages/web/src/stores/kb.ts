@@ -649,9 +649,7 @@ export const useKBStore = defineStore("kb", {
       return stats;
     },
 
-    // Promote every ingested constituent into the axiom base -- which
-    // validates the KB, so the findings come back with it -- THEN refresh the
-    // language list.
+    /** Promote every ingested constituent, which also validates the KB. */
     async promoteAndValidate() {
       const { diagnostics } = await call("promoteAll", {
         names: this.constituents.map((c) => c.file),

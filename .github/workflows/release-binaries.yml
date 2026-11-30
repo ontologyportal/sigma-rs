@@ -37,6 +37,26 @@
 # binary above (drops `integrated-prover`; see the script for why) and
 # uploaded as its own release asset, not the same archive.
 #
+# The `desktop` job builds the desktop app (crates/desktop, Tauri, with the
+# `sumo` CLI bundled inside) and uploads its installers, each with a .sha256:
+#
+#   sigmakee-X.Y.Z-darwin-arm64.dmg / -darwin-x64.dmg
+#   sigmakee-X.Y.Z-linux-x64.{deb,AppImage} / -linux-arm64.{deb,AppImage}
+#   sigmakee-X.Y.Z-win32-x64-setup.exe
+#
+# The macOS app is signed and notarized only when these repository secrets
+# are set (otherwise it ships unsigned, and Gatekeeper makes users approve it
+# in System Settings > Privacy & Security):
+#
+#   APPLE_CERTIFICATE           the Developer ID Application certificate,
+#                               `base64 -i cert.p12`
+#   APPLE_CERTIFICATE_PASSWORD  its export password
+#   APPLE_SIGNING_IDENTITY      e.g. "Developer ID Application: Name (TEAMID)"
+#   APPLE_ID, APPLE_PASSWORD,   for notarization: the Apple ID, an
+#   APPLE_TEAM_ID               app-specific password, and the team id
+#
+# The Windows installer is unsigned (SmartScreen warns on first run).
+#
 # The `android` job builds the Android app (crates/desktop, Tauri) as an
 # arm64 APK, signs it, and uploads it as `sigmakee-X.Y.Z-android-arm64.apk`
 # (+ .sha256). Its version comes from packages/desktop/package.json, which
@@ -331,6 +351,155 @@ jobs:
           for i in 1 2 3; do
             if gh release upload "${RELEASE_TAG}" \
                  "${STAREXEC_OUT}" "${STAREXEC_OUT}.sha256" --clobber; then
+              exit 0
+            fi
+            echo "upload attempt $i failed; retrying in 20s" >&2
+            sleep 20
+          done
+          exit 1
+
+  desktop:
+    name: build / desktop-${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target:  aarch64-apple-darwin
+            os:      macos-15
+            label:   darwin-arm64
+            bundles: dmg
+          - target:  x86_64-apple-darwin
+            os:      macos-15-intel
+            label:   darwin-x64
+            bundles: dmg
+          # The oldest supported Ubuntu, so the AppImage runs on older glibc.
+          - target:  x86_64-unknown-linux-gnu
+            os:      ubuntu-22.04
+            label:   linux-x64
+            bundles: deb,appimage
+          - target:  aarch64-unknown-linux-gnu
+            os:      ubuntu-22.04-arm
+            label:   linux-arm64
+            bundles: deb,appimage
+          - target:  x86_64-pc-windows-msvc
+            os:      windows-latest
+            label:   win32-x64
+            bundles: nsis
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve release tag
+        shell: bash
+        run: echo "RELEASE_TAG=${{ inputs.tag || github.ref_name }}" >> "${GITHUB_ENV}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install the webview stack and build tools (Linux only)
+        # WebKitGTK and friends for Tauri; CMake for the bundled sumo's
+        # embedded Vampire; D-Bus for the keyring's Secret Service backend.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake curl wget file \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-desktop-${{ matrix.target }}
+          workspaces: |
+            . -> target
+            crates/desktop -> target
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install npm workspace
+        run: npm ci
+
+      - name: Build the sigmakee package
+        run: npm run build --workspace sigmakee
+
+      - name: Use the macOS signing identity, when configured
+        # Tauri signs (and, with the Apple ID set, notarizes) only when these
+        # are present; an empty one would make it try and fail, so they are
+        # exported only when the secrets exist.
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE}" ]; then
+            echo "::warning::APPLE_CERTIFICATE is not set: the macOS app is not signed or notarized."
+            exit 0
+          fi
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
+            echo "${v}=${!v}" >> "${GITHUB_ENV}"
+          done
+          if [ -n "${APPLE_ID}" ]; then
+            for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              echo "${v}=${!v}" >> "${GITHUB_ENV}"
+            done
+          fi
+
+      - name: Build the app
+        # The desktop configs' before-build step (packages/desktop/sidecar.mjs)
+        # builds the bundled sumo CLI for the same target first.
+        shell: bash
+        env:
+          SIGMA_GITHUB_CLIENT_ID: ${{ vars.SIGMA_GITHUB_CLIENT_ID }}
+        run: npm run tauri -- build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+
+      - name: Stage the installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="${RELEASE_TAG#sigmakee-v}"
+          base="sigmakee-${ver}-${{ matrix.label }}"
+          bundle="crates/desktop/target/${{ matrix.target }}/release/bundle"
+          staged=()
+          sha() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
+          stage() {
+            local found=("${bundle}"/$1)
+            [ -f "${found[0]}" ] || { echo "no ${1} in ${bundle}" >&2; exit 1; }
+            cp "${found[0]}" "$2"
+            sha "$2" > "$2.sha256"
+            staged+=("$2" "$2.sha256")
+          }
+          case "${{ matrix.label }}" in
+            darwin-*) stage "dmg/*.dmg" "${base}.dmg" ;;
+            linux-*)
+              stage "deb/*.deb" "${base}.deb"
+              stage "appimage/*.AppImage" "${base}.AppImage" ;;
+            win32-*) stage "nsis/*-setup.exe" "${base}-setup.exe" ;;
+          esac
+          echo "INSTALLERS=${staged[*]}" >> "${GITHUB_ENV}"
+
+      - name: Upload the installers to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view "${RELEASE_TAG}" >/dev/null 2>&1 \
+            || gh release create "${RELEASE_TAG}" --verify-tag \
+                 --title "${RELEASE_TAG}" --generate-notes \
+            || true
+          for i in 1 2 3; do
+            # shellcheck disable=SC2086 # INSTALLERS is a space-separated list
+            if gh release upload "${RELEASE_TAG}" ${INSTALLERS} --clobber; then
               exit 0
             fi
             echo "upload attempt $i failed; retrying in 20s" >&2

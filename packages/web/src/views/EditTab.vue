@@ -47,7 +47,7 @@ import { useChangesStore, type ChangeRow } from "../stores/changes";
 import { useKBStore } from "../stores/kb";
 import { useLibraryStore } from "../stores/library";
 import { isTestFile, testDialect, useTestsStore } from "../stores/tests";
-import { downloadText, errMsg } from "../utils/format";
+import { downloadText, errMsg, isPlainFileName } from "../utils/format";
 import type { Diagnostic } from "../stores/kb";
 
 const NEW_FILE_TEXT = "; New KIF file\n";
@@ -680,13 +680,7 @@ async function saveWithName(rename: boolean) {
   );
   if (entered === null) return;
   const name = entered.trim();
-  if (
-    !name ||
-    /[\\/:]/.test(name) ||
-    [...name].some((c) => c.charCodeAt(0) < 32) ||
-    name === "." ||
-    name === ".."
-  ) {
+  if (!isPlainFileName(name)) {
     saveStatus.set("Enter a filename without path separators.", true);
     return;
   }

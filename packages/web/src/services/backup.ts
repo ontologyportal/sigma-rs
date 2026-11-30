@@ -15,8 +15,8 @@ import { useBootStore } from "../stores/boot";
 import { downloadBlob } from "../utils/format";
 
 // The KB store is a cache the next boot rebuilds, can run to gigabytes, and
-// is held open by the worker; it stays out of the archive. The second path
-// is the single file it was kept in before it became a directory.
+// is held open by the worker; it stays out of the archive. `kb.store` is its
+// legacy single-file form.
 const KB_STORE_PATHS = ["sumo-cache/kb.lsm", "sumo-cache/kb.store"];
 
 interface Entry {

@@ -7,15 +7,10 @@ import { useKBStore } from "../stores/kb";
 import { fmtCount, fmtNum } from "../utils/format";
 import DropMenu from "./DropMenu.vue";
 
-/** The tab navigation. Above the page, in two tiers: a grouped tab strip
- *  when it fits, one button per group (opening a menu of its tabs) when it
- *  does not -- no horizontal scrolling at any width -- and nothing on narrow
- *  screens, where the app bar's side sheet holds the `sheet` variant: every
- *  tab in a list, under its group's name. Either way it returns to the query
- *  each tab was last on, greys promote-gated tabs while the KB is
- *  post-processing, and badges Diagnostics with its count. The sheet lists
- *  its default slot's buttons last, styled as its own rows; a `sections`
- *  slot takes the tab list's place. */
+/** The tab navigation: a grouped tab strip (`bar`), collapsing to one menu
+ *  per group when it does not fit, or the side sheet's list (`sheet`). A tab
+ *  link returns to the query the tab was last on. A `sections` slot replaces
+ *  the tab list; the default slot's buttons follow it. */
 
 const props = withDefaults(defineProps<{ variant?: "bar" | "sheet" }>(), {
   variant: "bar",

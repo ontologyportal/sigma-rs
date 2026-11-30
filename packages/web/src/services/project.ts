@@ -100,3 +100,25 @@ export const chooseProject = () => project<ProjectInfo | null>("choose");
 
 /** Go back to the config.xml the CLI's lookup finds. */
 export const forgetProject = () => project<ProjectInfo>("forget");
+
+/** The bundled `sumo` command-line tool (crates/desktop/src/cli_tool.rs). */
+export interface CliStatus {
+  /** The tool inside the app; null in a build without it. */
+  bundled: string | null;
+  /** `$SIGMA_HOME`, else `~/.sigmakee`. */
+  home: string;
+  /** `sumo` in `<home>/bin`, when there is one. */
+  installed: string | null;
+  /** Whether `<home>/KBs/config.xml` exists. */
+  config: boolean;
+}
+
+const cli = <T>(op: string) => nativeRequest<T>("/cli", { op });
+
+export const cliStatus = () => cli<CliStatus>("status");
+
+/** Install the bundled `sumo` as install.sh would: the binary in
+ *  `<home>/bin`, SIGMA_HOME and PATH for new shells, a starter config.xml
+ *  declaring the SUMO KB. Resolves to what it did, step by step. */
+export const installCli = () =>
+  cli<{ log: string[]; status: CliStatus }>("install");

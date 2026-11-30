@@ -12,8 +12,11 @@ export type { WasmSession };
 
 /** Outcome of loading a {@link Source}. */
 export interface LoadReport {
+  /** How many files loaded without a diagnostic. */
   loaded: number;
+  /** Tags of every file now in the KB, diagnostics or not. */
   files: string[];
+  /** Fetch failures and load / promote diagnostics. */
   errors: string[];
 }
 

@@ -6,7 +6,7 @@
 //! writes one sorted run file from start to end; runs of similar size are
 //! merged as they accumulate.  There are no background threads.
 //!
-//! The design and build order are in `PLAN.md` at the crate root.
+//! The design is in `PLAN.md` at the crate root.
 
 #![forbid(unsafe_code)]
 

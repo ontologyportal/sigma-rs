@@ -18,8 +18,11 @@ import { nativeFileLocation } from "../services/native-fs";
 import {
   PROJECTS,
   chooseProject,
+  cliStatus,
   forgetProject,
+  installCli,
   projectInfo,
+  type CliStatus,
   type ProjectInfo,
 } from "../services/project";
 import { useProjectStore } from "../stores/project";
@@ -88,9 +91,33 @@ watch(
   async (open) => {
     if (!open || !PROJECTS) return;
     projectNote.value = "";
-    projectShown.value = await projectInfo().catch(() => null);
+    cliLog.value = [];
+    [projectShown.value, cliShown.value] = await Promise.all([
+      projectInfo().catch(() => null),
+      cliStatus().catch(() => null),
+    ]);
   },
 );
+
+/** The bundled `sumo` command-line tool, and what installing it did. */
+const cliShown = ref<CliStatus | null>(null);
+const cliBusy = ref(false);
+const cliLog = ref<string[]>([]);
+
+async function onInstallCli() {
+  cliBusy.value = true;
+  cliLog.value = [];
+  try {
+    const { log, status } = await installCli();
+    cliLog.value = [...log, "Open a new terminal to use sumo there."];
+    cliShown.value = status;
+    projectShown.value = await projectInfo().catch(() => projectShown.value);
+  } catch (e) {
+    cliLog.value = [errMsg(e)];
+  } finally {
+    cliBusy.value = false;
+  }
+}
 
 /** Switch to another project (or back to the default one): the KB is the
  *  project's, so the app starts over with it. */
@@ -134,6 +161,7 @@ async function onBackup() {
   <BaseDialog
     v-model="shell.settingsOpen"
     title="Settings"
+    width="min(640px, 92vw)"
     :dismissible="!gitlabBusy"
   >
     <div class="settings-row">
@@ -240,6 +268,40 @@ async function onBackup() {
         </button>
       </div>
       <p v-if="projectNote" class="hint">{{ projectNote }}</p>
+      <template v-if="cliShown?.bundled">
+        <p class="hint">
+          <template v-if="cliShown.installed">
+            The <code>sumo</code> command-line tool is installed at
+            <code>{{ cliShown.installed }}</code
+            >.
+          </template>
+          <template v-else>
+            The <code>sumo</code> command-line tool can be installed in
+            <code>{{ cliShown.home }}</code
+            >, with a starter config.xml, as its installer would.
+          </template>
+        </p>
+        <div class="project-actions">
+          <button
+            class="btn ghost"
+            type="button"
+            :disabled="cliBusy"
+            title="Put sumo in $SIGMA_HOME/bin, set SIGMA_HOME and PATH for new terminals, and write a starter config.xml if there is none"
+            @click="onInstallCli"
+          >
+            {{
+              cliBusy
+                ? "Installing…"
+                : cliShown.installed
+                  ? "Reinstall command-line tool"
+                  : "Install command-line tool"
+            }}
+          </button>
+        </div>
+        <ul v-if="cliLog.length" class="hint cli-log">
+          <li v-for="(line, i) in cliLog" :key="i">{{ line }}</li>
+        </ul>
+      </template>
     </fieldset>
     <fieldset class="keyboard">
       <legend>Keyboard</legend>
@@ -357,6 +419,10 @@ async function onBackup() {
 .ai-model legend,
 .external-provider legend,
 .keyboard legend,
+.cli-log {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
 .project legend {
   padding: 0 4px;
   font-size: 12px;

@@ -5,7 +5,8 @@
   "description": "SUMO browser as a native desktop app: the web UI over the native Rust engine (crates/desktop).",
   "scripts": {
     "tauri": "cd ../../crates/desktop && tauri",
-    "dev": "npm run tauri -- dev",
+    "sidecar": "node sidecar.mjs",
+    "dev": "npm run sidecar && npm run tauri -- dev",
     "build": "npm run tauri -- build"
   },
   "devDependencies": {
