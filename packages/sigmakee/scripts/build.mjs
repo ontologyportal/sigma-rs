@@ -91,7 +91,7 @@ function has(cmd) {
 function lockedBindgenVersion() {
   const lock = readFileSync(join(WORKSPACE_ROOT, "Cargo.lock"), "utf8");
   const m = lock.match(
-    /\[\[package\]\]\nname = "wasm-bindgen"\nversion = "([^"]+)"/,
+    /\[\[package\]\]\r?\nname = "wasm-bindgen"\r?\nversion = "([^"]+)"/,
   );
   if (!m)
     throw new Error("could not find wasm-bindgen in the workspace Cargo.lock");
