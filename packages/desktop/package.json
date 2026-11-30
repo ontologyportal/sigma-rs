@@ -1,6 +1,6 @@
 {
   "name": "@sigma/desktop",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "private": true,
   "description": "SUMO browser as a native desktop app: the web UI over the native Rust engine (crates/desktop).",
   "scripts": {
