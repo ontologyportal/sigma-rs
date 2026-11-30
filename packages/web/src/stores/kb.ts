@@ -633,7 +633,8 @@ export const useKBStore = defineStore("kb", {
           : (english?.symbol ?? languages[0].symbol);
     },
 
-    /** Re-run validation only (the Diagnostics tab's button). */
+    /** Read the findings again (the Diagnostics tab's button); promotion
+     *  keeps them current, so this recomputes only what is missing. */
     async validate() {
       this.diagnostics = (await call("validate")).diagnostics;
       this.statsStale = true;
@@ -648,12 +649,14 @@ export const useKBStore = defineStore("kb", {
       return stats;
     },
 
-    // Promote every ingested constituent into the axiom base, THEN validate
-    // once, THEN refresh the language list -- promote and validate are the
-    // KB-size-bound steps, validation runs exactly once here.
+    // Promote every ingested constituent into the axiom base -- which
+    // validates the KB, so the findings come back with it -- THEN refresh the
+    // language list.
     async promoteAndValidate() {
-      await call("promoteAll", { names: this.constituents.map((c) => c.file) });
-      this.diagnostics = (await call("validate")).diagnostics;
+      const { diagnostics } = await call("promoteAll", {
+        names: this.constituents.map((c) => c.file),
+      });
+      this.diagnostics = diagnostics;
       this.statsStale = true;
       await this.refreshLangSelect();
       // Queued, not awaited: every mutation path funnels through here, so

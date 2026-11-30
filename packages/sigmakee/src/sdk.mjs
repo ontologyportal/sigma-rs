@@ -304,35 +304,48 @@ export class Session {
 
   /**
    * Load a {@link Source} into the KB. Async because URL/GitHub sources fetch.
-   * Pass `{ promote: false }` to ingest only (search / man pages / editing work
-   * immediately); then call {@link Session#promote} on the returned `files` to
-   * finish axiomatization (proving). Native backend only for deferred promote.
+   * Its files are promoted together, which also validates the KB once (see
+   * {@link Session#validate}). Pass `{ promote: false }` to ingest only
+   * (search / man pages / editing work immediately); then call
+   * {@link Session#promoteAll} on the returned `files` to finish
+   * axiomatization (proving).
    * @param {Source} source
    * @param {{ promote?: boolean }} [opts]
    * @returns {Promise<LoadReport>}
    */
   async ingest(source, { promote = true } = {}) {
-    const load = promote ? "loadKif" : "ingest";
+    const report = await this.#ingestOnly(source);
+    if (promote) report.errors.push(...this.promoteAll(report.files));
+    return report;
+  }
+
+  #ingestOnly(source) {
     switch (source.kind) {
       case "kif": {
         const { text, tag } = source.spec;
-        const errors = this.#kb[load](text, tag);
+        const errors = this.#kb.ingest(text, tag);
         return { loaded: errors.length ? 0 : 1, files: [tag], errors };
       }
       case "url":
-        return ingestUrl(this.#kb, source.spec, load);
+        return ingestUrl(this.#kb, source.spec, "ingest");
       case "file":
-        return ingestFile(this.#kb, source.spec, load);
+        return ingestFile(this.#kb, source.spec, "ingest");
       case "github":
-        return ingestGitHub(this.#kb, source.spec, load);
+        return ingestGitHub(this.#kb, source.spec, "ingest");
       default:
         throw new Error(`unknown Source kind: ${source.kind}`);
     }
   }
 
-  /** Promote an ingested source (by tag) into the axiom base. Native only. */
+  /** Promote an ingested source (by tag) into the axiom base. */
   promote(tag) {
     return this.#kb.promote(tag);
+  }
+
+  /** Promote ingested sources (by tag) into the axiom base in one step,
+   *  which validates the KB once. Returns error strings. */
+  promoteAll(tags) {
+    return this.#kb.promoteAll(tags);
   }
 
   /**

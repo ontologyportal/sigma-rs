@@ -269,12 +269,9 @@ pub(crate) trait PersistableCache {
     fn mark_clean(&self) {}
 }
 
-impl<B> PersistableCache for Cache<B>
-where
-    B: CacheBehavior,
-    B::Key: Serialize + DeserializeOwned + Eq + Hash,
-    B::Value: Serialize + DeserializeOwned,
-{
+// Every cache is storable: the behavior traits require serializable keys and
+// values, so each cache shape implements `PersistableCache` unconditionally.
+impl<B: CacheBehavior> PersistableCache for Cache<B> {
     fn cache_key(&self) -> &'static str {
         B::NAME
     }
@@ -295,8 +292,8 @@ where
 impl<B> PersistableCache for EagerMap<B>
 where
     B: EagerMapBehavior,
-    B::Key: Serialize + DeserializeOwned + Eq + Hash + 'static,
-    B::Value: Serialize + DeserializeOwned + 'static,
+    B::Key: 'static,
+    B::Value: 'static,
 {
     fn cache_key(&self) -> &'static str {
         B::NAME
@@ -347,11 +344,7 @@ where
     }
 }
 
-impl<B> PersistableCache for WholeCache<B>
-where
-    B: WholeCacheBehavior,
-    B::Value: Serialize + DeserializeOwned,
-{
+impl<B: WholeCacheBehavior> PersistableCache for WholeCache<B> {
     fn cache_key(&self) -> &'static str {
         B::NAME
     }
@@ -366,11 +359,7 @@ where
     }
 }
 
-impl<B> PersistableCache for Eager<B>
-where
-    B: EagerBehavior,
-    B::Value: Serialize + DeserializeOwned,
-{
+impl<B: EagerBehavior> PersistableCache for Eager<B> {
     fn cache_key(&self) -> &'static str {
         B::NAME
     }

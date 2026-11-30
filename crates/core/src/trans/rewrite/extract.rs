@@ -13,7 +13,7 @@ use crate::types::{Element, SentenceId, SymbolId};
 /// A rewrite rule: when an antecedent conjunct matches `pattern`, substitute
 /// `template_var` → the captured variable in `consequent_sid` and add the
 /// result as new conjuncts.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct RewriteRule {
     /// Unique index, used in the `(SentenceId, rule_idx)` applied-pair set to
     /// track which rules have already fired.

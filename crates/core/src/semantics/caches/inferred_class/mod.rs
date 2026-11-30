@@ -48,7 +48,7 @@ impl CacheBehavior for InferredClass {
             EventKind::DomainRangeChanged,
             EventKind::RootAdded,
             EventKind::RootRemoved,
-            EventKind::SessionReferenced,
+            EventKind::SessionScopeChanged,
         ]
     }
 
@@ -94,7 +94,7 @@ impl CacheBehavior for InferredClass {
                 Event::RootRemoved { sentences, .. } => {
                     evict.extend(inference_affected(parent, sentences.iter()))
                 }
-                Event::SessionReferenced { session, .. } => {
+                Event::SessionScopeChanged { session, .. } => {
                     evict_scopes.insert(Scope::Session(session_id(session)));
                 }
                 _ => {}

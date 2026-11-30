@@ -18,7 +18,7 @@ use crate::types::{Element, ElementVec, InternedSym, Literal, SentenceId, Symbol
 /// `MatchKey` is flat — it covers `Symbol`, `Op`, and `Literal` positions only.
 /// Recursive sub-sentence matching is handled by the separate
 /// [`PatternElement::SubPattern`] variant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum MatchKey {
     /// A ground symbol position, keyed by its [`Symbol`] name.
     Symbol(Symbol),
@@ -115,7 +115,7 @@ pub(crate) fn elements_eq_any_span_free(a: &Element, b: &Element) -> bool {
 /// merged flat into the outer `Bindings`.  Assign non-overlapping slot numbers
 /// across the entire pattern (inner and outer levels combined) to prevent silent
 /// overwrites on collision.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PatternElement {
     /// Must match exactly (span-free, via [`MatchKey`]).
     Exact(MatchKey),
@@ -159,7 +159,7 @@ pub(crate) enum PatternElement {
 }
 
 /// A flat pattern matched against a sentence's element list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SentencePattern(pub Vec<PatternElement>);
 
 // ---------------------------------------------------------------------------

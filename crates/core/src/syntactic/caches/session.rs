@@ -177,7 +177,7 @@ impl EagerMapBehavior for SessionCache {
     }
 
     fn produces(&self) -> &'static [EventKind] {
-        &[EventKind::AxiomsPromoted]
+        &[EventKind::AxiomsPromoted, EventKind::AxiomsRetracted]
     }
 
     fn snapshot_side(&self, side: &SessionSide) -> Vec<(SentenceId, Promoters)> {
@@ -201,6 +201,7 @@ impl EagerMapBehavior for SessionCache {
         side: &SessionSide,
     ) -> Vec<Event> {
         let mut out = Vec::new();
+        let mut retracted = Vec::new();
         for e in events {
             match e {
                 // ── Promotion ────────────────────────────────────────────────
@@ -254,7 +255,9 @@ impl EagerMapBehavior for SessionCache {
 
                 // ── Individual retraction ────────────────────────────────────
                 Event::RootRemoved { sid, .. } => {
-                    side.promoted.remove(sid);
+                    if side.promoted.remove(sid).is_some() {
+                        retracted.push(*sid);
+                    }
                     side.untombstone_everywhere(*sid);
                     let containing: Vec<String> = {
                         let mut v = Vec::new();
@@ -283,6 +286,9 @@ impl EagerMapBehavior for SessionCache {
                 _ => {}
             }
         }
+        if !retracted.is_empty() {
+            out.push(Event::AxiomsRetracted { sids: retracted });
+        }
         out
     }
 }
@@ -298,6 +304,27 @@ impl EagerMap<SessionCache> {
             newly = entry.sentences.insert(sid);
         });
         newly
+    }
+
+    /// Forget that `session` references root `sid`, dropping the session once
+    /// it holds nothing and was never promoted (as a root's removal does).
+    /// Returns `true` iff it did reference it.
+    pub(crate) fn unregister(&self, session: &str, sid: SentenceId) -> bool {
+        let key = session.to_string();
+        let Some(entry) = self.entries().get(&key) else {
+            return false;
+        };
+        if !entry.sentences.contains(&sid) {
+            return false;
+        }
+        if entry.sentences.len() == 1 && !entry.axiomatized {
+            self.entries().evict_keys(&[key]);
+        } else {
+            self.entries().modify_entry(key, |entry| {
+                entry.sentences.remove(&sid);
+            });
+        }
+        true
     }
 
     /// The root sids recorded for `session` (empty if the session is unknown).
@@ -342,6 +369,14 @@ impl EagerMap<SessionCache> {
             }
         });
         out
+    }
+
+    /// Whether `session` is among the sessions `sid` was promoted from.
+    pub(crate) fn promoted_by(&self, sid: SentenceId, session: &str) -> bool {
+        self.side()
+            .promoted
+            .get(&sid)
+            .is_some_and(|p| p.ids().contains(&session_id(session)))
     }
 
     /// `true` if `sid` is currently a promoted axiom; otherwise it is a transient
@@ -443,6 +478,37 @@ impl SyntacticLayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_an_axiom_reports_its_retraction() {
+        use crate::layer::Layer;
+        let mut layer = SyntacticLayer::default();
+        layer.load_kif("(subclass Dog Animal)", "a");
+        layer.load_kif_assert("(instance Rex Dog)", "t");
+        let told = layer.sessions.session_sentences("t")[0];
+        let axiom = *layer
+            .root_sids()
+            .iter()
+            .find(|&&sid| layer.is_axiom(sid))
+            .unwrap();
+        let removed = |sid| Event::RootRemoved {
+            sid,
+            sentences: vec![(*layer.sentence(sid).unwrap()).clone()],
+        };
+        let retracted = |outcome: crate::cache::router::RouteOutcome| -> Vec<SentenceId> {
+            outcome
+                .emitted
+                .into_iter()
+                .flat_map(|e| match e {
+                    Event::AxiomsRetracted { sids } => sids,
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+
+        assert!(retracted(layer.cascade(vec![removed(told)])).is_empty());
+        assert_eq!(retracted(layer.cascade(vec![removed(axiom)])), [axiom]);
+    }
 
     #[test]
     fn promoters_stay_two_words() {

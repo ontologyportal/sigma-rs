@@ -32,7 +32,7 @@ impl FormulaValidator for DuplicateAxiomCheck {
     type Error = DuplicateAxiom;
 
     fn check(&self, cx: &Cx<'_>, root: SentenceId) -> Vec<Self::Error> {
-        let occurrences = cx.layer.syntactic.source_spans(root).len();
+        let occurrences = cx.source_occurrences(root);
         (occurrences > 1)
             .then_some(DuplicateAxiom {
                 sid: root,

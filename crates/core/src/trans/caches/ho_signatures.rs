@@ -33,7 +33,7 @@ pub(crate) const KAPPA_FN: &str = "KappaFn";
 
 /// A symbol's THF signature: the declared argument sorts plus the return
 /// sort for functions (`None` for predicates — they end in `$o`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HoSignature {
     /// Per DECLARED argument position: `$o` for Formula-classed domains,
     /// `$i` otherwise.  Call sites with more arguments than declarations

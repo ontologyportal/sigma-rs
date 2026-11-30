@@ -193,8 +193,8 @@ export async function tryRestore(
       built.push(new Constituent(name, origin, text));
     }
     kb.constituents = built;
-    // The restored KB is already promoted -- this is the read-only structural
-    // pass reprocess() would otherwise run, not a rebuild, so it's cheap.
+    // The restored KB is already promoted, and the store keeps the findings
+    // its promotion computed, so this reads them back.
     kb.diagnostics = (await call("validate")).diagnostics;
     onProgress("Cache restored");
     return true;

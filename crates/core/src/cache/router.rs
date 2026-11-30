@@ -80,10 +80,13 @@ pub(crate) struct ReactorEntry<'a> {
 /// Register a cache for routing by binding it to its owning layer.
 ///
 /// `cache` and `parent` are typically `&self.<field>` and `self` (or an inner
-/// layer ref) — both shared borrows of the same layer.
+/// layer ref) -- both shared borrows of the same layer.  Only a cache that can
+/// be stored ([`PersistableCache`]) registers.
+///
+/// [`PersistableCache`]: crate::cache::persistence::PersistableCache
 pub(crate) fn bind<'a, C>(cache: &'a C, parent: &'a C::Parent) -> ReactorEntry<'a>
 where
-    C: CacheLike + Sync + 'a,
+    C: CacheLike + crate::cache::persistence::PersistableCache + Sync + 'a,
     C::Parent: Sync + 'a,
 {
     ReactorEntry {

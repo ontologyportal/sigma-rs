@@ -44,7 +44,8 @@ impl CacheBehavior for Documentation {
         &[
             EventKind::OtherRootsChanged,
             EventKind::AxiomsPromoted,
-            EventKind::SessionReferenced,
+            EventKind::AxiomsRetracted,
+            EventKind::SessionScopeChanged,
             EventKind::SessionRetracted,
         ]
     }
@@ -71,9 +72,9 @@ impl CacheBehavior for Documentation {
                     store.clear();
                     return Vec::new();
                 }
-                // Promotion moves a sentence into `Base`, so a `Base` entry
-                // memoised while it was still transient is now incomplete.
-                Event::AxiomsPromoted { sids } => {
+                // Promotion moves a sentence into `Base` and retraction out
+                // of it, so a `Base` entry memoised before is now wrong.
+                Event::AxiomsPromoted { sids } | Event::AxiomsRetracted { sids } => {
                     for sid in sids {
                         for sym in doc_symbols(parent, *sid) {
                             store.evict_keys(&[Scoped {
@@ -83,7 +84,7 @@ impl CacheBehavior for Documentation {
                         }
                     }
                 }
-                Event::SessionReferenced { session, sids } => {
+                Event::SessionScopeChanged { session, sids } => {
                     let s = Scope::Session(session_id(session));
                     for sid in sids {
                         for sym in doc_symbols(parent, *sid) {

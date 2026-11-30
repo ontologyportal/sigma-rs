@@ -1633,6 +1633,9 @@ impl Epoch {
 #[derive(Debug)]
 pub(crate) struct LayerCache<T> {
     inner: RwLock<Option<T>>,
+    /// Held while a miss computes, so threads missing together wait for one
+    /// value instead of each computing their own.
+    computing: std::sync::Mutex<()>,
     config: CacheConfig,
     name: &'static str,
     /// Invalidation clock (see [`Epoch`]); bumped on `install` / `invalidate` /
@@ -1646,6 +1649,7 @@ impl<T: Clone> LayerCache<T> {
     pub(crate) fn new(config: &CacheConfig, name: &'static str) -> Self {
         Self {
             inner: RwLock::new(None),
+            computing: std::sync::Mutex::new(()),
             config: config.clone(),
             name,
             epoch: Epoch::default(),
@@ -1711,6 +1715,17 @@ impl<T: Clone> LayerCache<T> {
             Some(g) => g,
             None => return on_cycle(),
         };
+        // Taken after the cycle guard, so a re-entry on this thread never waits
+        // on itself.  A thread that waited finds the value the first one stored.
+        let _computing = self
+            .computing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.enabled() {
+            if let Some(v) = self.inner.read().unwrap().as_ref() {
+                return v.clone();
+            }
+        }
         // Epoch-guarded memoisation (see [`Epoch`]): persist only if no mutation
         // batch overlapped the compute; otherwise return the value un-cached.
         let entry_epoch = self.epoch.now();
@@ -2792,6 +2807,29 @@ mod tests {
         assert_eq!(v1, 42);
         assert_eq!(v2, 42);
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn layer_cache_misses_together_compute_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cfg = CacheConfig::default();
+        let cache: LayerCache<u32> = LayerCache::new(&cfg, "test");
+        let computed = AtomicUsize::new(0);
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    barrier.wait();
+                    let v = cache.get_or_init(|| {
+                        computed.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        7
+                    });
+                    assert_eq!(v, 7);
+                });
+            }
+        });
+        assert_eq!(computed.load(Ordering::SeqCst), 1);
     }
 
     #[test]

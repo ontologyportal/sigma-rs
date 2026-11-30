@@ -231,6 +231,9 @@ impl<L: TopLayer> KnowledgeBase<L> {
         // Fold deferred promotions into the SInE index so the store holds it
         // built; otherwise every open would redo that work on first use.
         self.layer.semantic().syntactic.sine_current(|_| ());
+        // The same for the stats: an opened store then answers them without
+        // reading its sentences.
+        let _ = self.layer.semantic().kb_stats();
         let mut backend = store.backend();
         profile_span!(self, "persist: write caches to the store");
         loop {
@@ -928,6 +931,59 @@ macro_rules! attached_store_tests {
                 "Q still promotes it"
             );
             assert_eq!(kb.files_of(sid), ["Q"]);
+        }
+
+        #[test]
+        fn validation_findings_reopen_without_validating_again() {
+            const FLAWED: &str = "(subclass Dog Animal)\n(Loves Fido Rex)";
+            let file = <$Handle>::default();
+            let found = {
+                let kb = loaded(&file, FLAWED);
+                let found = kb.validate(crate::ValidationTarget::All, None);
+                assert!(!found.is_empty(), "the undeclared relation is a finding");
+                kb.persist().expect("persist");
+                found
+            };
+
+            let mut kb = KnowledgeBase::<TranslationLayer>::new();
+            kb.$open(file).expect("reopen");
+            let sid = *kb
+                .layer
+                .semantic
+                .syntactic
+                .by_head("Loves")
+                .first()
+                .expect("the flawed sentence");
+            assert!(
+                kb.layer.semantic.validate.peek(&sid).is_some(),
+                "its findings come back with the store"
+            );
+            let again = kb.validate(crate::ValidationTarget::All, None);
+            let codes = |ds: &[crate::Diagnostic]| {
+                let mut c: Vec<_> = ds.iter().map(|d| (d.code, d.message.clone())).collect();
+                c.sort();
+                c
+            };
+            assert_eq!(codes(&again), codes(&found));
+        }
+
+        #[test]
+        fn stats_reopen_without_counting_again() {
+            let file = <$Handle>::default();
+            let counted = {
+                let kb = loaded(&file, SRC);
+                kb.persist().expect("persist");
+                kb.kb_stats()
+            };
+            assert!(counted.axioms > 0);
+
+            let mut kb = KnowledgeBase::<TranslationLayer>::new();
+            kb.$open(file).expect("reopen");
+            assert!(
+                kb.layer.semantic.kb_stats.is_populated(),
+                "the counts come back with the store"
+            );
+            assert_eq!(*kb.kb_stats(), *counted);
         }
 
         #[test]

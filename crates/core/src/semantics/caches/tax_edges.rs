@@ -253,8 +253,9 @@ impl EagerMapBehavior for TaxEdges {
             EventKind::RelationRemoved,
             EventKind::DomainRangeChanged,
             EventKind::AxiomsPromoted,
+            EventKind::AxiomsRetracted,
             EventKind::SessionRetracted,
-            EventKind::SessionReferenced,
+            EventKind::SessionScopeChanged,
         ]
     }
 
@@ -333,7 +334,8 @@ impl EagerMapBehavior for TaxEdges {
                     sids.insert(*sid);
                 }
                 Event::AxiomsPromoted { sids: changed }
-                | Event::SessionReferenced { sids: changed, .. } => {
+                | Event::AxiomsRetracted { sids: changed }
+                | Event::SessionScopeChanged { sids: changed, .. } => {
                     sids.extend(changed.iter().copied());
                 }
                 Event::SessionRetracted { session } => {

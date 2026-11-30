@@ -20,10 +20,10 @@ pub(crate) trait CacheBehavior: Send + Sync + Sized {
     /// The layer that owns this cache.  `generate` receives `&Parent` so it
     /// can reach sibling caches and inner layers.
     type Parent;
-    /// Lookup key.
-    type Key: Eq + Hash + Clone + Send + Sync;
-    /// Cached value.
-    type Value: Clone + Send + Sync;
+    /// Lookup key.  Serializable, as every cache is storable.
+    type Key: Eq + Hash + Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned;
+    /// Cached value.  Serializable, as every cache is storable.
+    type Value: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned;
     /// Non-keyed companion state — counters, sparse side indices, etc.  Reached
     /// through `&` (the reactive model only hands out shared references), so its
     /// *fields* must be interior-mutable (`EntryCache`/`DashMap`/`Atomic*`/…)
@@ -138,8 +138,8 @@ pub(crate) trait WholeCacheBehavior: Send + Sync + Sized {
     /// The layer that owns this cache; passed to `generate` so it can reach
     /// sibling caches and inner layers.
     type Parent;
-    /// The whole cached value.
-    type Value: Clone + Send + Sync;
+    /// The whole cached value.  Serializable, as every cache is storable.
+    type Value: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned;
 
     /// Cache name for [`CacheConfig`] and cycle diagnostics.
     const NAME: &'static str;
@@ -200,8 +200,8 @@ pub(crate) trait WholeCacheBehavior: Send + Sync + Sized {
 pub(crate) trait EagerBehavior: Send + Sync + Sized {
     /// The layer that owns this index; passed to `react_to_delta`.
     type Parent;
-    /// The maintained value.
-    type Value: Clone + Send + Sync;
+    /// The maintained value.  Serializable, as every cache is storable.
+    type Value: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned;
 
     /// Cache name for [`CacheConfig`].
     const NAME: &'static str;
@@ -261,10 +261,10 @@ pub(crate) trait EagerBehavior: Send + Sync + Sized {
 pub(crate) trait EagerMapBehavior: Send + Sync + Sized {
     /// The layer that owns this index; passed to `react_to_delta`.
     type Parent;
-    /// Lookup key.
-    type Key: Eq + Hash + Clone + Send + Sync;
-    /// Stored value.
-    type Value: Clone + Send + Sync;
+    /// Lookup key.  Serializable, as every cache is storable.
+    type Key: Eq + Hash + Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned;
+    /// Stored value.  Serializable, as every cache is storable.
+    type Value: Clone + Send + Sync + serde::Serialize + serde::de::DeserializeOwned;
     /// Non-keyed companion state — counters, sparse side indices, etc.  Reached
     /// through `&` (the reactive model only hands out shared references), so its
     /// *fields* must be interior-mutable (`EntryCache`/`DashMap`/`Atomic*`/…)

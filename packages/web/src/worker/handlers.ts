@@ -268,10 +268,11 @@ export const handlers = {
     return { ok: true };
   },
   // Promote a batch of ingested constituents into the axiom base (the deferred,
-  // heavier step). Already-promoted names are a fast no-op in core.
-  promoteAll({ names }: { names: string[] }): { ok: true } {
-    for (const n of names) active().promote(n);
-    return { ok: true };
+  // heavier step) in one go, which validates the KB too: the findings come
+  // back with it. Already-promoted names are a fast no-op in core.
+  promoteAll({ names }: { names: string[] }): { diagnostics: Diagnostic[] } {
+    active().promoteAll(names);
+    return { diagnostics: active().validate() };
   },
 
   validate(): { diagnostics: Diagnostic[] } {

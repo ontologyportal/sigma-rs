@@ -79,7 +79,7 @@ impl CacheBehavior for SubrelLattice {
             EventKind::RootAdded,
             EventKind::RootRemoved,
             EventKind::TaxonomyChanged,
-            EventKind::SessionReferenced,
+            EventKind::SessionScopeChanged,
             EventKind::SessionRetracted,
         ]
     }
@@ -104,7 +104,7 @@ impl CacheBehavior for SubrelLattice {
             Event::RootAdded { sid } => mined_edge_of(parent, *sid).is_some(),
             Event::RootRemoved { .. }
             | Event::TaxonomyChanged { .. }
-            | Event::SessionReferenced { .. }
+            | Event::SessionScopeChanged { .. }
             | Event::SessionRetracted { .. } => true,
             _ => false,
         });

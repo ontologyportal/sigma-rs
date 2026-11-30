@@ -105,7 +105,8 @@ fn apply(
         order: &order,
         text: &SourceText::NONE,
     };
-    apply_source(store, side, key, session, parse, &HashSet::new())
+    let parent = crate::syntactic::SyntacticLayer::default();
+    apply_source(&parent, store, side, key, session, parse, &HashSet::new())
 }
 
 #[test]

@@ -429,6 +429,17 @@ fn session_call(engine: &EngineSession, paths: &ProverPaths, method: &str, args:
                 .collect();
             to_value(&errors)
         }
+        "promoteAll" => {
+            let tags: Vec<String> = args.get(0)?;
+            let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+            let errors: Vec<String> = write()
+                .kb_mut()
+                .promote_sessions(&tags)
+                .into_iter()
+                .map(|e| format!("promote failed: {e:?}"))
+                .collect();
+            to_value(&errors)
+        }
         "flushSession" => {
             write().kb_mut().flush_session(&args.get::<String>(0)?);
             Ok(Value::Null)
@@ -992,9 +1003,7 @@ mod tests {
             }
         });
         timed("promote", &mut || {
-            for name in &names {
-                call(&engine, "session", id, "promote", json!([name])).expect("promote");
-            }
+            call(&engine, "session", id, "promoteAll", json!([names])).expect("promote");
         });
         timed("validate", &mut || {
             call(&engine, "session", id, "validate", json!([])).expect("validate");

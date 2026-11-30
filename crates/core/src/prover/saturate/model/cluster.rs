@@ -33,7 +33,7 @@ use crate::prover::saturate::parked;
 
 /// A definitional cluster: a set of predicates and the self-contained
 /// sub-program (rules + EDB facts) that defines them.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Cluster {
     pub preds: HashSet<Pred>,
     #[allow(dead_code)] // parked

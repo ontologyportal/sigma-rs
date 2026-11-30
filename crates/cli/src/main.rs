@@ -808,27 +808,25 @@ fn ingest_constituents<L: TopLayer>(
     branch: Option<&str>,
     stats: &mut IngestStats,
 ) {
-    for src in manager.resolve_sources(git, branch) {
-        let (n, errs) = session.ingest_counted(src);
-        stats.sources += n;
-        for e in errs {
-            match e.severity() {
-                sigmakee_rs_sdk::Severity::Error => {
-                    stats.errors += 1;
-                    log::error!("ingest: {e}");
-                }
-                sigmakee_rs_sdk::Severity::Warning => {
-                    stats.warnings += 1;
-                    log::warn!("ingest: {e}");
-                }
-                sigmakee_rs_sdk::Severity::Info => {
-                    stats.infos += 1;
-                    log::info!("ingest: {e}");
-                }
-                sigmakee_rs_sdk::Severity::Hint => {
-                    stats.hints += 1;
-                    log::debug!("ingest: {e}");
-                }
+    let (n, errs) = session.ingest_all_counted(manager.resolve_sources(git, branch));
+    stats.sources += n;
+    for e in errs {
+        match e.severity() {
+            sigmakee_rs_sdk::Severity::Error => {
+                stats.errors += 1;
+                log::error!("ingest: {e}");
+            }
+            sigmakee_rs_sdk::Severity::Warning => {
+                stats.warnings += 1;
+                log::warn!("ingest: {e}");
+            }
+            sigmakee_rs_sdk::Severity::Info => {
+                stats.infos += 1;
+                log::info!("ingest: {e}");
+            }
+            sigmakee_rs_sdk::Severity::Hint => {
+                stats.hints += 1;
+                log::debug!("ingest: {e}");
             }
         }
     }

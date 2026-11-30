@@ -144,6 +144,7 @@ pub use parse::{
     parse_document, sentence_fingerprint, try_parse_file, AstNode, CommentBlock, ParsedDocument,
     Parser, Span,
 };
+pub use semantics::caches::kb_stats::KbStats;
 pub use syntactic::position::ElementHit;
 
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]

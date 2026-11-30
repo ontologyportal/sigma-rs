@@ -40,7 +40,7 @@ pub(crate) use lsm::{LsmBackend, LsmStore};
 /// incompatible change to any persisted cache's serialized shape; a mismatched
 /// stamp means "ignore the persisted blobs and rebuild from a cold load".
 #[cfg(any(feature = "persist", feature = "lsm-store"))]
-pub(crate) const FORMAT_VERSION: u64 = 13;
+pub(crate) const FORMAT_VERSION: u64 = 14;
 
 /// The record store a knowledge base is attached to.
 #[cfg(any(feature = "persist", feature = "lsm-store"))]

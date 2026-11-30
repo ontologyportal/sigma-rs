@@ -161,13 +161,20 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
 
     /// Drop `path`'s reference to each formula in `fps` (demoting its roots'
     /// promotion from `path`), returning a `FormulaRemoved` to cascade for
-    /// every formula left with no reference at all.
+    /// every formula left with no reference at all, an `AxiomsRetracted` for
+    /// the roots no session promotes any more, and the
+    /// `SourceReferencesChanged` the dropped references make.
     fn retract_source_refs(&self, path: &str, fps: &[u64]) -> Vec<Event> {
         let syn = &self.layer.semantic().syntactic;
         let mut events = Vec::new();
+        let mut retracted = Vec::new();
+        let mut referenced = Vec::new();
         for &fp in fps {
             for sid in syn.roots_of_fingerprint(fp) {
-                syn.sessions.demote(path, sid);
+                if syn.is_axiom(sid) && syn.sessions.demote(path, sid) {
+                    retracted.push(sid);
+                }
+                referenced.push(sid);
             }
             if syn.drop_source_ref(path, fp) {
                 let source = syn.source.entries();
@@ -178,6 +185,14 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
                 source.evict_keys(&[fp]);
                 events.push(Event::FormulaRemoved { node: fp, ast });
             }
+        }
+        if !retracted.is_empty() {
+            events.push(Event::AxiomsRetracted { sids: retracted });
+        }
+        if !referenced.is_empty() {
+            referenced.sort_unstable();
+            referenced.dedup();
+            events.push(Event::SourceReferencesChanged { sids: referenced });
         }
         events
     }
@@ -384,11 +399,10 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
 
     /// Discard a session's transient assertions.
     ///
-    /// A sentence is removed only if it is not already an axiom and not still
-    /// referenced by another session. The session key is then dropped from the
-    /// caches. A source that contributed a promoted axiom is left intact so
-    /// committed knowledge survives the flush. The result lists the removed
-    /// sentences.
+    /// A sentence is removed only if no other source still references it. The
+    /// session key is then dropped from the caches. A source the session
+    /// promoted axioms from is left intact so committed knowledge survives the
+    /// flush. The result lists the removed sentences.
     pub fn flush_session(&mut self, session: &str) -> IngestResult {
         with_guard!(self);
         let mut result = IngestResult {
@@ -404,11 +418,16 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
             return result;
         }
 
-        // Reconcile the session's sources to empty, except one that produced a
-        // promoted axiom.
+        // Reconcile the session's sources to empty, except one this session
+        // promoted axioms from.
         let sources = self.layer.semantic().syntactic.sources_of_session(session);
         for src in sources {
-            if self.layer.semantic().syntactic.source_produces_axiom(&src) {
+            if self
+                .layer
+                .semantic()
+                .syntactic
+                .source_promoted_by(&src, session)
+            {
                 continue;
             }
             let outcome = self.ingest_source(
@@ -460,48 +479,61 @@ impl<L: crate::layer::TopLayer + crate::layer::Layer> KnowledgeBase<L> {
         self.load(SourceFile::truncate(PathBuf::from(file)), file)
     }
 
-    /// Promote `session`'s assertions to axioms.
+    /// Promote `session`'s assertions to axioms (see [`Self::promote_sessions`],
+    /// which promotes several at once: each promotion validates the KB, so
+    /// promoting many sessions one by one validates it again for each).
     pub fn make_session_axiomatic(&mut self, session: &str) -> Result<(), PromoteError> {
+        self.promote_sessions(&[session])
+            .into_iter()
+            .next()
+            .map_or(Ok(()), Err)
+    }
+
+    /// Promote each of `sessions` to axioms in one cascade, which then
+    /// validates every base root left without findings, so the base KB's
+    /// findings are current when this returns.  It validates even when
+    /// nothing is left to promote, so removals made since are covered.  A
+    /// session holding inline (`tell`) assertions is refused and reported;
+    /// the rest still promote.
+    pub fn promote_sessions(&mut self, sessions: &[&str]) -> Vec<PromoteError> {
         with_guard!(self);
-
-        self.info(format!("promote: session='{}'", session));
-
-        // Inline (`tell`) assertions are transient super-hypotheses that can
-        // never be lifted; a session holding any is rejected wholesale.
-        if self
-            .layer
-            .semantic()
-            .syntactic
-            .session_has_inline_assertions(session)
-        {
-            return Err(PromoteError::ContainsInline {
-                session: session.to_owned(),
+        let mut refused = Vec::new();
+        let mut seed = Vec::new();
+        for &session in sessions {
+            self.info(format!("promote: session='{}'", session));
+            // Inline (`tell`) assertions are transient super-hypotheses that
+            // can never be lifted; a session holding any is rejected wholesale.
+            if self
+                .layer
+                .semantic()
+                .syntactic
+                .session_has_inline_assertions(session)
+            {
+                refused.push(PromoteError::ContainsInline {
+                    session: session.to_owned(),
+                });
+                continue;
+            }
+            let promoted = self.session_sids(session).len();
+            if promoted == 0 {
+                self.info(format!("promote: session '{}' empty", session));
+                continue;
+            }
+            self.info(format!(
+                "promote: {} sentence(s) from session '{}' promoted to axioms",
+                promoted, session
+            ));
+            seed.push(Event::SessionAxiomatized {
+                session: session.to_string(),
             });
         }
-
-        let sids: Vec<SentenceId> = self.session_sids(session);
-
-        if sids.is_empty() {
-            self.info(format!("promote: session '{}' empty", session));
-            return Ok(());
-        }
-
+        seed.push(Event::ValidateKB);
         // Cascade from the top layer so `SessionAxiomatized` reaches both the
         // syntactic (`sine` / `axiom_index`) and semantic (`tax_edges`)
         // reactors; a syntactic-only cascade misses `tax_edges`.
-        {
-            profile_span!(self, "promote: update trigger indices (SInE + taxonomy)");
-            let _ = self.layer.cascade(vec![Event::SessionAxiomatized {
-                session: session.to_string(),
-            }]);
-        }
-
-        self.info(format!(
-            "promote: {} sentence(s) from session '{}' promoted to axioms",
-            sids.len(),
-            session
-        ));
-        Ok(())
+        profile_span!(self, "promote: update trigger indices and validate");
+        let _ = self.layer.cascade(seed);
+        refused
     }
 }
 
@@ -924,6 +956,124 @@ mod tests {
         );
     }
 
+    /// The sessions of the KB whose roots include `kif`'s.
+    fn sessions_holding(kb: &KnowledgeBase, kif: &str, sessions: &[&str]) -> Vec<String> {
+        let syn = &kb.layer.semantic.syntactic;
+        let sid = syn
+            .root_sids()
+            .into_iter()
+            .find(|&sid| crate::syntactic::display::sentence_to_plain_kif(sid, syn) == kif)
+            .expect("the formula stays");
+        sessions
+            .iter()
+            .filter(|s| kb.session_sids(s).contains(&sid))
+            .map(|s| s.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_demoted_axiom_leaves_the_base_though_another_source_keeps_it() {
+        const EDGE: &str = "(subclass Dog Animal)";
+        const OWN: &str = "(instance Fido Dog)";
+        let file = |name: &str, kif: &str| SourceFile::kif(PathBuf::from(name), kif.into());
+        let mut kb = KnowledgeBase::new();
+        kb.load_and_promote(file("A.kif", &format!("{EDGE}\n{OWN}")), "A.kif");
+        kb.load(file("B.kif", EDGE), "B.kif");
+        let _ = kb.validate(crate::ValidationTarget::All, None);
+        let (dog, animal) = (
+            kb.symbol_id("Dog").unwrap(),
+            kb.symbol_id("Animal").unwrap(),
+        );
+        assert!(kb.layer.semantic.has_ancestor(dog, animal));
+
+        // A staged edit drops the edge; committing it demotes the axiom, and
+        // B keeps the sentence.
+        kb.reload_kif(OWN, &PathBuf::from("A.kif"), "A.kif");
+        kb.commit("A.kif");
+        let semantic = &kb.layer.semantic;
+        let edge = kb.session_sids("B.kif")[0];
+        assert!(!semantic.syntactic.is_axiom(edge));
+        assert!(
+            !semantic.has_ancestor(dog, animal),
+            "the base taxonomy drops it"
+        );
+        assert!(!semantic.syntactic.axiom_sentences_of(dog).contains(&edge));
+
+        let mut fresh = KnowledgeBase::new();
+        fresh.load_and_promote(file("A.kif", OWN), "A.kif");
+        fresh.load(file("B.kif", EDGE), "B.kif");
+        let messages = |kb: &KnowledgeBase| {
+            let mut m: Vec<String> = kb
+                .validate(crate::ValidationTarget::All, None)
+                .into_iter()
+                .map(|d| d.message)
+                .collect();
+            m.sort();
+            m.dedup();
+            m
+        };
+        assert_eq!(messages(&kb), messages(&fresh));
+    }
+
+    #[test]
+    fn a_file_that_stops_holding_a_shared_formula_leaves_its_session() {
+        const SHARED: &str = "(instance Loose Relation)";
+        const OWN: &str = "(instance Fido Dog)";
+        let load = |kb: &mut KnowledgeBase, file: &str, kif: &str| {
+            assert!(
+                kb.load(SourceFile::kif(PathBuf::from(file), kif.into()), file)
+                    .ok
+            );
+        };
+
+        // Removed, the other copy promoted.
+        let mut kb = KnowledgeBase::new();
+        load(&mut kb, "A.kif", SHARED);
+        load(&mut kb, "B.kif", SHARED);
+        kb.make_session_axiomatic("B.kif").unwrap();
+        kb.remove_file("A.kif");
+        assert!(sessions_holding(&kb, SHARED, &["A.kif", "B.kif"]).is_empty());
+
+        // Removed, neither promoted.
+        let mut kb = KnowledgeBase::new();
+        load(&mut kb, "A.kif", &format!("{SHARED}\n{OWN}"));
+        load(&mut kb, "B.kif", SHARED);
+        kb.remove_file("A.kif");
+        assert_eq!(
+            sessions_holding(&kb, SHARED, &["A.kif", "B.kif"]),
+            ["B.kif"]
+        );
+
+        // Edited to drop it: promoting the file then leaves it unpromoted.
+        let mut kb = KnowledgeBase::new();
+        load(&mut kb, "A.kif", &format!("{SHARED}\n{OWN}"));
+        load(&mut kb, "B.kif", SHARED);
+        load(&mut kb, "A.kif", OWN);
+        assert_eq!(
+            sessions_holding(&kb, SHARED, &["A.kif", "B.kif"]),
+            ["B.kif"]
+        );
+        kb.make_session_axiomatic("A.kif").unwrap();
+        let syn = &kb.layer.semantic.syntactic;
+        let shared = kb.session_sids("B.kif")[0];
+        assert!(
+            !syn.is_axiom(shared),
+            "A no longer holds it, so it stays B's"
+        );
+
+        // Still held by another source of the same session.
+        let mut kb = KnowledgeBase::new();
+        load(&mut kb, "B.kif", SHARED);
+        assert!(kb.tell(SHARED, "A.kif").ok);
+        load(&mut kb, "A.kif", &format!("{SHARED}\n{OWN}"));
+        load(&mut kb, "A.kif", OWN);
+        assert_eq!(
+            sessions_holding(&kb, SHARED, &["A.kif", "B.kif"]),
+            ["A.kif", "B.kif"],
+            "the session's tell still holds it"
+        );
+    }
+
     #[test]
     fn flushing_a_session_drops_its_overlay_edges() {
         // Session-flush wiring: a session's transient taxonomy edge is gone after
@@ -961,7 +1111,7 @@ mod tests {
     #[test]
     fn re_asserting_in_a_second_session_propagates_scope_and_shares() {
         // A second session re-asserting an existing transient edge dedups to the
-        // same root (no RootAdded), but `SessionReferenced` now propagates the
+        // same root (no RootAdded), but `SessionScopeChanged` now propagates the
         // scope to tax_edges — so the second session sees the edge it asserted,
         // and the edge is genuinely shared.  Flushing one session then strips
         // only its scope (the SessionRetracted slow path), leaving the other.
@@ -1330,6 +1480,50 @@ mod tests {
     }
 
     #[test]
+    fn flushing_a_tell_that_restated_an_axiom_leaves_nothing_behind() {
+        let mut kb = KnowledgeBase::new();
+        let root_count = |kb: &KnowledgeBase, kif: &str| {
+            let syn = &kb.layer.semantic.syntactic;
+            syn.root_sids()
+                .into_iter()
+                .filter(|&sid| crate::syntactic::display::sentence_to_plain_kif(sid, syn) == kif)
+                .count()
+        };
+        load_file(
+            &mut kb,
+            "A.kif",
+            "(married brian amy)\n(sister susan steve)",
+        );
+        kb.tell("(married brian amy)", "t");
+        kb.flush_session("t");
+        // Demoting the axiom leaves nothing that still holds it.
+        kb.reload_kif("(sister susan steve)", &PathBuf::from("A.kif"), "A.kif");
+        kb.commit("A.kif");
+        assert_eq!(root_count(&kb, "(married brian amy)"), 0);
+
+        // An unpromoted file restating an axiom keeps none of its own
+        // formulas through a flush; the axiom stays.
+        load_file(&mut kb, "C.kif", "(married brian amy)");
+        assert!(
+            kb.load(
+                SourceFile::kif(
+                    PathBuf::from("D.kif"),
+                    "(married brian amy)\n(cousin ann bob)".into()
+                ),
+                "D.kif"
+            )
+            .ok
+        );
+        kb.flush_session("D.kif");
+        assert_eq!(root_count(&kb, "(cousin ann bob)"), 0);
+        assert_eq!(root_count(&kb, "(married brian amy)"), 1);
+
+        // A promoted file's own flush keeps what it promoted.
+        kb.flush_session("C.kif");
+        assert_eq!(root_count(&kb, "(married brian amy)"), 1);
+    }
+
+    #[test]
     fn re_asserting_a_base_axiom_does_not_activate_the_session() {
         // Re-asserting a now-global axiom in a session must NOT add a redundant
         // overlay: the session sees it through Base, and stays overlay-inactive
@@ -1443,7 +1637,6 @@ mod tests {
         // Validating a session reasons in that session's scope, so a
         // relation declared only transiently in the session is recognised — while
         // global validation (the default) still flags its use as HeadNotRelation.
-        use crate::layer::Layer;
         use crate::semantics::types::Scope;
         use crate::syntactic::caches::session::session_id;
 
@@ -1487,13 +1680,6 @@ mod tests {
             "Base never saw the declaration → HeadNotRelation; got {:?}",
             global.iter().map(|e| e.code()).collect::<Vec<_>>()
         );
-
-        // The ValidateSession event cascades through the reactive graph cleanly.
-        let _ = kb
-            .layer
-            .cascade(vec![crate::cache::events::Event::ValidateSession {
-                session: "session_a".to_string(),
-            }]);
     }
 
     #[test]
@@ -1823,8 +2009,8 @@ mod tests {
 
     #[test]
     fn session_referenced_revives_a_cached_empty_domain() {
-        // The correctness gap the SessionReferenced wiring closes: a dedup
-        // re-assert fires `SessionReferenced` (NOT `RelationAdded`), so a
+        // The correctness gap the SessionScopeChanged wiring closes: a dedup
+        // re-assert fires `SessionScopeChanged` (NOT `RelationAdded`), so a
         // previously-cached "empty" domain verdict for the newly-referencing
         // session must be targeted-invalidated.
         use crate::semantics::types::{RelationDomain, Scope};
@@ -1843,7 +2029,7 @@ mod tests {
             "B has not referenced the domain axiom yet → empty"
         );
 
-        // B re-asserts the identical axiom: dedup → SessionReferenced, which must
+        // B re-asserts the identical axiom: dedup -> SessionScopeChanged, which must
         // drop B's stale empty entry (targeted, only B's scope for `mother`).
         kb.tell("(domain mother 1 Mother)", "session_b");
 

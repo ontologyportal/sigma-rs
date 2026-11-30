@@ -752,10 +752,12 @@ export class Session {
   /** The underlying raw wasm Session binding. */
   readonly kb: WasmSession;
   configure(config: Config): this;
-  /** `{ promote: false }` ingests only (search/man pages work); call `promote` later. */
+  /** `{ promote: false }` ingests only (search/man pages work); call `promoteAll` later. */
   ingest(source: Source, opts?: { promote?: boolean }): Promise<LoadReport>;
   /** Promote an ingested source (by tag) into the axiom base. Native backend only. */
   promote(tag: string): string[];
+  /** Promote ingested sources (by tag) in one step, which validates the KB once. Returns error strings. */
+  promoteAll(tags: string[]): string[];
   /** Freeze the whole KB (promoted axioms included) to a portable byte buffer. Native backend only. */
   snapshot(): Uint8Array<ArrayBuffer>;
   /** Thaw a KB frozen by {@link Session.snapshot}, replacing this session in place. Native backend only. */

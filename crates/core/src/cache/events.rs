@@ -58,14 +58,21 @@ pub(crate) enum Event {
     },
     /// `session` newly references an *already-present* formula `node`.  The
     /// sentence-store reactor resolves the fingerprint to its root sids, records
-    /// the new session membership, and surfaces `SessionReferenced` so
+    /// the new session membership, and surfaces `SessionScopeChanged` so
     /// scope-bearing indices learn the new scope.
     FormulaReferenced { node: u64, session: Arc<String> },
-    /// Source occurrence membership changed for a formula fingerprint.
+    /// `session` no longer references formula `node` through any of its
+    /// sources, though another source still does, so the formula stays.  The
+    /// sentence-store reactor drops the session's membership of the roots it
+    /// produced and surfaces `SessionScopeChanged`.
+    FormulaDereferenced { node: u64, session: Arc<String> },
+    /// Source occurrence membership changed for formula fingerprints; `sids`
+    /// are the roots they produce that the store already held.  A brand-new
+    /// formula's roots are not among them: its `FormulaAdded` names it.
     ///
     /// Consumers that inspect source provenance rather than normalized
     /// sentence content use this to invalidate derived views.
-    SourceReferencesChanged,
+    SourceReferencesChanged { sids: Vec<SentenceId> },
     /// Formulas a file reconcile carried over **unchanged** (their fingerprint was
     /// present in both the prior and the new parse).  Informational: the router
     /// collects it into `emitted` so `reload_kif` can report the retained count.
@@ -81,13 +88,14 @@ pub(crate) enum Event {
     /// Axiomatic sessions cannot be retracted wholesale (individual axioms still
     /// retract via `RootRemoved`).
     SessionRetracted { session: String },
-    /// `session` newly references already-interned root sentences `sids` into a
-    /// session that did not previously own them.  Scope-bearing indices that
-    /// snapshot a sentence's session set at add-time (`tax_edges`) use this to
-    /// extend that snapshot; live-reading consumers (`inferred_class`) use it to
-    /// invalidate the session's stale entries.  Carries no semantics for sids
-    /// that aren't taxonomy edges — consumers filter.
-    SessionReferenced {
+    /// `session`'s membership of already-interned root sentences `sids`
+    /// changed while the sentences stay: it newly references them, or it no
+    /// longer does though another source still holds them.  Scope-bearing
+    /// indices that snapshot a sentence's session set (`tax_edges`) re-derive
+    /// it; live-reading consumers (`inferred_class`) use it to invalidate the
+    /// session's stale entries.  Carries no semantics for sids that aren't
+    /// taxonomy edges -- consumers filter.
+    SessionScopeChanged {
         session: String,
         sids: Vec<SentenceId>,
     },
@@ -110,6 +118,11 @@ pub(crate) enum Event {
     },
     /// A session's sentences became axioms. Consumed by `axiom_index`, `sine`.
     AxiomsPromoted { sids: Vec<SentenceId> },
+    /// Sentences that stopped being axioms: removed outright (their
+    /// `RootRemoved` carries the bodies the store no longer has) or demoted
+    /// while another source keeps them as session content.  The counterpart
+    /// of `AxiomsPromoted`.
+    AxiomsRetracted { sids: Vec<SentenceId> },
 
     // ---- syntactic (Phase-1 transitional; superseded by Tier 0/1 above) ----
     /// A parsed root node was admitted (id already minted).
@@ -163,23 +176,14 @@ pub(crate) enum Event {
     NumericSortAdded(SymbolId),
 
     // ---- validation (user-triggered) ----
-    // parked: the validate cache subscribes and tests cascade these, but the
-    // production trigger API doesn't exist yet — validation currently flows
-    // through `validate_sentence`/`validator_scoped` directly.
-    /// Validate *every* root sentence: the `semantic::validation` cache runs the
-    /// semantic validator over each root and memoises the result.
-    #[allow(dead_code)]
+    /// Validate every root sentence the `semantic::validate` cache holds no
+    /// result for, so the whole base KB's findings are current.  Promotion
+    /// seeds it.
     ValidateKB,
     /// Validate a single sentence and memoise its result in the
-    /// `semantic::validation` cache.
-    #[allow(dead_code)]
+    /// `semantic::validate` cache.
+    #[allow(dead_code)] // parked: only tests cascade it
     ValidateSentence { sid: SentenceId },
-    /// Validate every sentence belonging to `session`, reasoning in that
-    /// session's scope (`Base` ∪ the session's transient overlay) rather than
-    /// globally — so a session's own transient taxonomy/type declarations are
-    /// visible to the validator.  `ValidateKB` / `ValidateSentence` stay global.
-    #[allow(dead_code)] // parked: see `ValidateKB`
-    ValidateSession { session: String },
 
     /// A consistency audit (or an import) established a contradiction among
     /// the finding's cited axioms.
@@ -209,6 +213,8 @@ pub(crate) enum EventKind {
     FormulaRemoved,
     /// A session newly references an already-present formula (cross-session dedup).
     FormulaReferenced,
+    /// A session stopped referencing a formula another source still holds.
+    FormulaDereferenced,
     /// Source occurrence membership changed for a formula fingerprint.
     SourceReferencesChanged,
     /// Formulas carried over unchanged by a file reconcile (informational tally).
@@ -220,11 +226,13 @@ pub(crate) enum EventKind {
     /// A non-axiomatic session is retracted wholesale.
     SessionRetracted,
     /// A session newly references already-interned roots (dedup re-assert).
-    SessionReferenced,
+    SessionScopeChanged,
     /// The sentence store changed (sentences and symbols added/removed/touched).
     SentencesChanged,
     /// A session's sentences became axioms.
     AxiomsPromoted,
+    /// Sentences stopped being axioms.
+    AxiomsRetracted,
     /// A parsed root node was admitted.
     RootAdded,
     /// A root was retracted.
@@ -255,8 +263,6 @@ pub(crate) enum EventKind {
     ValidateKB,
     /// Validate a single sentence.
     ValidateSentence,
-    /// Validate every sentence in a session's scope.
-    ValidateSession,
     /// A consistency audit or an import established a contradiction.
     #[cfg_attr(
         not(any(feature = "external-prover", feature = "native-prover")),
@@ -274,15 +280,17 @@ impl Event {
             Event::SourceAdded { .. } => EventKind::SourceAdded,
             Event::FormulaAdded { .. } => EventKind::FormulaAdded,
             Event::FormulaReferenced { .. } => EventKind::FormulaReferenced,
-            Event::SourceReferencesChanged => EventKind::SourceReferencesChanged,
+            Event::FormulaDereferenced { .. } => EventKind::FormulaDereferenced,
+            Event::SourceReferencesChanged { .. } => EventKind::SourceReferencesChanged,
             Event::FormulasUnchanged { .. } => EventKind::FormulasUnchanged,
             Event::FormulasRecycled { .. } => EventKind::FormulasRecycled,
             Event::FormulaRemoved { .. } => EventKind::FormulaRemoved,
             Event::SessionAxiomatized { .. } => EventKind::SessionAxiomatized,
             Event::SessionRetracted { .. } => EventKind::SessionRetracted,
-            Event::SessionReferenced { .. } => EventKind::SessionReferenced,
+            Event::SessionScopeChanged { .. } => EventKind::SessionScopeChanged,
             Event::SentencesChanged { .. } => EventKind::SentencesChanged,
             Event::AxiomsPromoted { .. } => EventKind::AxiomsPromoted,
+            Event::AxiomsRetracted { .. } => EventKind::AxiomsRetracted,
             Event::RootAdded { .. } => EventKind::RootAdded,
             Event::RootRemoved { .. } => EventKind::RootRemoved,
             Event::RelationAdded { .. } => EventKind::RelationAdded,
@@ -296,7 +304,6 @@ impl Event {
             Event::ImplicationsAdded => EventKind::ImplicationsAdded,
             Event::ValidateKB => EventKind::ValidateKB,
             Event::ValidateSentence { .. } => EventKind::ValidateSentence,
-            Event::ValidateSession { .. } => EventKind::ValidateSession,
             #[cfg(any(feature = "external-prover", feature = "native-prover"))]
             Event::ContradictionFound { .. } => EventKind::ContradictionFound,
             Event::Diagnostic(_) => EventKind::Diagnostic,
@@ -528,13 +535,7 @@ pub(crate) fn kb_reactor_graph() -> Vec<ReactorDecl> {
         },
         ReactorDecl {
             name: "semantic::validate",
-            consumes: &[
-                ValidateKB,
-                ValidateSentence,
-                ValidateSession,
-                RootAdded,
-                RootRemoved,
-            ],
+            consumes: &[ValidateKB, ValidateSentence, RootAdded, RootRemoved],
             produces: &[],
             reads: &[],
         },

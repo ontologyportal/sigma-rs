@@ -193,6 +193,7 @@ impl EagerMapBehavior for SentenceCache {
             EventKind::FormulaAdded,
             EventKind::FormulaRemoved,
             EventKind::FormulaReferenced,
+            EventKind::FormulaDereferenced,
         ]
     }
 
@@ -201,7 +202,7 @@ impl EagerMapBehavior for SentenceCache {
             EventKind::RootAdded,
             EventKind::RootRemoved,
             EventKind::SentencesChanged,
-            EventKind::SessionReferenced,
+            EventKind::SessionScopeChanged,
         ]
     }
 
@@ -260,7 +261,7 @@ impl EagerMapBehavior for SentenceCache {
                 // Re-assert into a session that didn't own these roots: no
                 // `RootAdded` fired, so notify scope-bearing indices directly.
                 if !scope_sids.is_empty() {
-                    out.push(Event::SessionReferenced {
+                    out.push(Event::SessionScopeChanged {
                         session: session.to_string(),
                         sids: scope_sids,
                     });
@@ -309,7 +310,31 @@ impl EagerMapBehavior for SentenceCache {
                     }
                 }
                 if !scope_sids.is_empty() {
-                    out.push(Event::SessionReferenced {
+                    out.push(Event::SessionScopeChanged {
+                        session: session.to_string(),
+                        sids: scope_sids,
+                    });
+                }
+            } else if let Event::FormulaDereferenced {
+                node: hash,
+                session,
+            } = event
+            {
+                // The session's sources no longer hold this fingerprint; its
+                // roots leave the session unless another fingerprint of the
+                // session still produces them.
+                let mut scope_sids: Vec<SentenceId> = Vec::new();
+                for sid in parent.roots_of_fingerprint(*hash) {
+                    let held = parent
+                        .fingerprints_producing(sid)
+                        .into_iter()
+                        .any(|fp| fp != *hash && parent.session_references(session, fp));
+                    if !held && parent.sessions.unregister(session, sid) {
+                        scope_sids.push(sid);
+                    }
+                }
+                if !scope_sids.is_empty() {
+                    out.push(Event::SessionScopeChanged {
                         session: session.to_string(),
                         sids: scope_sids,
                     });
@@ -390,12 +415,9 @@ impl SyntacticLayer {
         let mut best: std::collections::HashMap<SentenceId, (u64, crate::parse::Span)> =
             std::collections::HashMap::new();
         for (fp, sids) in self.sentences.side().forward.snapshot() {
-            let Some(sp) = self.source_formula_span(fp) else {
+            let Some(sp) = self.located_span(fp) else {
                 continue;
             };
-            if sp.is_synthetic() {
-                continue;
-            }
             for &sid in sids.iter() {
                 match best.entry(sid) {
                     std::collections::hash_map::Entry::Occupied(mut o) => {
@@ -410,6 +432,19 @@ impl SyntacticLayer {
             }
         }
         best.into_iter().map(|(sid, (_, sp))| (sid, sp)).collect()
+    }
+
+    /// Whether `sid` has a place in a source: an entry of
+    /// [`source_span_index`](Self::source_span_index).
+    pub(crate) fn is_located(&self, sid: SentenceId) -> bool {
+        self.fingerprints_producing(sid)
+            .into_iter()
+            .any(|fp| self.located_span(fp).is_some())
+    }
+
+    /// Where source fingerprint `fp` was read, unless it was synthesized.
+    fn located_span(&self, fp: u64) -> Option<crate::parse::Span> {
+        self.source_formula_span(fp).filter(|sp| !sp.is_synthetic())
     }
 
     /// The source fingerprints that produced `sid` (the `backward` map).

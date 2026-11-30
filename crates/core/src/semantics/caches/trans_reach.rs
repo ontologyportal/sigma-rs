@@ -66,7 +66,7 @@ impl CacheBehavior for TransReach {
             EventKind::RelationAdded,
             EventKind::RelationRemoved,
             EventKind::TaxonomyChanged,
-            EventKind::SessionReferenced,
+            EventKind::SessionScopeChanged,
             EventKind::SessionRetracted,
         ]
     }
@@ -95,7 +95,7 @@ impl CacheBehavior for TransReach {
                 Event::RelationAdded { .. }
                     | Event::RelationRemoved { .. }
                     | Event::TaxonomyChanged { .. }
-                    | Event::SessionReferenced { .. }
+                    | Event::SessionScopeChanged { .. }
                     | Event::SessionRetracted { .. }
             )
         }) {

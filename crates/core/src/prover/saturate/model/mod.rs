@@ -40,7 +40,7 @@ use crate::syntactic::SyntacticLayer;
 /// partitioned into stratifiable clusters, plus the monotone (negation-free)
 /// fragment.  Cached for the KB's life and rebuilt on edit; **no model is
 /// evaluated here** (materialization is the demand-driven Level-2 step).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct ModelProgram {
     /// Extracted Horn rules + role-schema rules for DIRECTLY-declared roles.
     pub program: Program,
@@ -1054,7 +1054,7 @@ impl ModelProgram {
 /// One relation is counted under exactly one reason, checked in the order
 /// role → skipped-head → unstratifiable, with the body-chain fixpoint
 /// shrink counted last.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CertBlocked {
     /// (a) the relation heads a root the extractor skipped (its definition
     /// escapes the program) — or a skipped predicate-variable root poisoned
@@ -1245,28 +1245,28 @@ pub(crate) type Tuple = Vec<SymbolId>;
 pub(crate) type Model = HashMap<Pred, HashSet<Tuple>>;
 
 /// A rule term: a logical variable (by small index, rule-local) or a constant.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum DTerm {
     Var(u32),
     Const(SymbolId),
 }
 
 /// An atom: a predicate applied to argument terms.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Atom {
     pub pred: Pred,
     pub args: Vec<DTerm>,
 }
 
 /// A body literal: an atom with a polarity.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Literal {
     pub atom: Atom,
     pub negated: bool,
 }
 
 /// A safe, range-restricted rule `head :- body` (body is a conjunction).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Rule {
     pub head: Atom,
     pub body: Vec<Literal>,
@@ -1279,7 +1279,7 @@ pub(crate) struct Rule {
 }
 
 /// A Datalog(¬) program: intensional rules + extensional ground facts.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Program {
     pub rules: Vec<Rule>,
     pub edb: HashMap<Pred, HashSet<Tuple>>,

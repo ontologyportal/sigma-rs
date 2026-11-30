@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 
 /// A TH0 sort: `$i`, `$o`, or a (right-associated, curried) arrow.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HoSort {
     /// The individual sort `$i`.
     I,
@@ -60,7 +60,7 @@ impl HoSort {
 }
 
 /// A declared THF constant: `thf(<name>_tp, type, <name>: <sort>).`
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ThfConst {
     pub name: String,
     pub sort: HoSort,
@@ -68,7 +68,7 @@ pub struct ThfConst {
 
 /// The unified THF expression.  Formulas are expressions at `$o`; terms at
 /// `$i` (or arrows).  Each variant is one THF construct — emission is 1-to-1.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ThfExpr {
     /// A named constant (`s__part`, `s__Bill`, `s__part__m`, `n__42`).
     Const(String),

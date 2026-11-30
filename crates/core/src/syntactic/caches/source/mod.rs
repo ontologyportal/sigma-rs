@@ -91,6 +91,7 @@ fn dedup_parse(parsed: Vec<(u64, AstNode, Span)>) -> DedupedParse {
 /// The two halves are also usable apart: a source ingested in batches runs
 /// [`add_formulas`] per batch and [`finish_source`] once at the end.
 fn apply_source(
+    parent: &SyntacticLayer,
     store: &EntryCache<u64, SourceFormula>,
     side: &SourceSide,
     file_key: &str,
@@ -114,13 +115,13 @@ fn apply_source(
         current_hashes,
         protect,
     );
-    let references_changed = finished.references_changed || !added.new_refs.is_empty();
     let mut evs = added.events;
     evs.extend(finished.events);
     evs.extend(closing_events(
+        parent,
         added.retained,
         finished.deferred,
-        references_changed,
+        added.new_refs.into_iter().chain(finished.retracted),
     ));
     evs
 }
@@ -159,6 +160,7 @@ fn drop_seen_in_earlier_batches(
 /// [`finish_batched`]; what the batch newly references is noted as pending so
 /// an interrupted ingest can be undone.
 fn add_batch(
+    parent: &SyntacticLayer,
     store: &EntryCache<u64, SourceFormula>,
     side: &SourceSide,
     file_key: &str,
@@ -178,12 +180,12 @@ fn add_batch(
             .or_default()
             .extend(added.new_refs.iter().copied());
     }
-    let references_changed = !added.new_refs.is_empty();
     let mut evs = added.events;
     evs.extend(closing_events(
+        parent,
         added.retained,
         Vec::new(),
-        references_changed,
+        added.new_refs,
     ));
     evs
 }
@@ -191,6 +193,7 @@ fn add_batch(
 /// Close a batched ingest of `file_key`: its new contents are everything the
 /// batches carried.
 fn finish_batched(
+    parent: &SyntacticLayer,
     store: &EntryCache<u64, SourceFormula>,
     side: &SourceSide,
     file_key: &str,
@@ -206,15 +209,24 @@ fn finish_batched(
     side.pending.remove(file_key);
     let mut evs = finished.events;
     evs.extend(closing_events(
+        parent,
         Vec::new(),
         finished.deferred,
-        finished.references_changed,
+        finished.retracted,
     ));
     evs
 }
 
-/// The batched tallies that close a reconcile step.
-fn closing_events(retained: Vec<u64>, deferred: Vec<u64>, references_changed: bool) -> Vec<Event> {
+/// The batched tallies that close a reconcile step.  `references` are the
+/// fingerprints whose source occurrences changed, resolved to their roots
+/// while the sentence store still maps them: a retracted formula's are gone
+/// once the store reacts, and a brand-new one's are not there yet.
+fn closing_events(
+    parent: &SyntacticLayer,
+    retained: Vec<u64>,
+    deferred: Vec<u64>,
+    references: impl IntoIterator<Item = u64>,
+) -> Vec<Event> {
     let mut evs = Vec::new();
     if !retained.is_empty() {
         evs.push(Event::FormulasUnchanged { nodes: retained });
@@ -222,8 +234,14 @@ fn closing_events(retained: Vec<u64>, deferred: Vec<u64>, references_changed: bo
     if !deferred.is_empty() {
         evs.push(Event::FormulasRecycled { nodes: deferred });
     }
-    if references_changed {
-        evs.push(Event::SourceReferencesChanged);
+    let mut references = references.into_iter().peekable();
+    if references.peek().is_some() {
+        let mut sids: Vec<crate::SentenceId> = references
+            .flat_map(|fp| parent.roots_of_fingerprint(fp))
+            .collect();
+        sids.sort_unstable();
+        sids.dedup();
+        evs.push(Event::SourceReferencesChanged { sids });
     }
     evs
 }
@@ -234,8 +252,8 @@ struct Finished {
     events: Vec<Event>,
     /// Fingerprints whose removal was deferred into the recycle bin.
     deferred: Vec<u64>,
-    /// Whether any reference was retracted.
-    references_changed: bool,
+    /// Fingerprints that lost one of their references.
+    retracted: Vec<u64>,
 }
 
 /// What [`add_formulas`] did with one parse.
@@ -383,7 +401,7 @@ fn finish_source(
     protect: &HashSet<u64>,
 ) -> Finished {
     let mut evs = Vec::new();
-    let mut references_changed = false;
+    let mut retracted = Vec::new();
 
     // Formulas this file dropped: retract this file's span, and emit
     // FormulaRemoved ONLY when the last reference is gone.
@@ -399,11 +417,17 @@ fn finish_source(
         }
         let now_empty = match side.retract_span(file_key, hash) {
             Some(now_empty) => {
-                references_changed = true;
+                retracted.push(hash);
                 now_empty
             }
             None => false,
         };
+        if !now_empty && !side.session_references(session, hash) {
+            evs.push(Event::FormulaDereferenced {
+                node: hash,
+                session: session.clone(),
+            });
+        }
         if now_empty {
             let ast = store
                 .get(&hash)
@@ -429,7 +453,7 @@ fn finish_source(
     Finished {
         events: evs,
         deferred,
-        references_changed,
+        retracted,
     }
 }
 
@@ -555,7 +579,7 @@ impl EagerMapBehavior for SourceCache {
                             side.set_origin(&file_key, file.origin.clone());
                         }
                         if *part == SourcePart::Finish {
-                            return Some(finish_batched(store, side, &file_key, session));
+                            return Some(finish_batched(parent, store, side, &file_key, session));
                         }
                         let mut out = Vec::new();
                         let nodes: Vec<AstNode> = if file.prebuilt.is_none() {
@@ -635,9 +659,9 @@ impl EagerMapBehavior for SourceCache {
                             text: &text,
                         };
                         let follow_on = if *part == SourcePart::Batch {
-                            add_batch(store, side, &file_key, &session, parse)
+                            add_batch(parent, store, side, &file_key, &session, parse)
                         } else {
-                            apply_source(store, side, &file_key, &session, parse, &protect)
+                            apply_source(parent, store, side, &file_key, &session, parse, &protect)
                         };
 
                         // -- Negative overlay (session tombstones), scoped to this
@@ -705,20 +729,19 @@ impl SyntacticLayer {
             })
     }
 
-    /// Whether `source_key` currently contributes any *axiom* (promoted) root —
-    /// used by `flush_session` to leave a source intact when flushing would
-    /// otherwise retract a promoted sentence (axioms survive session flush).
-    pub(crate) fn source_produces_axiom(&self, source_key: &str) -> bool {
-        for fp in self.source.side().fingerprints_of(source_key) {
-            if self
-                .roots_of_fingerprint(fp)
-                .iter()
-                .any(|sid| self.sessions.is_axiom(*sid))
-            {
-                return true;
-            }
-        }
-        false
+    /// True if `session` promoted a root sentence `source_key` produces.
+    ///
+    /// Used by session flush so a source whose session committed knowledge
+    /// from it is not reconciled away.  A source that only restates an axiom
+    /// some other session promoted is flushed: the axiom lives on through its
+    /// own source.
+    pub(crate) fn source_promoted_by(&self, source_key: &str, session: &str) -> bool {
+        self.source
+            .side()
+            .fingerprints_of(source_key)
+            .into_iter()
+            .flat_map(|fp| self.roots_of_fingerprint(fp))
+            .any(|sid| self.sessions.promoted_by(sid, session))
     }
 
     /// A fresh, unique source key (`__{kind}(N)__`): `inline` for a `tell`,
@@ -843,6 +866,11 @@ impl SyntacticLayer {
     pub(crate) fn source_span_of(&self, sid: crate::SentenceId) -> Option<Span> {
         let fp = self.fingerprints_producing(sid).into_iter().next()?;
         self.source_formula_span(fp)
+    }
+
+    /// Whether a source of `session` references fingerprint `fp`.
+    pub(crate) fn session_references(&self, session: &str, fp: u64) -> bool {
+        self.source.side().session_references(session, fp)
     }
 
     /// Every real source occurrence of root `sid`, ordered by file and source

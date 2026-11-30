@@ -3,7 +3,7 @@ use thiserror::Error;
 use super::Sort;
 use crate::{Diagnostic, Severity, Span, SymbolId, ToDiagnostic};
 
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone, Error, serde::Serialize, serde::Deserialize)]
 pub enum TranslationError {
     /// A symbol belongs to multiple classes whose TFF sorts are not all the
     /// same (e.g. one class maps to `$int` and another to `$real`).

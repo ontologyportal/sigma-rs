@@ -75,6 +75,23 @@ impl Session {
         serde_wasm_bindgen::to_value(&errors).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Promote previously-ingested sources (by tag) into the axiom base in one
+    /// step, which also validates the base KB, so its findings
+    /// ([`validate`](Session::validate)) are current afterwards. Returns error
+    /// strings ([] on success).
+    #[wasm_bindgen(js_name = promoteAll)]
+    pub fn promote_all(&mut self, file_tags: Vec<String>) -> Result<JsValue, JsValue> {
+        let mut session_guard = self.session.write().expect("kb lock not poisoned");
+        let tags: Vec<&str> = file_tags.iter().map(String::as_str).collect();
+        let errors: Vec<String> = session_guard
+            .kb_mut()
+            .promote_sessions(&tags)
+            .into_iter()
+            .map(|e| format!("promote failed: {e:?}"))
+            .collect();
+        serde_wasm_bindgen::to_value(&errors).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Remove assertions for a specific session only.
     #[wasm_bindgen(js_name = flushSession)]
     pub fn flush_session(&mut self, session: &str) {

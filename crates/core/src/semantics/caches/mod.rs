@@ -35,6 +35,7 @@ pub(crate) mod transitive_relations;
 pub(crate) mod defining_sentences;
 pub(crate) mod doc_coverage;
 pub(crate) mod documentation;
+pub(crate) mod kb_stats;
 
 // Type inference
 pub(crate) mod inferred_class;

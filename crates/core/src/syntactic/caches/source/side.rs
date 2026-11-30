@@ -79,6 +79,16 @@ impl SourceSide {
             .unwrap_or_default()
     }
 
+    /// Whether a source of `session` references fingerprint `fp`.
+    pub(crate) fn session_references(&self, session: &str, fp: u64) -> bool {
+        let Some(sources) = self.session_sources.get(session) else {
+            return false;
+        };
+        self.references
+            .get(&fp)
+            .is_some_and(|refs| refs.iter().any(|sp| sources.contains(&*sp.file)))
+    }
+
     /// A copy of the set of fingerprints a source currently contributes.
     pub(super) fn membership_of(&self, source_key: &str) -> HashSet<u64> {
         self.file_hashes

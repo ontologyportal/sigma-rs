@@ -60,6 +60,7 @@ impl EagerMapBehavior for SineCache {
     fn consumes(&self) -> &'static [EventKind] {
         &[
             EventKind::AxiomsPromoted,
+            EventKind::AxiomsRetracted,
             EventKind::RootRemoved,
             EventKind::TransitiveRelationsChanged,
         ]
@@ -123,6 +124,11 @@ impl EagerMapBehavior for SineCache {
                     }
                 }
                 Event::RootRemoved { sid, .. } => idx.remove_axiom(*sid),
+                Event::AxiomsRetracted { sids } => {
+                    for &sid in sids {
+                        idx.remove_axiom(sid);
+                    }
+                }
                 _ => {}
             }
         }

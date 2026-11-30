@@ -15,7 +15,7 @@
 
 use sigmakee_rs_core::{
     Diagnostic, KnowledgeBase, ManKind, ManPage, SearchHit, TopLayer, DEFAULT_LANGUAGE,
-    HIGHER_ORDER_CATEGORIES, NATURAL_LANGUAGE_CLASS,
+    NATURAL_LANGUAGE_CLASS,
 };
 
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]
@@ -1018,9 +1018,8 @@ pub struct HigherOrderCategoryView {
     pub rules: usize,
 }
 
-/// Summary counts describing the loaded KB, for an overview page.  The
-/// vocabulary/coverage fields come from `KnowledgeBase::vocab_stats`;
-/// `documented`/`labeled` divide by `symbols` for a coverage percentage.
+/// Summary counts of the promoted axioms, for an overview page (see
+/// `KnowledgeBase::kb_stats`); `documented`/`labeled` divide by `symbols` for a coverage percentage.
 /// `rules_first_order` + `rules_higher_order` always sum to `rules` -- a
 /// rule is higher-order when a formula (a relation/operator/predicate-
 /// variable application) occurs anywhere as an argument in its tree; see
@@ -1683,99 +1682,44 @@ impl<L: TopLayer> Session<L> {
         }
     }
 
-    /// Summary counts describing the loaded KB (see [`KbStatsView`]).
-    ///
-    /// `symbols` counts ontology terms a reader would recognise: KIF
-    /// variables (`?x` / `@row`), the store's scope-qualified variable
-    /// symbols, and CNF skolem constants are excluded.  Internal scratch
-    /// sessions (files starting `"__"`) are not constituents and are excluded
-    /// from every count.  `rules` are axioms whose top-level connective is
-    /// `=>` or `<=>`.
+    /// Summary counts of the promoted axioms (see [`KbStatsView`]): session
+    /// content and unpromoted files are not counted.  Read from a cache the
+    /// KB keeps up to date and stores, so it costs nothing to ask again.
     pub fn stats_view(&self) -> KbStatsView {
-        use sigmakee_rs_core::{Element, OpKind};
-        let kb = &self.kb;
-
-        let symbols = kb
-            .iter_symbols()
-            .filter(|(_, name)| !name.starts_with('?') && !name.starts_with('@'))
-            .filter(|(_, name)| !kb.symbol_is_variable(name))
-            .filter(|(_, name)| !kb.symbol_is_skolem(name))
-            .count();
-
-        let files: Vec<String> = kb
-            .iter_files()
-            .into_iter()
-            .filter(|f| !f.starts_with("__"))
-            .collect();
-
-        let mut axioms = 0usize;
-        let mut rules = 0usize;
-        let mut rules_higher_order = 0usize;
-        let mut rules_higher_order_categories: Vec<HigherOrderCategoryView> =
-            HIGHER_ORDER_CATEGORIES
-                .iter()
-                .map(|(category, _)| HigherOrderCategoryView {
-                    category: (*category).to_string(),
-                    rules: 0,
-                })
-                .collect();
-        let mut rules_higher_order_other = 0usize;
-        for f in &files {
-            for sid in kb.file_roots(f) {
-                axioms += 1;
-                if let Some(sent) = kb.sentence(sid) {
-                    if matches!(
-                        sent.elements.first(),
-                        Some(Element::Op(OpKind::Implies | OpKind::Iff))
-                    ) {
-                        rules += 1;
-                        if kb.is_higher_order(sid) {
-                            rules_higher_order += 1;
-                            let cats = kb.higher_order_categories(sid);
-                            if cats.is_empty() {
-                                rules_higher_order_other += 1;
-                            }
-                            for view in rules_higher_order_categories
-                                .iter_mut()
-                                .filter(|v| cats.contains(&v.category.as_str()))
-                            {
-                                view.rules += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let rules_first_order = rules - rules_higher_order;
-
-        let doc_langs = |v: Vec<(String, usize)>| -> Vec<DocLangView> {
-            v.into_iter()
+        let s = self.kb.kb_stats();
+        let languages = |v: &[(String, usize)]| -> Vec<DocLangView> {
+            v.iter()
                 .map(|(language, documented)| DocLangView {
-                    language,
-                    documented,
+                    language: language.clone(),
+                    documented: *documented,
                 })
                 .collect()
         };
-
-        let v = kb.vocab_stats();
         KbStatsView {
-            files: files.len(),
-            symbols,
-            axioms,
-            rules,
-            rules_first_order,
-            rules_higher_order,
-            rules_higher_order_categories,
-            rules_higher_order_other,
-            classes: v.classes,
-            instances: v.instances,
-            relations: v.relations,
-            predicates: v.predicates,
-            functions: v.functions,
-            documented: v.documented,
-            labeled: v.labeled,
-            doc_languages: doc_langs(v.doc_languages),
-            term_languages: doc_langs(v.term_languages),
+            files: s.files,
+            symbols: s.symbols,
+            axioms: s.axioms,
+            rules: s.rules,
+            rules_first_order: s.rules - s.rules_higher_order,
+            rules_higher_order: s.rules_higher_order,
+            rules_higher_order_categories: s
+                .rules_higher_order_categories
+                .iter()
+                .map(|(category, rules)| HigherOrderCategoryView {
+                    category: category.clone(),
+                    rules: *rules,
+                })
+                .collect(),
+            rules_higher_order_other: s.rules_higher_order_other,
+            classes: s.classes,
+            instances: s.instances,
+            relations: s.relations,
+            predicates: s.predicates,
+            functions: s.functions,
+            documented: s.documented,
+            labeled: s.labeled,
+            doc_languages: languages(&s.doc_languages),
+            term_languages: languages(&s.term_languages),
         }
     }
 
