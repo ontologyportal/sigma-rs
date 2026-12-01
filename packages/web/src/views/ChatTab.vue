@@ -77,17 +77,20 @@ function openDiff(row: ChangeRow) {
   diffOpen.value = true;
 }
 
+const kb = useKBStore();
+const define = useChatDefine({ reread: (text) => send(text) });
+
+/** The helper's AI model has been asked and has not answered yet. */
+const waitingForAi = computed(() => !!define.activeAgent.value?.busy.value);
+
 watch(
-  () => [chat.activeId, chat.active.messages.length],
+  () => [chat.activeId, chat.active.messages.length, waitingForAi.value],
   async () => {
     await nextTick();
     log.value?.scrollTo({ top: log.value.scrollHeight });
   },
   { immediate: true },
 );
-
-const kb = useKBStore();
-const define = useChatDefine({ reread: (text) => send(text) });
 
 /** Scroll back up to definition `id`'s card, to look it over. */
 function review(id: string) {
@@ -240,6 +243,10 @@ function useCommand(name: string) {
             <div v-if="m.kind === 'user'" class="bubble">{{ m.text }}</div>
             <ChatReply v-else :message="m" />
           </template>
+          <div v-if="waitingForAi" class="thinking" role="status">
+            <span class="spin" aria-hidden="true"></span>
+            <span>Waiting for the AI…</span>
+          </div>
         </div>
       </div>
 
@@ -434,6 +441,28 @@ function useCommand(name: string) {
   color: var(--bg);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.thinking {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.thinking .spin {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: chat-spin 0.8s linear infinite;
+}
+@keyframes chat-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .empty {
   margin: auto 0;
