@@ -1,0 +1,25 @@
+[build-system]
+requires      = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name            = "sigmakee"
+description     = "Python bindings for sigmakee-rs: parse SUO-KIF into an AST."
+requires-python = ">=3.9"
+license         = { text = "GPL-3.0" }
+dynamic         = ["version"]
+classifiers     = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.maturin]
+python-source = "python"
+module-name   = "sigmakee._native"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -530,8 +530,9 @@ jobs:
         # developed against rather than whichever one the image has.
         run: |
           set -euo pipefail
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install \
-            "ndk;${NDK_VERSION}" "platforms;android-37.0" > /dev/null
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;${NDK_VERSION}" "platforms;android-37.0" \
+            < <(yes 2>/dev/null) > /dev/null
           echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
 
       - uses: dtolnay/rust-toolchain@stable

@@ -1,0 +1,25 @@
+[package]
+name    = "sumo-parser-py"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Python bindings for sigmakee-rs: parse SUO-KIF into an AST."
+
+# The native extension is `sigmakee._native`; `python/sigmakee/` is the
+# pure-Python package that re-exports it (see pyproject.toml).
+[lib]
+name       = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The SDK is this crate's ONLY sigma dependency (same posture as sumo-lsp):
+# anything missing is re-exported from the SDK rather than adding a core dep.
+# `default-features = false` keeps LMDB, the provers, rayon and the remote
+# sources out of the dependency graph -- parsing needs none of them.
+sigmakee-rs-sdk = { path = "../sdk", default-features = false }
+serde.workspace = true
+# pythonize 0.29 requires pyo3 ^0.29.  No `extension-module` feature: maturin
+# >= 1.9.4 sets PYO3_BUILD_EXTENSION_MODULE, so `cargo test` still links libpython.
+pyo3      = { version = "0.29", features = ["abi3-py39"] }
+pythonize = "0.29"

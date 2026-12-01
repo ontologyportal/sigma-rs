@@ -55,6 +55,9 @@ declare const process: {
     readFileSync(path: URL): Uint8Array;
     rmSync(path: URL, options: { recursive: boolean; force: boolean }): void;
   };
+  getBuiltinModule(name: "url"): {
+    fileURLToPath(url: URL): string;
+  };
   getBuiltinModule(name: "crypto"): {
     createHash(algorithm: string): {
       update(bytes: Uint8Array): { digest(encoding: "hex"): string };
@@ -69,8 +72,10 @@ declare const process: {
 const DESKTOP = "desktop";
 
 function nativeEngine(): Plugin {
-  const shim = new URL("./src/worker/native-engine.ts", import.meta.url)
-    .pathname;
+  const shim = process
+    .getBuiltinModule("url")
+    .fileURLToPath(new URL("./src/worker/native-engine.ts", import.meta.url))
+    .replace(/\\/g, "/");
   return {
     name: "sigma-native-engine",
     enforce: "pre",
