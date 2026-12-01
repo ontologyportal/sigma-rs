@@ -1,7 +1,9 @@
 /** Startup: boots the worker, opens OPFS, then either restores the KB from
  *  the OPFS snapshot cache or fetches + ingests every saved constituent --
  *  or, in the desktop app, loads the KB its config.xml names from disk --
- *  driving the LoadingScreen's progress bar until the app is usable. */
+ *  driving the LoadingScreen's progress bar until the app is usable. On the
+ *  desktop app's first run it first waits for the user to choose the
+ *  project (ProjectSetup). */
 
 import { defineStore } from "pinia";
 import { nextTick } from "vue";
@@ -15,10 +17,13 @@ import { useChangesStore } from "./changes";
 import { useContradictionsStore } from "./contradictions";
 import { useLibraryStore } from "./library";
 import { useProjectStore } from "./project";
+import { useAppUpdateStore } from "./appUpdate";
+import { PROJECTS, projectInfo } from "../services/project";
 import { cacheFeatureAssets } from "../services/asset-cache";
 import { nativeFileRoot } from "../services/native-fs";
 
 let recovery: Promise<void> | null = null;
+let finishSetup: (() => void) | null = null;
 
 export const useBootStore = defineStore("boot", {
   state: () => ({
@@ -42,6 +47,8 @@ export const useBootStore = defineStore("boot", {
     opfsRoot: null as FileSystemDirectoryHandle | null,
     /** True while `recoverWorker` replaces a crashed engine. */
     recovering: false,
+    /** True while boot waits for the user to choose the project. */
+    setup: false,
   }),
   actions: {
     progress(msg: string) {
@@ -87,6 +94,23 @@ export const useBootStore = defineStore("boot", {
       return recovery;
     },
 
+    /** On the desktop app's first run, wait until the user has chosen the
+     *  project; otherwise return at once. */
+    async chooseProjectFirst() {
+      if (!PROJECTS) return;
+      const info = await projectInfo().catch(() => null);
+      if (!info?.firstRun) return;
+      this.setup = true;
+      await new Promise<void>((resolve) => (finishSetup = resolve));
+      this.setup = false;
+    },
+
+    /** The user has chosen the project: boot goes on. */
+    projectChosen() {
+      finishSetup?.();
+      finishSetup = null;
+    },
+
     /** Reconcile tracked local changes against upstream in the background.
      *  Not awaited: both steps are no-ops when nothing is tracked, and
      *  neither should hold up a page that is already usable. */
@@ -125,6 +149,7 @@ export const useBootStore = defineStore("boot", {
         await useLibraryStore().recoverSavedRepos();
         // The desktop app's project KB, when its config.xml names one,
         // replaces the saved constituents.
+        await this.chooseProjectFirst();
         const project = useProjectStore();
         const opened = await project.open().catch((e) => {
           console.warn("the project could not be opened:", e);
@@ -182,6 +207,7 @@ export const useBootStore = defineStore("boot", {
         kb.checkForUpdates().catch(() => {
           /* offline or rate-limited: sources keep their last known state */
         });
+        void useAppUpdateStore().start();
         // Once the KB is axiomatized: bring back the recorded contradictions
         // (each re-resolved against the live KB), then look for newly
         // reported ones. Same off-the-critical-path reasoning.

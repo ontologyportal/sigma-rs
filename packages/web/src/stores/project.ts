@@ -7,7 +7,8 @@
  *
  * config.xml's settings -- the native prover section, the default backend
  * and the language -- are the app's at boot, and the app's changes go back
- * to it, creating it where the CLI would when there is none.
+ * to it. With no project (the user chose none) there is no config.xml, and
+ * the settings stay the app's own.
  */
 
 import { defineStore } from "pinia";
@@ -84,7 +85,7 @@ export const useProjectStore = defineStore("project", {
           clearTimeout(timer);
           timer = setTimeout(() => {
             const text = JSON.stringify(now);
-            if (!now.native || text === sent) return;
+            if (!this.info?.config || !now.native || text === sent) return;
             sent = text;
             writeSettings({ backend: now.backend, native: now.native });
           }, SETTINGS_DELAY_MS);
@@ -95,7 +96,7 @@ export const useProjectStore = defineStore("project", {
 
     /** The user picked a language: config.xml's too. */
     saveLanguage(language: string): void {
-      if (PROJECTS) writeSettings({ language });
+      if (PROJECTS && this.info?.config) writeSettings({ language });
     },
 
     /** Write a project file to disk. */

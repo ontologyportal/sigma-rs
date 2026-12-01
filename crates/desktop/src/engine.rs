@@ -135,7 +135,8 @@ impl Engine {
         *self.prover_paths.write().expect("prover paths") = paths;
     }
 
-    fn prover_paths(&self) -> ProverPaths {
+    /// Where the external provers are run from.
+    pub(crate) fn prover_paths(&self) -> ProverPaths {
         self.prover_paths.read().expect("prover paths").clone()
     }
 

@@ -208,7 +208,7 @@ onBeforeUnmount(() => {
         title="Settings"
         aria-label="Settings"
         aria-haspopup="dialog"
-        @click="shell.settingsOpen = true"
+        @click="shell.openSettings()"
       >
         ⚙
       </button>
@@ -290,7 +290,7 @@ onBeforeUnmount(() => {
       <button
         type="button"
         aria-haspopup="dialog"
-        @click="fromSheet(() => (shell.settingsOpen = true))"
+        @click="fromSheet(() => shell.openSettings())"
       >
         <svg width="20" height="20" aria-hidden="true">
           <use href="#icon-settings" />

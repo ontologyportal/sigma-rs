@@ -8,6 +8,8 @@ import {
   type BudgetMode,
 } from "../utils/proverOptions";
 import { STRATEGY_KNOBS, type StrategyKnob } from "../utils/strategyKnobs";
+import { NATIVE_ENGINE } from "../constants";
+import { PROJECTS } from "../services/project";
 import { downloadText, errMsg } from "../utils/format";
 import Disclosure from "./Disclosure.vue";
 import Segmented from "./Segmented.vue";
@@ -34,6 +36,15 @@ onMounted(() => {
   });
 });
 
+/** How a build runs an external prover: the native apps run its program,
+ *  the desktop app from where config.xml says. */
+const external = (name: string, program: string) =>
+  PROJECTS
+    ? `${name}, run from the path in Settings > KB Manager (by default ${program} on the PATH)`
+    : NATIVE_ENGINE
+      ? `${name}, run as ${program} on the PATH`
+      : `${name}, compiled to WebAssembly`;
+
 const backendOptions = [
   {
     value: "native" as const,
@@ -43,9 +54,9 @@ const backendOptions = [
   {
     value: "vampire" as const,
     label: "Vampire",
-    title: "Vampire, compiled to WebAssembly",
+    title: external("Vampire", "vampire"),
   },
-  { value: "e" as const, label: "E", title: "E, compiled to WebAssembly" },
+  { value: "e" as const, label: "E", title: external("E", "eprover") },
 ];
 
 const budgetModes: { value: BudgetMode; label: string }[] = [

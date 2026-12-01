@@ -139,7 +139,11 @@ async function disconnect() {
         ? `GitLab: ${connected.login}`
         : "Connect your GitLab account to access private projects and push changes."
     }}</span>
-    <button type="button" class="btn ghost" @click="shell.settingsOpen = true">
+    <button
+      type="button"
+      class="btn ghost"
+      @click="shell.openSettings('accounts')"
+    >
       {{ connected ? "Manage GitLab in Settings" : "Sign in from Settings" }}
     </button>
   </div>

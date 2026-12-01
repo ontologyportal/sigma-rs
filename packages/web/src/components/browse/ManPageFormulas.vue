@@ -254,10 +254,10 @@ label.ref-filter {
 }
 label.ref-filter select {
   font-size: 12px;
-  padding: 2px 4px;
+  padding: 2px 22px 2px 4px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--bg);
+  background-color: var(--bg);
   color: var(--fg);
   max-width: 320px;
 }

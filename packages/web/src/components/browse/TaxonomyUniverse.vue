@@ -556,12 +556,15 @@ h2 {
 .universe button,
 .universe select,
 .universe input[type="search"] {
-  background: #15243a;
+  background-color: #15243a;
   color: #dce7f7;
   border: 1px solid #32455e;
   border-radius: 6px;
   font: inherit;
   padding: 7px 10px;
+}
+.universe select {
+  padding-right: 26px;
 }
 .universe button {
   cursor: pointer;

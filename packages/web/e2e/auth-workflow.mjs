@@ -36,7 +36,7 @@ const server = await createServer({
           window.auth = auth;
           return () => h('main', { style: 'padding:32px' }, [
             h('button', { class: 'btn', onClick: () => auth.openLoginDialog() }, auth.githubSignedIn ? auth.accountName : 'Sign in'),
-            h('button', { class: 'btn', onClick: () => shell.settingsOpen = true }, 'Settings'),
+            h('button', { class: 'btn', onClick: () => shell.openSettings() }, 'Settings'),
             h(LoginDialog), h(LogoutDialog), h(SettingsDialog)
           ]);
         }}).use(createPinia()).mount('#app');
@@ -138,8 +138,14 @@ try {
     await githubAccount.waitFor();
   }
 
+  /** Settings opens on General; sign-in is under Accounts & AI. */
+  async function openAccounts() {
+    await settingsButton.click();
+    await dialog.getByRole("tab", { name: "Accounts & AI" }).click();
+  }
+
   await connectGithub();
-  await settingsButton.click();
+  await openAccounts();
   const provider = dialog.getByRole("group", {
     name: "Sign in with an external provider",
   });
@@ -180,7 +186,7 @@ try {
 
   await connectGithub();
   await page.setViewportSize({ width: 390, height: 844 });
-  await settingsButton.click();
+  await openAccounts();
   await provider
     .getByRole("button", { name: "Sign out of GitLab", exact: true })
     .click();

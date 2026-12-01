@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from "vue";
+import ProjectSetup from "./ProjectSetup.vue";
 import { useBootStore } from "../stores/boot";
 import { useShellStore } from "../stores/shell";
 
@@ -24,7 +25,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <div v-if="!boot.finished" id="overlay">
+  <div v-if="!boot.finished && boot.setup" id="overlay">
+    <ProjectSetup @done="boot.projectChosen()" />
+  </div>
+  <div v-else-if="!boot.finished" id="overlay">
     <picture v-if="!boot.failed">
       <!-- Static mascot for prefers-reduced-motion -- GIF animation has no
            CSS pause/play, so swapping the whole source is the only way to
@@ -67,6 +71,7 @@ onMounted(() => {
   gap: 10px;
   text-align: center;
   padding: 20px;
+  overflow-y: auto;
 }
 
 #mascot {

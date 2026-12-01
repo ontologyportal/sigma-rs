@@ -61,6 +61,11 @@ ureq                = { version = "3", features = ["json"] }
 # the system allocators (most of all Android's hardened Scudo).
 mimalloc            = "0.1"
 
+# The app's own updates, from its GitHub releases (updater.rs); Tauri's
+# updater has no mobile support.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-updater = "2"
+
 # The token in the OS credential store (Android keeps it in app storage).
 [target.'cfg(not(target_os = "android"))'.dependencies]
 keyring = { version = "3", features = [
@@ -72,6 +77,8 @@ keyring = { version = "3", features = [
 
 [dev-dependencies]
 tiny_http = "0.12"
+# A mock app for the updater's tests.
+tauri     = { version = "2", features = ["test"] }
 
 # The engine is all of this app's work; a debug build of it is too slow to
 # use, so dependencies are optimized even in dev builds.

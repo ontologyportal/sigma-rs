@@ -7,7 +7,8 @@
     "tauri": "cd ../../crates/desktop && tauri",
     "sidecar": "node sidecar.mjs",
     "dev": "npm run sidecar && npm run tauri -- dev",
-    "build": "npm run tauri -- build"
+    "build": "npm run tauri -- build",
+    "test": "node --test update-manifest.test.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6"

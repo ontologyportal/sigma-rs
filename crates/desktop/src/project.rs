@@ -1,16 +1,25 @@
 //! The KB project: config.xml read with the SDK's `KBManager`, as the CLI
 //! reads it, and the KB's files on disk.
 //!
-//! The config.xml is the one in the folder the user chose (remembered in
-//! the app's data folder), else the CLI's: `$SIGMA_HOME/KBs/config.xml`,
-//! then `~/.sigmakee/KBs/config.xml`. Where there is none, the first
-//! settings change creates it where the CLI would. Relative paths in it
-//! resolve against its own folder (the CLI resolves them against the
-//! working directory, which an app does not have).
+//! The config.xml is the one the user chose on the app's first run
+//! (remembered in the app's data folder), or none -- the KB is then the
+//! app's own. Until they choose, it is the CLI's: `$SIGMA_HOME/KBs/config.xml`,
+//! then `~/.sigmakee/KBs/config.xml`. Relative paths in it resolve against
+//! its own folder (the CLI resolves them against the working directory,
+//! which an app does not have).
 //!
 //! A KB file is named by its path below `kbDir`, or by its absolute path
 //! when it lies elsewhere. Requests are `{ op, ... }`:
-//! - `info`: where config.xml is and which KB it selects;
+//! - `info`: where config.xml is, which KB it selects, and whether the
+//!   choice is still to be made;
+//! - `inspect { config?, kbDir? }`: what choosing `config` (by default the
+//!   CLI's) with its kbDir moved to `kbDir` would load; changes nothing;
+//! - `pick { what: "config" | "folder" | "file", from? }`: ask the user for a
+//!   config.xml, a folder or a file, starting from `from`;
+//! - `choose { config?, kbDir? }`: use that config.xml, writing a changed
+//!   kbDir into it, or making one listing kbDir's `.kif` files where there
+//!   is none; `choose { none: true }`: no project;
+//! - `forget`: undo the choice, so the next start asks again;
 //! - `open`: the KB's files with their text, the settings and the git state
 //!   (it also points the engine at the configured Vampire and E);
 //! - `status`: each file's content hash and git state, to notice changes
@@ -21,7 +30,9 @@
 //! - `version { name, at: "head" | "upstream" }`: a file as last committed,
 //!   or as on the branch's upstream;
 //! - `settings { backend?, language?, native? }`: change config.xml;
-//! - `choose` / `forget`: pick a project folder, or go back to the lookup.
+//! - `options { set? }`: config.xml's other preferences (the KB Manager
+//!   settings), after setting those in `set` (by option, as shown); with
+//!   `info`, which moves when a preference moves the KB.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,20 +41,70 @@ use std::sync::{Arc, Mutex};
 use git2::{BranchType, ObjectType, Oid, Repository, Tree};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sigmakee_rs_sdk::manager::{default_config_write_path, resolve_config_path, KBManager};
+use sigmakee_rs_sdk::manager::meta::{Kind, OptionMeta};
+use sigmakee_rs_sdk::manager::{
+    default_config_write_path, resolve_config_path, ElevateWarnings, KBManager,
+};
+use sigmakee_rs_sdk::SdkError;
 
 use crate::engine::{Engine, ProverPaths};
 use crate::native_fs::write_atomic;
 
-/// Asks the user for a folder; `None` when they cancel.
-pub type PickFolder = Box<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+/// Asks the user for a file or folder, starting in the folder given;
+/// `None` when they cancel.
+pub type Picker = Box<dyn Fn(Pick, Option<&Path>) -> Option<PathBuf> + Send + Sync>;
+
+/// What a [`Picker`] asks for.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Pick {
+    #[serde(rename = "config")]
+    ConfigXml,
+    Folder,
+    File,
+}
+
+/// The user's choice of project, as remembered: nothing yet (no file), no
+/// project (an empty file), or a config.xml (its path).
+#[derive(Debug, PartialEq)]
+enum Choice {
+    Unmade,
+    NoProject,
+    Config(PathBuf),
+}
+
+/// `choose`'s request.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChooseRequest {
+    config: Option<PathBuf>,
+    kb_dir: Option<PathBuf>,
+    #[serde(default)]
+    none: bool,
+}
+
+/// What choosing a config.xml would load.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct Candidate {
+    /// The config.xml, or where a new one would be made.
+    config: String,
+    exists: bool,
+    kb: Option<String>,
+    kb_dir: Option<String>,
+    kb_dir_exists: bool,
+    /// The KB's files, by name.
+    files: Vec<String>,
+    /// Those of `files` not on disk.
+    missing: Vec<String>,
+}
 
 /// The project and the operations on it.
 pub struct Project {
-    /// Where the chosen config.xml's path is remembered.
+    /// Where the user's [`Choice`] is remembered.
     choice: PathBuf,
     engine: Arc<Engine>,
-    pick: PickFolder,
+    pick: Picker,
     /// The files of the KB last opened, by name.
     files: Mutex<BTreeMap<String, PathBuf>>,
 }
@@ -57,6 +118,8 @@ pub struct Info {
     exists: bool,
     /// Whether the user chose it, rather than the CLI's lookup finding it.
     chosen: bool,
+    /// Whether the user has yet to choose (the app asks on its first run).
+    first_run: bool,
     kb: Option<String>,
     kb_dir: Option<String>,
 }
@@ -92,6 +155,85 @@ struct GitState {
     files: BTreeMap<String, FileGit>,
 }
 
+/// A config.xml preference as Settings shows it: its entry in the option
+/// table ([`KBManager::options`]) and its value in config.xml.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct OptionRow {
+    field: &'static str,
+    /// Its name: the long flag, for one the `sumo` command takes.
+    name: &'static str,
+    /// Whether the `sumo` command takes it as a flag (`--name`).
+    flag: bool,
+    env: Option<&'static str>,
+    help: &'static str,
+    kind: &'static str,
+    value: Value,
+    /// Whether it may be unset, leaving the choice to the `sumo` command.
+    nullable: bool,
+    /// What a path names.
+    pick: Option<Pick>,
+    /// Whether the app reads it, rather than only the `sumo` command.
+    app: bool,
+    /// Where the prover the option names was found.
+    found: Option<String>,
+    /// Why it was not.
+    problem: Option<String>,
+}
+
+/// The options the app reads, in the order shown (before the others);
+/// config.xml's other preferences are the `sumo` command's.
+const APP_OPTIONS: &[&str] = &["vampire", "eprover", "systems_dir", "base_dir"];
+
+const NO_PROJECT: &str = "no config.xml: the KB is not a project";
+
+/// Whether another part of Settings edits `option`: the KB (Project), the
+/// language (General) or the prover's options.
+fn shown_elsewhere(option: &OptionMeta) -> bool {
+    option.json_paths.iter().any(|path| {
+        path.starts_with("native_prover.")
+            || matches!(
+                *path,
+                "default_backend" | "language" | "kb_dir" | "sumokbname"
+            )
+    })
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Bool => "bool",
+        Kind::Int => "int",
+        Kind::Float => "float",
+        Kind::Str => "str",
+        Kind::Path => "path",
+        Kind::List => "list",
+        Kind::Json => "json",
+    }
+}
+
+/// An option's config value as Settings edits it: the warning policy (the
+/// one list option) as its tokens.
+fn shown_value(kind: Kind, value: Value) -> Value {
+    if kind != Kind::List {
+        return value;
+    }
+    match serde_json::from_value::<ElevateWarnings>(value.clone()) {
+        Ok(ElevateWarnings::None) => json!([]),
+        Ok(ElevateWarnings::All) => json!(["all"]),
+        Ok(ElevateWarnings::Codes(codes)) => json!(codes),
+        Err(_) => value,
+    }
+}
+
+/// The inverse of [`shown_value`].
+fn config_value(kind: Kind, value: Value) -> Result<Value, String> {
+    if kind != Kind::List {
+        return Ok(value);
+    }
+    let tokens: Vec<String> = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    to_json(&ElevateWarnings::from_tokens(tokens))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SettingsPatch {
@@ -120,15 +262,9 @@ fn blob_sha(data: &[u8]) -> Option<String> {
         .map(|oid| oid.to_string())
 }
 
-/// The config.xml for a chosen folder: its own, or a `KBs/config.xml`
-/// below it (a SIGMA_HOME), else a new one listing the folder's `.kif`
-/// files as a KB named after the folder.
-fn config_in(dir: &Path) -> Result<PathBuf, String> {
-    for candidate in [dir.join("config.xml"), dir.join("KBs").join("config.xml")] {
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
+/// A config for the `.kif` files in `dir`: one KB, named after the folder,
+/// with `dir` as its kbDir.
+fn folder_kb(dir: &Path) -> Result<KBManager, String> {
     let mut kif: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .flatten()
@@ -147,11 +283,8 @@ fn config_in(dir: &Path) -> Result<PathBuf, String> {
     manager
         .add_constituents_to_kb(&name, kif, Vec::new(), true)
         .map_err(|e| e.to_string())?;
-    let config = dir.join("config.xml");
-    manager
-        .save_config_xml(&config)
-        .map_err(|e| e.to_string())?;
-    Ok(config)
+    manager.set_current_kb(&name);
+    Ok(manager)
 }
 
 /// The tree a reference points at, if any.
@@ -232,9 +365,9 @@ fn kb_dir_of(manager: &KBManager) -> PathBuf {
 }
 
 impl Project {
-    /// A project whose chosen config.xml is remembered in `choice`, and
-    /// which asks for folders with `pick`.
-    pub fn new(choice: PathBuf, engine: Arc<Engine>, pick: PickFolder) -> Self {
+    /// A project whose [`Choice`] is remembered in `choice`, and which asks
+    /// for files and folders with `pick`.
+    pub fn new(choice: PathBuf, engine: Arc<Engine>, pick: Picker) -> Self {
         Self {
             choice,
             engine,
@@ -270,18 +403,32 @@ impl Project {
                     .map_err(|e| format!("bad settings: {e}"))?;
                 self.apply_settings(patch).map(|()| Value::Null)
             }
-            "choose" => match (self.pick)() {
-                Some(dir) => {
-                    let config = config_in(&dir)?;
-                    if let Some(parent) = self.choice.parent() {
-                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                    }
-                    std::fs::write(&self.choice, config.display().to_string())
-                        .map_err(|e| e.to_string())?;
-                    to_json(&self.info())
+            "inspect" => {
+                let config = request["config"].as_str().map(PathBuf::from);
+                let kb_dir = request["kbDir"].as_str().map(PathBuf::from);
+                to_json(&Self::inspect(config, kb_dir)?)
+            }
+            "pick" => {
+                let what: Pick = serde_json::from_value(request["what"].clone())
+                    .map_err(|e| format!("bad pick: {e}"))?;
+                let from = request["from"]
+                    .as_str()
+                    .and_then(|from| Path::new(from).ancestors().find(|dir| dir.is_dir()));
+                Ok(json!(
+                    (self.pick)(what, from).map(|p| p.display().to_string())
+                ))
+            }
+            "choose" => {
+                let request: ChooseRequest = serde_json::from_value(request.clone())
+                    .map_err(|e| format!("bad choice: {e}"))?;
+                to_json(&self.choose(request)?)
+            }
+            "options" => {
+                if let Some(set) = request["set"].as_object() {
+                    self.set_options(set.clone())?;
                 }
-                None => Ok(Value::Null),
-            },
+                Ok(json!({ "options": self.options()?, "info": self.info() }))
+            }
             "forget" => {
                 match std::fs::remove_file(&self.choice) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -293,18 +440,116 @@ impl Project {
         }
     }
 
-    /// The config.xml in use, whether it exists, and whether it was chosen.
-    fn located(&self) -> Option<(PathBuf, bool)> {
-        let chosen = std::fs::read_to_string(&self.choice)
-            .ok()
-            .map(|s| PathBuf::from(s.trim()))
-            .filter(|p| !p.as_os_str().is_empty());
-        match chosen {
-            Some(path) => Some((path, true)),
-            None => resolve_config_path(None)
-                .or_else(default_config_write_path)
-                .map(|path| (path, false)),
+    fn choice(&self) -> Choice {
+        match std::fs::read_to_string(&self.choice) {
+            Err(_) => Choice::Unmade,
+            Ok(text) if text.trim().is_empty() => Choice::NoProject,
+            Ok(text) => Choice::Config(PathBuf::from(text.trim())),
         }
+    }
+
+    fn remember(&self, config: Option<&Path>) -> Result<(), String> {
+        if let Some(parent) = self.choice.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let text = config.map(|c| c.display().to_string()).unwrap_or_default();
+        std::fs::write(&self.choice, text).map_err(|e| e.to_string())
+    }
+
+    /// The CLI's config.xml, else where the CLI would make one.
+    fn cli_config() -> Option<PathBuf> {
+        resolve_config_path(None).or_else(default_config_write_path)
+    }
+
+    /// The config.xml in use and whether the user chose it; `None` when
+    /// they chose no project.
+    fn located(&self) -> Option<(PathBuf, bool)> {
+        match self.choice() {
+            Choice::Config(path) => Some((path, true)),
+            Choice::NoProject => None,
+            Choice::Unmade => Self::cli_config().map(|path| (path, false)),
+        }
+    }
+
+    /// `config` (by default the CLI's) with its kbDir moved to `kb_dir`;
+    /// where there is no config.xml, a new one for `kb_dir`'s `.kif` files.
+    fn candidate(
+        config: Option<PathBuf>,
+        kb_dir: Option<PathBuf>,
+    ) -> Result<(PathBuf, KBManager), String> {
+        let config = config
+            .or_else(Self::cli_config)
+            .ok_or("no place for config.xml (no home folder)")?;
+        let manager = if config.is_file() {
+            let mut manager = Self::manager(&config)?;
+            if let Some(dir) = kb_dir {
+                manager.kb_dir = dir;
+            }
+            manager
+        } else if let Some(dir) = kb_dir {
+            folder_kb(&dir)?
+        } else {
+            KBManager::default()
+        };
+        Ok((config, manager))
+    }
+
+    fn inspect(config: Option<PathBuf>, kb_dir: Option<PathBuf>) -> Result<Candidate, String> {
+        let (config, manager) = Self::candidate(config, kb_dir)?;
+        let kb = manager.current_kb().map(|kb| kb.name().to_string());
+        let (files, order) = if kb.is_some() {
+            Self::kb_files(&manager)?
+        } else {
+            Default::default()
+        };
+        let dir = kb_dir_of(&manager);
+        Ok(Candidate {
+            exists: config.is_file(),
+            config: config.display().to_string(),
+            kb,
+            kb_dir_exists: dir.is_dir(),
+            kb_dir: (!dir.as_os_str().is_empty()).then(|| dir.display().to_string()),
+            missing: order
+                .iter()
+                .filter(|name| !files[*name].is_file())
+                .cloned()
+                .collect(),
+            files: order,
+        })
+    }
+
+    fn choose(&self, request: ChooseRequest) -> Result<Info, String> {
+        if request.none {
+            self.remember(None)?;
+            return Ok(self.info());
+        }
+        let (config, manager) = Self::candidate(request.config, request.kb_dir.clone())?;
+        let Some(kb) = manager.current_kb() else {
+            return Err(if config.is_file() {
+                format!("{} names no KB", config.display())
+            } else {
+                format!(
+                    "there is no {}: choose a config.xml or the KB's folder",
+                    config.display()
+                )
+            });
+        };
+        if Self::kb_files(&manager)?.1.is_empty() {
+            return Err(format!("the KB {} has no files", kb.name()));
+        }
+        if !config.is_file() {
+            manager
+                .save_config_xml(&config)
+                .map_err(|e| e.to_string())?;
+        } else if let Some(dir) = request.kb_dir {
+            if kb_dir_of(&Self::manager(&config)?) != dir {
+                let mut saved = KBManager::load_or_default(&config).map_err(|e| e.to_string())?;
+                saved.kb_dir = dir;
+                saved.save_config_xml(&config).map_err(|e| e.to_string())?;
+            }
+        }
+        self.remember(Some(&config))?;
+        Ok(self.info())
     }
 
     /// The config.xml at `config` with its KB selected and its relative
@@ -315,17 +560,23 @@ impl Project {
         if manager.base_dir.is_relative() {
             manager.base_dir = folder.join(&manager.base_dir);
         }
+        let systems = &manager.systems_dir;
+        if systems.is_relative() && !systems.as_os_str().is_empty() {
+            manager.systems_dir = manager.base_dir.join(systems);
+        }
         let kb = manager.sumokbname.clone();
         manager.set_current_kb(&kb);
         Ok(manager)
     }
 
     fn info(&self) -> Info {
+        let first_run = self.choice() == Choice::Unmade;
         let Some((config, chosen)) = self.located() else {
             return Info {
                 config: None,
                 exists: false,
                 chosen: false,
+                first_run,
                 kb: None,
                 kb_dir: None,
             };
@@ -335,6 +586,7 @@ impl Project {
         Info {
             exists: config.is_file(),
             chosen,
+            first_run,
             kb: kb.map(|kb| kb.name().to_string()),
             kb_dir: kb
                 .and(manager.as_ref())
@@ -371,10 +623,7 @@ impl Project {
             return Ok(json!({ "info": info, "files": [], "settings": null, "git": null }));
         };
         let manager = Self::manager(Path::new(config))?;
-        self.engine.set_prover_paths(ProverPaths {
-            vampire: manager.resolve_vampire().ok(),
-            eprover: manager.resolve_eprover().ok(),
-        });
+        self.point_engine(&manager);
         let (files, order) = if manager.current_kb().is_some() {
             Self::kb_files(&manager)?
         } else {
@@ -499,13 +748,110 @@ impl Project {
         Ok(removed)
     }
 
+    /// Run the external provers `manager` names (by default `vampire` and
+    /// `eprover` on the PATH).
+    fn point_engine(&self, manager: &KBManager) {
+        self.engine.set_prover_paths(ProverPaths {
+            vampire: manager.resolve_vampire().ok(),
+            eprover: manager.resolve_eprover().ok(),
+        });
+    }
+
+    /// config.xml's preferences that no other part of Settings edits.
+    fn options(&self) -> Result<Vec<OptionRow>, String> {
+        let (config, _) = self.located().ok_or(NO_PROJECT)?;
+        let saved = to_json(&KBManager::load_or_default(&config).map_err(|e| e.to_string())?)?;
+        let manager = Self::manager(&config)?;
+        let mut rows = KBManager::options()
+            .iter()
+            .filter(|option| !shown_elsewhere(option))
+            .map(|option| {
+                let value = option
+                    .json_paths
+                    .first()
+                    .and_then(|path| saved.pointer(&format!("/{}", path.replace('.', "/"))))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let prover = match option.field {
+                    "vampire" => Some(manager.resolve_vampire()),
+                    "eprover" => Some(manager.resolve_eprover()),
+                    _ => None,
+                };
+                let (found, problem) = match prover {
+                    Some(Ok(path)) => (Some(path.display().to_string()), None),
+                    Some(Err(SdkError::Config(why))) => (None, Some(why)),
+                    Some(Err(e)) => (None, Some(e.to_string())),
+                    None => (None, None),
+                };
+                OptionRow {
+                    field: option.field,
+                    name: option.long,
+                    flag: option.scope.is_cli(),
+                    env: option.env,
+                    help: option.help,
+                    kind: kind_name(option.kind),
+                    value: shown_value(option.kind, value),
+                    // Only an optional field takes null.
+                    nullable: KBManager::default()
+                        .apply_overrides([(option, Value::Null)])
+                        .is_ok(),
+                    pick: (option.kind == Kind::Path).then_some(if option.field.ends_with("dir") {
+                        Pick::Folder
+                    } else {
+                        Pick::File
+                    }),
+                    app: APP_OPTIONS.contains(&option.field),
+                    found,
+                    problem,
+                }
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|row| {
+            APP_OPTIONS
+                .iter()
+                .position(|field| *field == row.field)
+                .unwrap_or(APP_OPTIONS.len())
+        });
+        Ok(rows)
+    }
+
+    /// Set the [`Self::options`] in `values` (by field, as shown), writing
+    /// config.xml only when one changed, and run the provers it now names.
+    fn set_options(&self, values: serde_json::Map<String, Value>) -> Result<(), String> {
+        let (config, _) = self.located().ok_or(NO_PROJECT)?;
+        let overrides = values
+            .into_iter()
+            .map(|(field, value)| {
+                let option = KBManager::options()
+                    .iter()
+                    .find(|option| option.field == field && !shown_elsewhere(option))
+                    .ok_or_else(|| format!("{field} is not one of the KB Manager settings"))?;
+                let value = config_value(option.kind, value)?;
+                KBManager::default()
+                    .apply_overrides([(option, value.clone())])
+                    .map_err(|_| format!("{value} is not a valid {}", option.long))?;
+                Ok((option, value))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut manager = KBManager::load_or_default(&config).map_err(|e| e.to_string())?;
+        let before = manager.to_config_xml();
+        manager
+            .apply_overrides(overrides)
+            .map_err(|e| e.to_string())?;
+        if manager.to_config_xml() != before {
+            manager
+                .save_config_xml(&config)
+                .map_err(|e| e.to_string())?;
+        }
+        self.point_engine(&Self::manager(&config)?);
+        Ok(())
+    }
+
     /// Change config.xml, writing it (creating it if needed) only when
     /// something actually changed. `wantProof` and `step` stay as they are:
     /// the app always wants the proof, the CLI may not.
     fn apply_settings(&self, patch: SettingsPatch) -> Result<(), String> {
-        let (config, _) = self
-            .located()
-            .ok_or("no place for config.xml (no home folder)")?;
+        let (config, _) = self.located().ok_or(NO_PROJECT)?;
         let mut manager = KBManager::load_or_default(&config).map_err(|e| e.to_string())?;
         let before = manager.to_config_xml();
         if let Some(backend) = patch.backend {
@@ -567,11 +913,24 @@ mod tests {
         let choice = dir.join("app-data").join("project");
         std::fs::create_dir_all(choice.parent().unwrap()).unwrap();
         std::fs::write(&choice, config.display().to_string()).unwrap();
+        project_in(dir, pick)
+    }
+
+    /// A project on its first run: no choice made yet.
+    fn project_in(dir: &Path, pick: Option<PathBuf>) -> Project {
         Project::new(
-            choice,
+            dir.join("app-data").join("project"),
             Arc::new(Engine::default()),
-            Box::new(move || pick.clone()),
+            Box::new(move |_, _| pick.clone()),
         )
+    }
+
+    fn names(list: &Value) -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().or(f["name"].as_str()).unwrap().to_string())
+            .collect()
     }
 
     fn call(project: &Project, request: Value) -> Value {
@@ -854,41 +1213,325 @@ mod tests {
     }
 
     #[test]
-    fn choosing_a_folder_without_config_xml_makes_one_of_its_files() {
-        let dir = scratch("choose");
+    fn the_first_run_lasts_until_a_choice_is_made() {
+        let dir = scratch("first-run");
+        let project = project_in(&dir, None);
+        assert_eq!(call(&project, json!({ "op": "info" }))["firstRun"], true);
+
+        let info = call(&project, json!({ "op": "choose", "none": true }));
+        assert_eq!(info["firstRun"], false);
+        assert!(info["config"].is_null(), "no project, no config.xml");
+        let opened = call(&project, json!({ "op": "open" }));
+        assert_eq!(opened["files"], json!([]));
+        let write = project.call(&json!({ "op": "settings", "language": "FrenchLanguage" }));
+        assert!(write.is_err(), "no config.xml to write settings to");
+
+        let info = call(&project, json!({ "op": "forget" }));
+        assert_eq!(info["firstRun"], true, "the next start asks again");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn inspect_reports_what_a_config_would_load_and_changes_nothing() {
+        let dir = scratch("inspect");
+        let config = sample(&dir);
+        let project = project_in(&dir, None);
+        let found = call(&project, json!({ "op": "inspect", "config": config }));
+        assert_eq!(found["exists"], true);
+        assert_eq!(found["kb"], "SUMO");
+        assert_eq!(found["kbDir"], json!(dir.join("kb").display().to_string()));
+        assert_eq!(found["kbDirExists"], true);
+        assert_eq!(
+            names(&found["files"]),
+            ["Merge.kif", "sub/Extra.kif", "Missing.kif"]
+        );
+        assert_eq!(names(&found["missing"]), ["Missing.kif"]);
+
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("Merge.kif"), "").unwrap();
+        let moved = call(
+            &project,
+            json!({ "op": "inspect", "config": config, "kbDir": elsewhere }),
+        );
+        assert_eq!(moved["kbDir"], json!(elsewhere.display().to_string()));
+        assert_eq!(
+            names(&moved["files"]),
+            ["Merge.kif", "sub/Extra.kif", "Missing.kif"]
+        );
+        assert_eq!(names(&moved["missing"]), ["sub/Extra.kif", "Missing.kif"]);
+
+        let gone = call(
+            &project,
+            json!({ "op": "inspect", "config": config, "kbDir": dir.join("gone") }),
+        );
+        assert_eq!(gone["kbDirExists"], false);
+
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), CONFIG);
+        assert_eq!(call(&project, json!({ "op": "info" }))["firstRun"], true);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn choosing_a_config_writes_a_moved_kb_dir_into_it() {
+        let dir = scratch("choose-config");
+        let config = sample(&dir);
+        let project = project_in(&dir, None);
+        let same = call(
+            &project,
+            json!({ "op": "choose", "config": config, "kbDir": dir.join("kb") }),
+        );
+        assert_eq!(same["chosen"], true);
+        assert_eq!(same["firstRun"], false);
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            CONFIG,
+            "an unchanged kbDir is not written"
+        );
+
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("sub")).unwrap();
+        std::fs::write(elsewhere.join("Merge.kif"), "(instance Fido Dog)\n").unwrap();
+        std::fs::write(elsewhere.join("sub/Extra.kif"), "").unwrap();
+        let info = call(
+            &project,
+            json!({ "op": "choose", "config": config, "kbDir": elsewhere }),
+        );
+        assert_eq!(info["config"], json!(config.display().to_string()));
+        assert_eq!(info["kbDir"], json!(elsewhere.display().to_string()));
+        let written = KBManager::load_or_default(&config).unwrap();
+        assert_eq!(written.kb_dir, elsewhere);
+        assert_eq!(written.unknown_preferences["legacyKey"], "kept");
+        let opened = call(&project, json!({ "op": "open" }));
+        assert_eq!(opened["files"][0]["text"], "(instance Fido Dog)\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn choosing_without_a_config_xml_makes_one_for_the_kb_folder() {
+        let dir = scratch("choose-folder");
         let folder = dir.join("MyOntology");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("b.kif"), "(instance B Entity)\n").unwrap();
         std::fs::write(folder.join("a.kif"), "(instance A Entity)\n").unwrap();
         std::fs::write(folder.join("notes.txt"), "").unwrap();
-        let project = project_at(&dir, &dir.join("unused.xml"), Some(folder.clone()));
-        let info = call(&project, json!({ "op": "choose" }));
+        let config = dir.join("home/KBs/config.xml");
+        let project = project_in(&dir, None);
+
+        let nothing = project.call(&json!({ "op": "choose", "config": config }));
+        assert!(nothing.is_err(), "neither a config.xml nor a KB folder");
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let no_files = project.call(&json!({ "op": "choose", "config": config, "kbDir": empty }));
+        assert!(no_files.is_err(), "a folder without .kif files");
+        assert!(!config.exists());
+
+        let planned = call(
+            &project,
+            json!({ "op": "inspect", "config": config, "kbDir": folder }),
+        );
+        assert_eq!(planned["exists"], false);
+        assert_eq!(planned["kb"], "MyOntology");
+        assert_eq!(names(&planned["files"]), ["a.kif", "b.kif"]);
+
+        let info = call(
+            &project,
+            json!({ "op": "choose", "config": config, "kbDir": folder }),
+        );
         assert_eq!(
-            info["config"],
-            json!(folder.join("config.xml").display().to_string())
+            info["exists"], true,
+            "config.xml is made where it was planned"
         );
         assert_eq!(info["kb"], "MyOntology");
+        assert!(
+            !folder.join("config.xml").exists(),
+            "the KB folder is left alone"
+        );
         let opened = call(&project, json!({ "op": "open" }));
-        let names: Vec<_> = opened["files"]
+        assert_eq!(names(&opened["files"]), ["a.kif", "b.kif"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pick_starts_in_the_nearest_existing_folder() {
+        let dir = scratch("pick");
+        let project = Project::new(
+            dir.join("app-data").join("project"),
+            Arc::new(Engine::default()),
+            Box::new(|_, from| from.map(Path::to_path_buf)),
+        );
+        let reply = call(
+            &project,
+            json!({ "op": "pick", "what": "config", "from": dir.join("no/such/config.xml") }),
+        );
+        assert_eq!(reply, json!(dir.display().to_string()));
+        let reply = call(&project, json!({ "op": "pick", "what": "folder" }));
+        assert!(reply.is_null(), "no starting folder, and the user cancels");
+        assert!(project
+            .call(&json!({ "op": "pick", "what": "nothing" }))
+            .is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn row<'a>(reply: &'a Value, field: &str) -> &'a Value {
+        reply["options"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|f| f["name"].as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(names, ["a.kif", "b.kif"]);
+            .find(|row| row["field"] == field)
+            .unwrap_or_else(|| panic!("no {field} row"))
+    }
 
-        let home = dir.join("Home");
-        std::fs::create_dir_all(home.join("KBs")).unwrap();
-        std::fs::write(home.join("KBs/config.xml"), CONFIG).unwrap();
-        let project = project_at(&dir, &dir.join("unused.xml"), Some(home.clone()));
-        let info = call(&project, json!({ "op": "choose" }));
-        assert_eq!(
-            info["config"],
-            json!(home.join("KBs/config.xml").display().to_string()),
-            "a SIGMA_HOME is found through its KBs folder"
+    /// The sample project with its provers configured: Vampire under a
+    /// relative systemsDir, E at a path where there is none.
+    fn with_provers(dir: &Path) -> PathBuf {
+        let config = sample(dir);
+        let xml = CONFIG.replace(
+            "<preference name=\"legacyKey\" value=\"kept\"/>",
+            "<preference name=\"legacyKey\" value=\"kept\"/>\n  \
+             <preference name=\"systemsDir\" value=\"tools\"/>\n  \
+             <preference name=\"vampireExec\" value=\"vampire\"/>\n  \
+             <preference name=\"eproverExec\" value=\"/no/such/eprover\"/>",
         );
-        let info = call(&project, json!({ "op": "forget" }));
-        assert_eq!(info["chosen"], false);
+        std::fs::write(&config, xml).unwrap();
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        std::fs::write(dir.join("tools/vampire"), "").unwrap();
+        config
+    }
+
+    #[test]
+    fn options_are_the_preferences_no_other_setting_shows() {
+        let dir = scratch("options");
+        let config = with_provers(&dir);
+        let project = project_at(&dir, &config, None);
+        let reply = call(&project, json!({ "op": "options" }));
+        let fields: Vec<&str> = reply["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["field"].as_str().unwrap())
+            .collect();
+        for shown in [
+            "vampire",
+            "eprover",
+            "systems_dir",
+            "log_level",
+            "warning",
+            "graphviz_dir",
+        ] {
+            assert!(fields.contains(&shown), "{shown} is shown");
+        }
+        for elsewhere in [
+            "language",
+            "sumokbname",
+            "kb_dir",
+            "backend",
+            "timeout",
+            "max_steps",
+        ] {
+            assert!(!fields.contains(&elsewhere), "{elsewhere} is not");
+        }
+
+        let vampire = row(&reply, "vampire");
+        assert_eq!(vampire["value"], "vampire", "as config.xml says");
+        assert_eq!(
+            vampire["found"],
+            json!(dir.join("tools/vampire").display().to_string()),
+            "a relative systemsDir hangs off config.xml's folder"
+        );
+        assert_eq!(vampire["pick"], "file");
+        assert_eq!(vampire["app"], true);
+        let eprover = row(&reply, "eprover");
+        assert!(eprover["found"].is_null());
+        let problem = eprover["problem"].as_str().unwrap();
+        assert!(problem.starts_with("eprover binary not found"), "{problem}");
+        assert!(problem.contains("/no/such/eprover"));
+
+        assert_eq!(row(&reply, "systems_dir")["pick"], "folder");
+        assert_eq!(row(&reply, "log_level")["app"], false);
+        assert_eq!(row(&reply, "warning")["value"], json!([]));
+        assert_eq!(row(&reply, "real_numbers")["nullable"], true);
+        assert_eq!(row(&reply, "cache")["nullable"], false);
+        assert_eq!(row(&reply, "graphviz_dir")["flag"], false);
+        assert_eq!(row(&reply, "disable_selection")["name"], "full-kb");
+        assert_eq!(
+            &fields[..4],
+            ["vampire", "eprover", "systems_dir", "base_dir"]
+        );
+        assert_eq!(reply["info"]["kb"], "SUMO");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn setting_options_writes_config_xml_only_when_one_changes() {
+        let dir = scratch("set-options");
+        let config = sample(&dir);
+        let project = project_at(&dir, &config, None);
+        let set = |values: Value| project.call(&json!({ "op": "options", "set": values }));
+
+        set(json!({ "vampire": "", "warning": [], "real_numbers": null })).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            CONFIG,
+            "the values it has are not written back"
+        );
+
+        let vampire = dir.join("vampire");
+        std::fs::write(&vampire, "").unwrap();
+        let reply = set(json!({
+            "vampire": vampire,
+            "log_level": "debug",
+            "warning": ["E005", "E010"],
+            "real_numbers": true,
+        }))
+        .unwrap();
+        assert_eq!(
+            row(&reply, "vampire")["found"],
+            json!(vampire.display().to_string())
+        );
+        assert_eq!(
+            project.engine.prover_paths().vampire,
+            Some(vampire.clone()),
+            "the engine runs it from now on"
+        );
+        let written = KBManager::from_config_xml_path_lenient(&config).unwrap();
+        assert_eq!(written.vampire, vampire);
+        assert_eq!(to_json(&written).unwrap()["log_level"], "debug");
+        assert_eq!(
+            written.elevate_warnings,
+            ElevateWarnings::Codes(vec!["E005".into(), "E010".into()])
+        );
+        assert_eq!(written.real_numbers, Some(true));
+        assert_eq!(written.unknown_preferences["legacyKey"], "kept");
+        assert_eq!(written.native_prover.max_steps, 1234);
+        assert_eq!(written.kbs[0].constituents().len(), 3);
+
+        let moved = set(json!({ "base_dir": "elsewhere" })).unwrap();
+        assert_eq!(
+            moved["info"]["kbDir"],
+            json!(dir.join("elsewhere/kb").display().to_string()),
+            "the KB moves with baseDir"
+        );
+
+        let before = std::fs::read_to_string(&config).unwrap();
+        assert!(
+            set(json!({ "language": "GermanLanguage" })).is_err(),
+            "General's"
+        );
+        assert_eq!(
+            set(json!({ "limit": -1 })).unwrap_err(),
+            "-1 is not a valid limit"
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn options_need_a_project() {
+        let dir = scratch("options-none");
+        let project = project_in(&dir, None);
+        call(&project, json!({ "op": "choose", "none": true }));
+        assert!(project.call(&json!({ "op": "options" })).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

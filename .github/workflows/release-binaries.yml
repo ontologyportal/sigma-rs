@@ -57,6 +57,24 @@
 #
 # The Windows installer is unsigned (SmartScreen warns on first run).
 #
+# The installed app updates itself (crates/desktop/src/updater.rs) from the
+# newest release's `latest.json`, which the `desktop-updates` job makes once
+# every desktop leg is done. Each leg then also uploads its signed update
+# (`.app.tar.gz` on macOS, the AppImage and .deb on Linux, the setup .exe
+# on Windows) with a `.sig`. That needs the updater key pair, made once,
+# outside the repository (the script runs in crates/desktop, so a relative
+# path would land there), with
+# `npm run tauri --workspace @sigma/desktop -- signer generate -w ~/.tauri/sigmakee.key`:
+#
+#   TAURI_SIGNING_PRIVATE_KEY           secret: the private key file's text
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  secret: its password
+#   SIGMA_UPDATER_PUBKEY                variable: the public key, which the
+#                                       app is built with to verify updates
+#
+# Without them the installers are still built and uploaded, but carry no
+# update and the app cannot update itself. Every release must be signed
+# with the SAME key: an installed app trusts only the key it was built with.
+#
 # The `android` job builds the Android app (crates/desktop, Tauri) as an
 # arm64 APK, signs it, and uploads it as `sigmakee-X.Y.Z-android-arm64.apk`
 # (+ .sha256). Its version comes from packages/desktop/package.json, which
@@ -365,14 +383,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `app` too: the update is the .app bundle, compressed.
           - target:  aarch64-apple-darwin
             os:      macos-15
             label:   darwin-arm64
-            bundles: dmg
+            bundles: app,dmg
           - target:  x86_64-apple-darwin
             os:      macos-15-intel
             label:   darwin-x64
-            bundles: dmg
+            bundles: app,dmg
           # The oldest supported Ubuntu, so the AppImage runs on older glibc.
           - target:  x86_64-unknown-linux-gnu
             os:      ubuntu-22.04
@@ -456,11 +475,23 @@ jobs:
 
       - name: Build the app
         # The desktop configs' before-build step (packages/desktop/sidecar.mjs)
-        # builds the bundled sumo CLI for the same target first.
+        # builds the bundled sumo CLI for the same target first. With the
+        # updater key, Tauri also makes and signs the update.
         shell: bash
         env:
           SIGMA_GITHUB_CLIENT_ID: ${{ vars.SIGMA_GITHUB_CLIENT_ID }}
-        run: npm run tauri -- build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+          SIGMA_UPDATER_PUBKEY: ${{ vars.SIGMA_UPDATER_PUBKEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          updates=()
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ] && [ -n "${SIGMA_UPDATER_PUBKEY}" ]; then
+            updates=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+          else
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY or SIGMA_UPDATER_PUBKEY is not set: the app is built without updates."
+          fi
+          npm run tauri -- build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} "${updates[@]}"
 
       - name: Stage the installers
         shell: bash
@@ -478,12 +509,28 @@ jobs:
             sha "$2" > "$2.sha256"
             staged+=("$2" "$2.sha256")
           }
+          # An update's signature, when the build made one (see Build the
+          # app); the update itself is `$1` unless it is an installer
+          # already staged as `$2`.
+          signed() {
+            local found=("${bundle}"/$1.sig)
+            [ -f "${found[0]}" ] || return 0
+            [ -f "$2" ] || { cp "${found[0]%.sig}" "$2"; staged+=("$2"); }
+            cp "${found[0]}" "$2.sig"
+            staged+=("$2.sig")
+          }
           case "${{ matrix.label }}" in
-            darwin-*) stage "dmg/*.dmg" "${base}.dmg" ;;
+            darwin-*)
+              stage "dmg/*.dmg" "${base}.dmg"
+              signed "macos/*.app.tar.gz" "${base}.app.tar.gz" ;;
             linux-*)
               stage "deb/*.deb" "${base}.deb"
-              stage "appimage/*.AppImage" "${base}.AppImage" ;;
-            win32-*) stage "nsis/*-setup.exe" "${base}-setup.exe" ;;
+              stage "appimage/*.AppImage" "${base}.AppImage"
+              signed "deb/*.deb" "${base}.deb"
+              signed "appimage/*.AppImage" "${base}.AppImage" ;;
+            win32-*)
+              stage "nsis/*-setup.exe" "${base}-setup.exe"
+              signed "nsis/*-setup.exe" "${base}-setup.exe" ;;
           esac
           echo "INSTALLERS=${staged[*]}" >> "${GITHUB_ENV}"
 
@@ -500,6 +547,49 @@ jobs:
           for i in 1 2 3; do
             # shellcheck disable=SC2086 # INSTALLERS is a space-separated list
             if gh release upload "${RELEASE_TAG}" ${INSTALLERS} --clobber; then
+              exit 0
+            fi
+            echo "upload attempt $i failed; retrying in 20s" >&2
+            sleep 20
+          done
+          exit 1
+
+  desktop-updates:
+    name: publish / desktop update manifest
+    # After every desktop leg, even when one failed: the others' updates
+    # are still good.
+    needs: desktop
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Resolve release tag
+        shell: bash
+        run: echo "RELEASE_TAG=${{ inputs.tag || github.ref_name }}" >> "${GITHUB_ENV}"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Write and upload latest.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir sigs
+          gh release download "${RELEASE_TAG}" --pattern '*.sig' --dir sigs || true
+          if ! compgen -G "sigs/*.sig" >/dev/null; then
+            echo "::warning::${RELEASE_TAG} has no signed updates (see the updater key above): no latest.json."
+            exit 0
+          fi
+          node packages/desktop/update-manifest.mjs "${RELEASE_TAG}" sigs "${{ github.repository }}" > latest.json
+          cat latest.json
+          for i in 1 2 3; do
+            if gh release upload "${RELEASE_TAG}" latest.json --clobber; then
               exit 0
             fi
             echo "upload attempt $i failed; retrying in 20s" >&2

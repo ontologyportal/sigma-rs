@@ -74,6 +74,9 @@ export const UPDATE_PREFS_KEY = "sumoBrowserUpdatePrefs";
  *  seen for each source, checked against on the next update pass -- see
  *  `useKBStore.updateBaselines`. */
 export const UPDATE_BASELINES_KEY = "sumoBrowserUpdateBaselines";
+/** How the desktop app updates itself (auto-update/auto-check/no-check) --
+ *  see `useAppUpdateStore`. */
+export const APP_UPDATE_PREF_KEY = "sumoBrowserAppUpdatePref";
 /** Where recorded contradictions are watched for: GitHub issue trackers,
  *  report URLs and one-shot uploads -- see `useContradictionsStore`. */
 export const CONTRADICTION_SOURCES_KEY = "sumoBrowserContradictionSources";

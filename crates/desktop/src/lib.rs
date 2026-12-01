@@ -7,7 +7,8 @@
 //! them is shared unchanged), and the page with requests to `/github` for
 //! GitHub sign-in, `/fs` for its file storage, `/project` for the KB
 //! project (config.xml and the KB's files), `/site` for the hosted site's
-//! API and `/cli` for installing the bundled `sumo` command-line tool.
+//! API, `/cli` for installing the bundled `sumo` command-line tool and
+//! `/update` for the app's own updates.
 
 #[cfg(desktop)]
 mod cli_tool;
@@ -15,7 +16,11 @@ mod engine;
 mod github_auth;
 mod native_fs;
 mod project;
+#[cfg(all(desktop, unix))]
+mod shell_env;
 mod site;
+#[cfg(desktop)]
+mod updater;
 mod url_body;
 
 use std::sync::Arc;
@@ -50,19 +55,30 @@ fn token_store(app: &tauri::App) -> Result<Box<dyn TokenStore>, Box<dyn std::err
     )))
 }
 
-/// The system's folder picker; the mobile apps have no project folder.
+/// The system's file and folder pickers; the mobile apps have no project.
 #[cfg(desktop)]
-fn folder_picker(app: &tauri::App) -> project::PickFolder {
+fn picker(app: &tauri::App) -> project::Picker {
     let handle = app.handle().clone();
-    Box::new(move || {
-        let folder = handle.dialog().file().blocking_pick_folder()?;
-        folder.into_path().ok()
+    Box::new(move |what, from| {
+        let mut dialog = handle.dialog().file();
+        if let Some(dir) = from {
+            dialog = dialog.set_directory(dir);
+        }
+        let picked = match what {
+            project::Pick::ConfigXml => dialog
+                .set_title("Choose config.xml")
+                .add_filter("config.xml", &["xml"])
+                .blocking_pick_file(),
+            project::Pick::Folder => dialog.set_title("Choose a folder").blocking_pick_folder(),
+            project::Pick::File => dialog.set_title("Choose a file").blocking_pick_file(),
+        };
+        picked?.into_path().ok()
     })
 }
 
 #[cfg(mobile)]
-fn folder_picker(_app: &tauri::App) -> project::PickFolder {
-    Box::new(|| None)
+fn picker(_app: &tauri::App) -> project::Picker {
+    Box::new(|_, _| None)
 }
 
 /// Answer a JSON request `body` with `handle`, as `{ ok }` or `{ err }`.
@@ -102,13 +118,18 @@ fn reply_with(body: Vec<u8>) -> Response<Vec<u8>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(desktop, unix))]
+    shell_env::import();
     let engine = Arc::new(engine::Engine::default());
     let bodies = Arc::new(UrlBodies::default());
     let project_engine = Arc::clone(&engine);
     let site = Arc::new(Site::default());
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .setup(move |app| {
             let handle = app.handle().clone();
             let open = move |url: &str| {
@@ -124,11 +145,13 @@ pub fn run() {
             let project = Project::new(
                 app.path().app_data_dir()?.join("project"),
                 project_engine,
-                folder_picker(app),
+                picker(app),
             );
             app.manage(Arc::new(project));
             #[cfg(desktop)]
             app.manage(Arc::new(cli_tool::CliTool::new()));
+            #[cfg(desktop)]
+            app.manage(Arc::new(updater::Updater::new(app.handle().clone())));
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("engine", move |ctx, request, responder| {
@@ -139,6 +162,8 @@ pub fn run() {
             let project = Arc::clone(ctx.app_handle().state::<Arc<Project>>().inner());
             #[cfg(desktop)]
             let cli = Arc::clone(ctx.app_handle().state::<Arc<cli_tool::CliTool>>().inner());
+            #[cfg(desktop)]
+            let updates = Arc::clone(ctx.app_handle().state::<Arc<updater::Updater>>().inner());
             let call = match bodies.accept(request.uri().query()) {
                 Body::Own => request.body().clone(),
                 Body::Whole(body) => body,
@@ -158,11 +183,19 @@ pub fn run() {
                     "/site" => json_call(&call, "site", |c| site.call(c)),
                     #[cfg(desktop)]
                     "/cli" => json_call(&call, "cli", |c| cli.call(c)),
+                    #[cfg(desktop)]
+                    "/update" => json_call(&call, "update", |c| updates.call(c)),
                     _ => engine.handle(&call),
                 };
                 responder.respond(reply_with(body));
             });
         })
-        .run(tauri::generate_context!())
-        .expect("the app runs");
+        .build(tauri::generate_context!())
+        .expect("the app builds")
+        .run(|_app, _event| {
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                _app.state::<Arc<updater::Updater>>().install_on_quit();
+            }
+        });
 }

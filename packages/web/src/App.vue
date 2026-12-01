@@ -30,11 +30,13 @@ import { setDarkTheme } from "./services/native";
 import { useAuthStore } from "./stores/auth";
 import { useBootStore } from "./stores/boot";
 import { useKBStore } from "./stores/kb";
+import { useAppUpdateStore } from "./stores/appUpdate";
 import { useShellStore } from "./stores/shell";
 import { EDITOR_TAB, MANAGE_TABS } from "./utils/ideLayout";
 
 const kb = useKBStore();
 const boot = useBootStore();
+const updates = useAppUpdateStore();
 const shell = useShellStore();
 const auth = useAuthStore();
 const route = useRoute();
@@ -212,6 +214,34 @@ onBeforeUnmount(() => {
           aria-label="Dismiss"
           title="Dismiss"
           @click="sourceNoticeDismissed = true"
+        >
+          ×
+        </button>
+      </div>
+      <div
+        v-if="updates.notice"
+        class="recover-banner source-banner"
+        role="status"
+      >
+        <span>
+          SigmaKEE {{ updates.found?.version }}
+          {{
+            updates.notice === "ready"
+              ? "is downloaded; it is installed when you quit."
+              : "is available."
+          }}
+          <span v-if="updates.installing">Installing…</span>
+          <a v-else href="#" @click.prevent="updates.install()">{{
+            updates.notice === "ready" ? "Restart now" : "Install and restart"
+          }}</a>
+          <span v-if="updates.error" class="bad"> {{ updates.error }}</span>
+        </span>
+        <button
+          type="button"
+          class="dismiss"
+          aria-label="Dismiss"
+          title="Not now"
+          @click="updates.dismiss()"
         >
           ×
         </button>

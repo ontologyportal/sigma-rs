@@ -47,6 +47,10 @@ const RELEASE_PAGE_SIZE = 5;
 export type Theme = "light" | "dark";
 export type Layout = (typeof AVAILABLE_LAYOUTS)[number];
 export type PediaLanguage = "english" | "kif";
+/** The settings dialog's tabs; `project` and `kbManager` are the desktop
+ *  app's. */
+export type SettingsTab =
+  "general" | "project" | "kbManager" | "accounts" | "keyboard" | "data";
 
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
@@ -67,6 +71,7 @@ export const useShellStore = defineStore("shell", {
     systemDark: false,
     version: null as AppVersion | null,
     settingsOpen: false,
+    settingsTab: "general" as SettingsTab,
     /** Welcome on first visit, notice on upgrade. `notesHtml` fills in with
      *  the Web section of the GitHub release's notes when one is found for
      *  the new version; the dialog falls back to `body` until then (or
@@ -185,6 +190,12 @@ export const useShellStore = defineStore("shell", {
       mq.addEventListener("change", (e) => {
         this.systemDark = e.matches;
       });
+    },
+
+    /** Open the settings dialog at `tab`. */
+    openSettings(tab: SettingsTab = "general") {
+      this.settingsTab = tab;
+      this.settingsOpen = true;
     },
 
     /** Choose a theme and remember it; null follows the OS. */
