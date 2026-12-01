@@ -487,7 +487,8 @@ jobs:
           set -euo pipefail
           updates=()
           if [ -n "${TAURI_SIGNING_PRIVATE_KEY}" ] && [ -n "${SIGMA_UPDATER_PUBKEY}" ]; then
-            updates=(--config '{"bundle":{"createUpdaterArtifacts":true}}')
+            updates=(--config "$(jq -cn --arg pubkey "${SIGMA_UPDATER_PUBKEY}" \
+              '{bundle:{createUpdaterArtifacts:true},plugins:{updater:{pubkey:$pubkey}}}')")
           else
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY or SIGMA_UPDATER_PUBKEY is not set: the app is built without updates."
           fi
