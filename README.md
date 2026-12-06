@@ -112,6 +112,31 @@ sudo ln -s $PWD/target/release/sumo /usr/local/bin/sumo
 
 For Windows, you have to manually add it to your PATH or set up a PowerShell alias.
 
+##### Troubleshooting: `vampire-sys` fails with "VDEBUG and NDEBUG are not synchronized"
+
+The embedded Vampire prover is compiled by CMake from the `vampire-sys` build script. If the
+build fails with:
+
+```
+error: static assertion failed: VDEBUG and NDEBUG are not synchronized
+note: the comparison reduces to '(0 == 1)'
+```
+
+then the CMake cache under `target/` is stale: its `CMAKE_CXX_FLAGS_RELEASE` entry is empty, so
+Release builds of Vampire get neither `-O3` nor `-DNDEBUG`. This usually happens when an earlier
+configure ran before a C++ compiler was installed, or with a different `cmake` (e.g. the one
+bundled with Anaconda/pip). CMake keeps reusing the cached value, so rebuilding alone does not
+help. Delete the cached Vampire build and rebuild:
+
+```bash
+rm -rf target/release/build/vampire-sys-*   # use target/debug/... for debug builds
+cargo build --release --bin sumo
+```
+
+`cargo clean` also works but rebuilds every crate. If the error comes back, make sure Cargo is
+using your system CMake (`which -a cmake`; e.g. `CMAKE=/usr/bin/cmake cargo build --release`), or
+supply the flags explicitly with `CXXFLAGS="-O3 -DNDEBUG" cargo build --release`.
+
 ### Web Application Installation
 
 #### sigmakee.dev

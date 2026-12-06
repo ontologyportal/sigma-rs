@@ -76,6 +76,12 @@ This should produce a binary in the root of the project in the `target/` folder
 (note that this folder is ignored by git so you won't accidentally commit a 
 build binary).
 
+If the embedded Vampire build (`vampire-sys`) fails with `static assertion
+failed: VDEBUG and NDEBUG are not synchronized`, a stale CMake cache is the
+cause. Remove it with `rm -rf target/*/build/vampire-sys-*` and build again. See
+[the README's troubleshooting note](README.md#troubleshooting-vampire-sys-fails-with-vdebug-and-ndebug-are-not-synchronized)
+for details.
+
 To open the web application on a development server:
 
 ```
