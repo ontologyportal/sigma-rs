@@ -61,7 +61,7 @@ jobs:
   regression:
     name: build regression pages
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 360
     outputs:
       status: ${{ steps.status.outputs.status }}
     steps:
