@@ -227,7 +227,6 @@ mod tests {
     use crate::parse::dialect::ConvertedStmt;
 
     use super::*;
-    use std::assert_matches;
 
     fn kif(tptp: &str) -> String {
         formula_to_kif(tptp)
@@ -420,9 +419,11 @@ mod tests {
         // KIF: no statement framing — each step's bare formula.
         let kif = emit_proof(&p, "demo", Emitter::Kif);
         assert!(kif.is_complete());
-        assert_matches!(
-            &kif.converted[0],
-            ConvertedStmt::Converted(s) if s.contains("(=>\n  (human ?X)\n  (mortal ?X))"),
+        assert!(
+            matches!(
+                &kif.converted[0],
+                ConvertedStmt::Converted(s) if s.contains("(=>\n  (human ?X)\n  (mortal ?X))")
+            ),
             "got: {:?}",
             kif.converted[0]
         );

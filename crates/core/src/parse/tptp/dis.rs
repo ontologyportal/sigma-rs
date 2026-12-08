@@ -719,7 +719,6 @@ fn styled(node: &AstNode, indent: usize, _color: bool, typed: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::assert_matches;
 
     use super::*;
     use crate::parse::ast::Span;
@@ -756,30 +755,30 @@ mod tests {
         let f = parse_one("(=> (instance ?X Human) (mortal ?X))");
         let r = Emitter::Tptp(TptpLang::Fof).emit_one(&ann(Role::Axiom, "a1", f));
         assert!(r.is_complete());
-        assert_matches!(
+        assert!(matches!(
             r.converted.last(),
             Some(ConvertedStmt::Converted(s)) if s == "fof(a1, axiom, (! [X] : (instance(X,'Human') => mortal(X))))."
-        );
+        ));
     }
 
     #[test]
     fn fof_closure_skips_bound_vars_and_keeps_order() {
         let f = parse_one("(=> (p ?X ?Z) (exists (?Y) (q ?X ?Y)))");
         let r = Emitter::Tptp(TptpLang::Fof).emit_one(&ann(Role::Plain, "f7", f));
-        assert_matches!(
+        assert!(matches!(
             r.converted.last(),
             Some(ConvertedStmt::Converted(s)) if s == "fof(f7, plain, (! [X,Z] : (p(X,Z) => (? [Y] : q(X,Y)))))."
-        );
+        ));
     }
 
     #[test]
     fn cnf_keeps_free_variables_open() {
         let clause = parse_one("(or (p ?X) (not (q ?X)))");
         let r = Emitter::Tptp(TptpLang::Cnf).emit_one(&ann(Role::Axiom, "c1", clause));
-        assert_matches!(
+        assert!(matches!(
             r.converted.last(),
             Some(ConvertedStmt::Converted(s)) if s == "cnf(c1, axiom, (p(X) | (~ q(X))))."
-        );
+        ));
     }
 
     #[test]
@@ -791,15 +790,19 @@ mod tests {
             ann(Role::Axiom, "c2", quant),
         ];
         let r = Emitter::Tptp(TptpLang::Cnf).emit(&doc);
-        assert_matches!(
-            &r.converted[0],
-            ConvertedStmt::Converted(s) if s.starts_with("cnf(c1, axiom,") && s.contains("p(X) | (~ q(X))"),
+        assert!(
+            matches!(
+                &r.converted[0],
+                ConvertedStmt::Converted(s) if s.starts_with("cnf(c1, axiom,") && s.contains("p(X) | (~ q(X))")
+            ),
             "unexpected conversion: {:?}",
             r.converted[0]
         );
-        assert_matches!(
-            &r.converted[1],
-            ConvertedStmt::Dropped { name, .. } if name.as_deref() == Some("c2"),
+        assert!(
+            matches!(
+                &r.converted[1],
+                ConvertedStmt::Dropped { name, .. } if name.as_deref() == Some("c2")
+            ),
             "expected dropped c2, got: {:?}",
             r.converted[1]
         );
@@ -810,30 +813,38 @@ mod tests {
         let c1 = ann(Role::Axiom, "c1", parse_one("(p ?X)"));
         let c2 = ann(Role::Axiom, "c2", parse_one("(or (p ?X) (q ?X))"));
         let all_clausal = Emitter::Tptp(TptpLang::Auto).emit(&[c1.clone(), c2.clone()]);
-        assert_matches!(
-            &all_clausal.converted[0],
-            ConvertedStmt::Converted(s) if s.contains("cnf(c1"),
+        assert!(
+            matches!(
+                &all_clausal.converted[0],
+                ConvertedStmt::Converted(s) if s.contains("cnf(c1")
+            ),
             "expected cnf(c1), got: {:?}",
             all_clausal.converted[0]
         );
-        assert_matches!(
-            &all_clausal.converted[1],
-            ConvertedStmt::Converted(s) if s.contains("cnf(c2"),
+        assert!(
+            matches!(
+                &all_clausal.converted[1],
+                ConvertedStmt::Converted(s) if s.contains("cnf(c2")
+            ),
             "expected cnf(c2), got: {:?}",
             all_clausal.converted[1]
         );
 
         let quant = ann(Role::Conjecture, "g", parse_one("(forall (?X) (p ?X))"));
         let mixed = Emitter::Tptp(TptpLang::Auto).emit(&[c1, quant]);
-        assert_matches!(
-            &mixed.converted[0],
-            ConvertedStmt::Converted(s) if s.contains("fof(c1"),
+        assert!(
+            matches!(
+                &mixed.converted[0],
+                ConvertedStmt::Converted(s) if s.contains("fof(c1")
+            ),
             "expected fof(c1), got: {:?}",
             mixed.converted[0]
         );
-        assert_matches!(
-            &mixed.converted[1],
-            ConvertedStmt::Converted(s) if s.contains("fof(g, conjecture"),
+        assert!(
+            matches!(
+                &mixed.converted[1],
+                ConvertedStmt::Converted(s) if s.contains("fof(g, conjecture")
+            ),
             "expected fof(g, conjecture), got: {:?}",
             mixed.converted[1]
         );
@@ -880,21 +891,27 @@ mod tests {
             parse_one("(not (q a))"),
         );
         let r = Emitter::Tptp(TptpLang::Fof).emit(&[input, derived, negc]);
-        assert_matches!(
-            &r.converted[0],
-            ConvertedStmt::Converted(s) if s == "fof(f1, axiom, (! [X] : p(X)), file('p.kif')).",
+        assert!(
+            matches!(
+                &r.converted[0],
+                ConvertedStmt::Converted(s) if s == "fof(f1, axiom, (! [X] : p(X)), file('p.kif'))."
+            ),
             "got: {:?}",
             r.converted[0]
         );
-        assert_matches!(
-            &r.converted[1],
-            ConvertedStmt::Converted(s) if s == "fof(f3, plain, q(a), inference(resolution, [status(thm)], [f1,f2])).",
+        assert!(
+            matches!(
+                &r.converted[1],
+                ConvertedStmt::Converted(s) if s == "fof(f3, plain, q(a), inference(resolution, [status(thm)], [f1,f2]))."
+            ),
             "got: {:?}",
             r.converted[1]
         );
-        assert_matches!(
-            &r.converted[2],
-            ConvertedStmt::Converted(s) if s == "fof(f2, negated_conjecture, (~ q(a)), inference(negate_conjecture, [status(cth)], [])).",
+        assert!(
+            matches!(
+                &r.converted[2],
+                ConvertedStmt::Converted(s) if s == "fof(f2, negated_conjecture, (~ q(a)), inference(negate_conjecture, [status(cth)], []))."
+            ),
             "got: {:?}",
             r.converted[2]
         );
@@ -1018,9 +1035,11 @@ mod tests {
         );
         let r = Emitter::Tptp(TptpLang::Fof).emit_one(&ann(Role::Axiom, "a1", f));
         assert!(r.is_complete());
-        assert_matches!(
-            &r.converted[0],
-            ConvertedStmt::Converted(s) if s.starts_with("fof(a1, axiom,\n  (") && s.trim_end().ends_with("))."),
+        assert!(
+            matches!(
+                &r.converted[0],
+                ConvertedStmt::Converted(s) if s.starts_with("fof(a1, axiom,\n  (") && s.trim_end().ends_with(")).")
+            ),
             "got: {:?}",
             r.converted[0]
         );

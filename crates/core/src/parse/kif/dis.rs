@@ -719,7 +719,6 @@ mod format_document_tests {
 #[cfg(test)]
 mod tests {
     use crate::parse::dialect::ConvertedStmt;
-    use std::assert_matches;
 
     use super::*;
     use crate::parse::ast::{Role, Span};
@@ -793,7 +792,7 @@ mod tests {
         let n = parse_one("(exists (?A ?B) (and (member ?A ?P) (instance ?A SomeLongClassName)))");
         let r = Emitter::Kif.emit_one(&n);
         assert!(r.is_complete());
-        assert_matches!(r.converted.last(), Some(ConvertedStmt::Converted(s)) if *s == n.format_plain(0));
+        assert!(matches!(r.converted.last(), Some(ConvertedStmt::Converted(s)) if *s == n.format_plain(0)));
     }
 
     #[test]
@@ -807,10 +806,10 @@ mod tests {
             span: Span::default(),
         };
         assert_eq!(ann.flat(), inner.flat());
-        assert_matches!(
+        assert!(matches!(
             Emitter::Kif.emit_one(&ann).converted.last(),
             Some(ConvertedStmt::Converted(s)) if *s == inner.format_plain(0)
-        );
+        ));
     }
 
     /// Count consecutive `((` runs on one line — i.e. two opens landing back
