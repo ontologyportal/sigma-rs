@@ -496,6 +496,17 @@ impl TranslationLayer {
                 }
                 let a = self.element_to_term(a_el, b_sort, a_sort, mode, vars, decls)?;
                 let b = self.element_to_term(b_el, a_sort, b_sort, mode, vars, decls)?;
+                // Variable terms carry no sort of their own in the embedded API.
+                // Preserve their numeric sort on the equality literal.
+                if let (Some(lhs), Some(rhs)) = (a_sort, b_sort) {
+                    if !mode.hide_numbers && lhs == rhs && lhs != Sort::Individual {
+                        return Some(Formula::EqTyped {
+                            lhs: a,
+                            rhs: b,
+                            sort: lhs.into(),
+                        });
+                    }
+                }
                 Some(Formula::eq(a, b))
             }
             OpKind::ForAll | OpKind::Exists => {

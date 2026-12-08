@@ -614,6 +614,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn real_variable_equality_preserves_sort_in_ir() {
+        let trans = make_trans(
+            "(subclass RealNumber Quantity)
+             (=> (and (instance ?X RealNumber) (instance ?Y RealNumber)) (equal ?X ?Y))",
+        );
+        let sid = roots_of(&trans)
+            .into_iter()
+            .find(|&sid| {
+                crate::syntactic::sentence_to_plain_kif(sid, &trans.semantic.syntactic)
+                    .contains("(equal ")
+            })
+            .expect("equality rule");
+        let cf = trans.formula_tff(sid).expect("typed rule");
+        let mut body = &cf.formula;
+        while let IrFormula::ForallTyped(_, sort, inner) = body {
+            assert_eq!(sort.tptp_name(), "$real");
+            body = inner;
+        }
+        let IrFormula::Imp(_, conclusion) = body else {
+            panic!("expected implication, got {body:?}");
+        };
+        assert!(matches!(
+            conclusion.as_ref(),
+            IrFormula::EqTyped { sort, .. } if sort.tptp_name() == "$real"
+        ));
+    }
+
     const INTEGER_ARITHMETIC_SIGNATURES: &str = "
         (subclass Integer RationalNumber)
         (subclass RationalNumber RealNumber)
