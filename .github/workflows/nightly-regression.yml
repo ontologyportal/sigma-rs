@@ -71,7 +71,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: regression-pages
+          key: regression-pages-${{ hashFiles('.github/scripts/vampire-hol-sort-check.patch') }}
 
       # ---- Regression battery: nightly cron / manual dispatch only ----------
       - name: Install CMake + toolchain deps (embedded Vampire FFI)
@@ -110,7 +110,18 @@ jobs:
 
       - name: Build sumo (release)
         if: github.event_name != 'push'
-        run: cargo build --release --bin sumo
+        run: |
+          # The pinned Vampire API inherits the sort-checking mode of the
+          # previous proof. Enable polymorphic checking before constructing HOL
+          # applications until the dependency ships the fix.
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          manifest=$(cargo metadata --locked --format-version 1 --filter-platform "$host" |
+            python3 -c 'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "vampire-sys"))')
+          patched="$RUNNER_TEMP/vampire-sys"
+          mkdir -p "$patched"
+          cp -a "$(dirname "$manifest")/." "$patched/"
+          patch --batch --forward --fuzz=0 -d "$patched" -p1 < .github/scripts/vampire-hol-sort-check.patch
+          cargo --config "paths = [\"$patched\"]" build --locked --release --bin sumo
 
       # The scraped TPTP tree only changes when the problem list (or the
       # scraper) does — cache it so tptp.org is normally never touched.
