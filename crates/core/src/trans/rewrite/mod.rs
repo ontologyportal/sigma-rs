@@ -41,6 +41,7 @@ pub(crate) use extract::{extract_case1_rules, extract_case2_rules, RewriteRule};
 pub(crate) use predvar::{
     detect_predvar_schemas, is_bare_positive_assertion, Bound, PredVarSchema,
 };
+pub(super) use preprocess::domain_guards;
 use preprocess::inject_domain_guards;
 
 // `HashSet` / `SentenceId` are used by `build_rewrite_program` below (and the

@@ -83,15 +83,18 @@ WORK="$OUT/work"
 rm -rf "$WORK" && mkdir -p "$WORK"
 CFG="$WORK/config.xml"
 CONSTITUENTS="Merge.kif Mid-level-ontology.kif english_format.kif domainEnglishFormat.kif
-ArabicCulture.kif Anatomy.kif arteries.kif Biography.kif Cars.kif Catalog.kif
-Communications.kif ComputerInput.kif ComputingBrands.kif CountriesAndRegions.kif
+ArabicCulture.kif Anatomy.kif arteries.kif Astronomy.kif Biography.kif Cars.kif Catalog.kif
+Cellular&TelephoneArchitecture.kif Communications.kif ComputerInput.kif ComputingBrands.kif CountriesAndRegions.kif
 Dining.kif Economy.kif emotion.kif engineering.kif Facebook.kif FinancialOntology.kif
-Food.kif Geography.kif Government.kif Hotel.kif Justice.kif Languages.kif Law.kif
+Food.kif Geography.kif Government.kif GymEquipment.kif Hotel.kif Justice.kif Languages.kif Law.kif
 Media.kif Medicine.kif MilitaryDevices.kif Military.kif MilitaryPersons.kif
 MilitaryProcesses.kif Music.kif development/Muscles.kif naics.kif People.kif
 pictureList.kif pictureList-ImageNet.kif QoSontology.kif Sports.kif
 TransnationalIssues.kif Transportation.kif TransportDetail.kif UXExperimentalTerms.kif
-VirusProteinAndCellPart.kif Weather.kif WMD.kif capabilities.kif"
+VirusProteinAndCellPart.kif Weather.kif WMD.kif capabilities.kif
+development/COLREG.kif development/modals.kif
+development/NetworkRelations.kif development/NetworkZones.kif development/RepairInZone.kif development/ZoneRepairPolicy.kif
+development/ROE_Master.kif development/ROE_Supplementary.kif development/ROE_Series.kif"
 
 note "== load ontology ($SUMO_GIT @ $SUMO_BRANCH) =="
 declare_args=()

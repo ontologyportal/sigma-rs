@@ -6,14 +6,15 @@
 //! reported only where two branches meet: a disjoint pair already reachable
 //! from one parent alone is that parent's conflict, flagged at its own edge.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use thiserror::Error;
 
 use crate::semantics::errors::{semantic_error, BoxedError};
+use crate::semantics::types::RelationDomain;
 use crate::semantics::validate::cx::Cx;
 use crate::semantics::validate::traits::FormulaValidator;
-use crate::{Element, SentenceId, SymbolId, TaxRelation};
+use crate::{Element, OpKind, SentenceId, SymbolId, TaxRelation};
 
 use super::common::superclasses;
 
@@ -59,6 +60,28 @@ semantic_error!(
     },
 );
 
+/// A rule premise requires incompatible types for the same variable.
+#[derive(Debug, Clone, Error)]
+#[error("rule premise requires '?{var}' to belong to disjoint classes ({class1} and {class2})")]
+pub struct DisjointVariableTypes {
+    pub sid: Vec<SentenceId>,
+    pub var: String,
+    pub class1: String,
+    pub class2: String,
+}
+semantic_error!(
+    DisjointVariableTypes,
+    "E034",
+    "disjoint-variable-types",
+    Error,
+    fn anchors(&self) -> (Vec<SentenceId>, i32) {
+        (self.sid.clone(), -1)
+    },
+    fn highlight_var(&self) -> Option<String> {
+        Some(self.var.clone())
+    },
+);
+
 pub(crate) struct DisjointClasses;
 
 impl FormulaValidator for DisjointClasses {
@@ -68,6 +91,9 @@ impl FormulaValidator for DisjointClasses {
         let Some(s) = cx.sentence(root) else {
             return Vec::new();
         };
+        if matches!(s.op(), Some(OpKind::Implies | OpKind::ForAll)) {
+            return check_rule_premise(cx, root);
+        }
         let [Element::Symbol(head), Element::Symbol(sym), Element::Symbol(class)] =
             s.elements.as_slice()
         else {
@@ -113,6 +139,121 @@ impl FormulaValidator for DisjointClasses {
     }
 }
 
+struct Requirement {
+    class: SymbolId,
+    source: SentenceId,
+    variable: String,
+}
+
+fn check_rule_premise(cx: &Cx<'_>, root: SentenceId) -> Vec<BoxedError> {
+    let mut sid = root;
+    let premise = loop {
+        let Some(sentence) = cx.sentence(sid) else {
+            return Vec::new();
+        };
+        match (
+            sentence.op(),
+            sentence.elements.get(1),
+            sentence.elements.get(2),
+        ) {
+            (Some(OpKind::ForAll), _, Some(Element::Sub(body))) => sid = *body,
+            (Some(OpKind::Implies), Some(Element::Sub(premise)), _) => break *premise,
+            _ => return Vec::new(),
+        }
+    };
+
+    let mut requirements = BTreeMap::new();
+    collect_requirements(cx, premise, false, &mut requirements);
+    let mut errors = Vec::new();
+    for types in requirements.values().filter(|types| types.len() > 1) {
+        let ancestors: Vec<_> = types
+            .iter()
+            .map(|req| superclasses(cx, req.class))
+            .collect();
+        'pairs: for (i, own) in ancestors.iter().enumerate() {
+            for (j, theirs) in ancestors.iter().enumerate().skip(i + 1) {
+                if let Some((a, b, fact)) = first_conflict(cx, own, theirs) {
+                    errors.push(Box::new(DisjointVariableTypes {
+                        sid: vec![types[i].source, types[j].source, fact],
+                        var: types[i].variable.clone(),
+                        class1: cx.sym_name(a),
+                        class2: cx.sym_name(b),
+                    }) as BoxedError);
+                    break 'pairs;
+                }
+            }
+        }
+    }
+    errors
+}
+
+/// Collect requirements from positive conjuncts. Within an atom, only
+/// descend into function terms, since relations can also take formulas as
+/// arguments and those formulas need not be true.
+fn collect_requirements(
+    cx: &Cx<'_>,
+    sid: SentenceId,
+    term: bool,
+    out: &mut BTreeMap<SymbolId, Vec<Requirement>>,
+) {
+    let Some(sentence) = cx.sentence(sid) else {
+        return;
+    };
+    let Some((head, args)) = sentence.elements.split_first() else {
+        return;
+    };
+    match head {
+        Element::Op(OpKind::And | OpKind::Equal) if !term => {
+            let term = matches!(head, Element::Op(OpKind::Equal));
+            for arg in args {
+                if let Element::Sub(child) = arg {
+                    collect_requirements(cx, *child, term, out);
+                }
+            }
+        }
+        Element::Symbol(head) if !term || cx.is_function(head.id()) => {
+            let domain = cx.domain(head.id());
+            let explicit_type = match args {
+                [Element::Variable { .. }, Element::Symbol(class)]
+                    if !term && cx.tax_role(head.id()) == Some(TaxRelation::Instance) =>
+                {
+                    Some(class.id())
+                }
+                _ => None,
+            };
+            for (index, arg) in args.iter().enumerate() {
+                match arg {
+                    Element::Sub(child) => collect_requirements(cx, *child, true, out),
+                    Element::Variable {
+                        id,
+                        name,
+                        is_row: false,
+                        ..
+                    } => {
+                        let declared = match domain.get(index) {
+                            Some(RelationDomain::Domain(class)) => Some(*class),
+                            _ => None,
+                        };
+                        let explicit = explicit_type.filter(|_| index == 0);
+                        for class in declared.into_iter().chain(explicit) {
+                            let types = out.entry(*id).or_default();
+                            if !types.iter().any(|req| req.class == class) {
+                                types.push(Requirement {
+                                    class,
+                                    source: sid,
+                                    variable: name.clone(),
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The first disjoint pair `(a, b, fact)` with `a` reachable only from `own`
 /// and `b` only from `theirs`.
 fn first_conflict(
@@ -136,9 +277,11 @@ fn first_conflict(
 mod tests {
     use std::path::PathBuf;
 
-    use crate::semantics::validate::test_support::{codes_in, kif_layer, root_by_head_with};
+    use crate::semantics::validate::test_support::{
+        codes_in, kif_layer, root_by_head_with, root_by_op, roots,
+    };
     use crate::semantics::SemanticLayer;
-    use crate::{Element, KnowledgeBase, SentenceId};
+    use crate::{Element, KnowledgeBase, OpKind, SentenceId, Severity};
 
     const BASE: &str = "
         (subclass Organism Entity)
@@ -248,25 +391,92 @@ mod tests {
     }
 
     #[test]
+    fn e034_reports_inherited_conflicts_and_evidence() {
+        let layer = kif_layer(&format!(
+            "{BASE}
+            (=> (and (instance ?X Dog) (instance ?X Tree)) (seen ?X))"
+        ));
+        let root = root_by_op(&layer, OpKind::Implies);
+        let findings = layer
+            .validator_scoped(crate::semantics::types::Scope::Base)
+            .validate_sentence_collect(root);
+        let error = findings
+            .iter()
+            .find(|error| error.code() == "E034")
+            .unwrap();
+        assert_eq!(error.severity(), Severity::Error);
+        assert_eq!(
+            error.to_string(),
+            "rule premise requires '?X' to belong to disjoint classes (Animal and Plant)"
+        );
+        let (anchors, _) = error.anchors();
+        let fact = layer.syntactic.by_head("disjoint")[0];
+        assert_eq!(anchors.len(), 3);
+        assert_eq!(anchors[2], fact);
+    }
+
+    #[test]
+    fn e034_checks_domain_requirements_in_positive_function_terms() {
+        let layer = kif_layer(&format!(
+            "{BASE}
+            (subclass UnaryFunction Function)
+            (instance ObservationFn UnaryFunction)
+            (domain ObservationFn 1 Dog)
+            (domain grownAt 1 Tree)
+            (forall (?X ?Y)
+                (=> (and (equal ?Y (ObservationFn ?X)) (grownAt ?X Site)) (seen ?X)))"
+        ));
+        assert!(roots(&layer)
+            .into_iter()
+            .any(|root| codes_in(&layer, root).contains(&"E034")));
+    }
+
+    #[test]
+    fn e034_ignores_alternatives_negations_and_other_variables() {
+        for premise in [
+            "(or (instance ?X Dog) (instance ?X Tree))",
+            "(and (instance ?X Dog) (not (instance ?X Tree)))",
+            "(and (instance ?X Dog) (instance ?Y Tree))",
+            "(and (instance ?X Dog) (instance ?X Animal))",
+            "(and (instance ?X Dog) (exists (?X) (instance ?X Tree)))",
+            "(and (instance ?X Dog) (believes Rex (instance ?X Tree)))",
+        ] {
+            let layer = kif_layer(&format!("{BASE} (=> {premise} (seen ?X))"));
+            assert!(
+                roots(&layer)
+                    .into_iter()
+                    .all(|root| !codes_in(&layer, root).contains(&"E034")),
+                "{premise}"
+            );
+        }
+    }
+
+    #[test]
     fn later_disjoint_fact_invalidates_cached_validation() {
         let mut kb = KnowledgeBase::new();
         let promote = |kb: &mut KnowledgeBase, file: &str, kif: &str| {
             assert!(kb.reload_kif(kif, &PathBuf::from(file), file).ok);
             assert!(kb.make_session_axiomatic(file).is_ok());
         };
-        let count = |kb: &KnowledgeBase| {
+        let count = |kb: &KnowledgeBase, code| {
             kb.validate(crate::ValidationTarget::All, None)
                 .iter()
-                .filter(|d| d.code == "disjoint-instance")
+                .filter(|d| d.code == code)
                 .count()
         };
         promote(
             &mut kb,
             "a.kif",
-            "(subclass Animal Entity)\n(subclass Plant Entity)\n(instance Rex Animal)\n(instance Rex Plant)",
+            "(subclass Animal Entity)
+             (subclass Plant Entity)
+             (instance Rex Animal)
+             (instance Rex Plant)
+             (=> (and (instance ?X Animal) (instance ?X Plant)) (seen ?X))",
         );
-        assert_eq!(count(&kb), 0);
+        assert_eq!(count(&kb, "disjoint-instance"), 0);
+        assert_eq!(count(&kb, "disjoint-variable-types"), 0);
         promote(&mut kb, "b.kif", "(disjoint Animal Plant)");
-        assert_eq!(count(&kb), 2);
+        assert_eq!(count(&kb, "disjoint-instance"), 2);
+        assert_eq!(count(&kb, "disjoint-variable-types"), 1);
     }
 }

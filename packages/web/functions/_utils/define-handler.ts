@@ -121,8 +121,7 @@ async function turnSigned(
   );
 }
 
-/** GLM 4.7 Flash: native tool calls, about 11 neurons a turn at the start
- *  of a dialogue (2026-11-27), and allowed on Workers AI's free plan. */
+/** DeepSeek V4.1 Flash supports native tool calls for Define. */
 export const DEFINE_DEFAULT_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const DEFAULT_USER_DAILY = 150;
 

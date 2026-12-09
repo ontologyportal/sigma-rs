@@ -1179,8 +1179,18 @@ fn most_specific_returns_descendant_when_one_class_descends_from_another() {
     let dog = sem.syntactic.sym_id("Dog").unwrap();
     let animal = sem.syntactic.sym_id("Animal").unwrap();
     let entity = sem.syntactic.sym_id("Entity").unwrap();
-    assert_eq!(most_specific(&sem, &[dog, animal, entity]), Some(dog));
-    assert_eq!(most_specific(&sem, &[animal]), Some(animal));
+    assert_eq!(
+        most_specific(
+            &sem,
+            &[dog, animal, entity],
+            crate::semantics::types::Scope::Base
+        ),
+        Some(dog)
+    );
+    assert_eq!(
+        most_specific(&sem, &[animal], crate::semantics::types::Scope::Base),
+        Some(animal)
+    );
 }
 
 #[test]
@@ -1191,7 +1201,10 @@ fn most_specific_returns_none_for_cross_hierarchy_classes() {
     );
     let dog = sem.syntactic.sym_id("Dog").unwrap();
     let car = sem.syntactic.sym_id("Car").unwrap();
-    assert_eq!(most_specific(&sem, &[dog, car]), None);
+    assert_eq!(
+        most_specific(&sem, &[dog, car], crate::semantics::types::Scope::Base),
+        None
+    );
 }
 
 #[test]

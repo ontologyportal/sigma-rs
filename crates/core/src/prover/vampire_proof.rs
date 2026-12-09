@@ -328,6 +328,10 @@ pub fn result_from_transcript(
         Vec::new()
     };
 
+    // A satisfiable run can print parseable clauses in its Saturation output.
+    let has_proof =
+        has_proof && matches!(status, ProverStatus::Proved | ProverStatus::Inconsistent);
+
     // Preserve the raw SZS proof section verbatim so the `--proof tptp` CLI
     // path can emit Vampire's output without re-parsing.
     let proof_tptp = if has_proof {

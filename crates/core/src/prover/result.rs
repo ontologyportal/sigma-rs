@@ -108,6 +108,19 @@ pub struct ProverResult {
 }
 
 impl ProverResult {
+    /// Take the refutations from an inconsistent audit result. Some runners
+    /// return their refutation in the general proof field.
+    pub fn take_audit_refutations(&mut self) -> Vec<Vec<crate::prover::proof::KifProofStep>> {
+        if self.status != ProverStatus::Inconsistent {
+            return Vec::new();
+        }
+        let proofs = std::mem::take(&mut self.contradiction_proofs);
+        if proofs.is_empty() && !self.proof_kif.is_empty() {
+            return vec![std::mem::take(&mut self.proof_kif)];
+        }
+        proofs
+    }
+
     /// Input-completeness gate, caller side: `failures` input formulas never
     /// made it into the prover's clause set (assembly drop, staging error,
     /// load failure).  A missing input can only HIDE a refutation, never

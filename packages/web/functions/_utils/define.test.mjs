@@ -291,8 +291,8 @@ test("a turn calls the model with the tools and charges the shared budget", asyn
   assert.equal(sent.inputs.tools.length, 9);
   assert.equal(sent.inputs.messages[0].role, "system");
   assert.equal(await env.EXPLAIN.get("define:rl:octo:2026-11-27"), "1");
-  // 2000 * 5500 / 1e6 + 100 * 36400 / 1e6 = 14.64 -> 15
-  assert.equal(await env.EXPLAIN.get("budget:2026-11-27"), "15");
+  // DeepSeek V4.1 Flash: (2000 * 27273 + 100 * 109091) / 1e6 rounds up to 66.
+  assert.equal(await env.EXPLAIN.get("budget:2026-11-27"), "66");
   assert.match(body.sig, /^[A-Za-z0-9_-]{43}$/);
   // Not cached: the same turn calls the model again.
   await handleDefine(req(), env, NOW);
