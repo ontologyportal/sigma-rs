@@ -36,7 +36,6 @@ impl CacheBehavior for FormulasTff {
         &[
             crate::cache::events::EventKind::TaxonomyChanged,
             crate::cache::events::EventKind::DomainRangeChanged,
-            crate::cache::events::EventKind::PureAddition,
             crate::cache::events::EventKind::RootAdded,
             crate::cache::events::EventKind::RootRemoved,
         ]
@@ -53,6 +52,8 @@ impl CacheBehavior for FormulasTff {
             "translation::numeric_sorts",
             "translation::sort_annotations",
             "semantic::arity",
+            "semantic::domain",
+            "semantic::has_ancestor",
             "semantic::is_relation",
             "semantic::is_predicate",
             "semantic::is_function",
@@ -72,11 +73,10 @@ impl CacheBehavior for FormulasTff {
         let tax = events
             .iter()
             .any(|e| matches!(e, Event::TaxonomyChanged { .. }));
-        let pure = events.iter().any(|e| matches!(e, Event::PureAddition));
         let dr = events
             .iter()
             .any(|e| matches!(e, Event::DomainRangeChanged { .. }));
-        if (tax && !pure) || dr {
+        if tax || dr {
             store.clear();
         }
         // Removed roots evict.  Unlike the FOF cache, added roots are NOT

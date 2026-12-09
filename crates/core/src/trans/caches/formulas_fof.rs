@@ -32,7 +32,6 @@ impl CacheBehavior for FormulasFof {
         &[
             crate::cache::events::EventKind::TaxonomyChanged,
             crate::cache::events::EventKind::DomainRangeChanged,
-            crate::cache::events::EventKind::PureAddition,
             crate::cache::events::EventKind::RootAdded,
             crate::cache::events::EventKind::RootRemoved,
         ]
@@ -48,6 +47,8 @@ impl CacheBehavior for FormulasFof {
             "translation::numeric_sorts",
             "translation::sort_annotations",
             "semantic::arity",
+            "semantic::domain",
+            "semantic::has_ancestor",
             "semantic::is_relation",
             "semantic::is_predicate",
             "semantic::is_function",
@@ -67,11 +68,10 @@ impl CacheBehavior for FormulasFof {
         let tax = events
             .iter()
             .any(|e| matches!(e, Event::TaxonomyChanged { .. }));
-        let pure = events.iter().any(|e| matches!(e, Event::PureAddition));
         let dr = events
             .iter()
             .any(|e| matches!(e, Event::DomainRangeChanged { .. }));
-        if (tax && !pure) || dr {
+        if tax || dr {
             store.clear();
         }
         // Reactive eager translation: every ingested root — regardless of its

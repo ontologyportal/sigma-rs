@@ -104,13 +104,8 @@ where
             let mut result = session.kb().audit_consistency(&sids, &opts, manager.limit);
             session.kb_mut().flush_session(&sess);
             log::info!("{}", result.raw_output);
-            if result.contradiction_proofs.is_empty() && !result.proof_kif.is_empty() {
-                result
-                    .contradiction_proofs
-                    .push(std::mem::take(&mut result.proof_kif));
-            }
             let summary = serde_json::json!({ "test_bundle": tag, "sentences": sids.len() });
-            (result.contradiction_proofs, summary)
+            (result.take_audit_refutations(), summary)
         }
         file => {
             let scope = match &file {
@@ -231,10 +226,7 @@ where
                 locs.join(", ")
             ),
         );
-        let mut found = std::mem::take(&mut r.contradiction_proofs);
-        if found.is_empty() && !r.proof_kif.is_empty() {
-            found.push(std::mem::take(&mut r.proof_kif));
-        }
+        let found = r.take_audit_refutations();
         if !found.is_empty() {
             reproduced += 1;
         }

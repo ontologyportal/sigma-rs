@@ -377,7 +377,11 @@ impl TranslationLayer {
         let mut decls = Decls::default();
         let body = self.sid_to_formula(&sentence, mode, &var_sorts, &mut decls)?;
 
-        let mut formula = body;
+        let mut formula = if existential {
+            body
+        } else {
+            self.guard_implication(sid, &sentence, body, mode, &var_sorts, &all, &mut decls)?
+        };
         for &(id, idx) in &free {
             formula = self.wrap_quantifier(idx, id, formula, existential, mode, &var_sorts);
         }
@@ -397,6 +401,54 @@ impl TranslationLayer {
             pred_decls: decls.preds,
         };
         Some((cf, qvm))
+    }
+
+    // Add the guards to the translated axiom so the existing source ID still
+    // identifies the formula in the prover's proof.
+    #[allow(clippy::too_many_arguments)]
+    fn guard_implication(
+        &self,
+        sid: SentenceId,
+        sentence: &Sentence,
+        body: Formula,
+        mode: Mode,
+        vars: &VarSorts,
+        indices: &HashMap<SymbolId, u32>,
+        decls: &mut Decls,
+    ) -> Option<Formula> {
+        let Formula::Imp(antecedent, consequent) = body else {
+            return Some(body);
+        };
+        let Some(Element::Sub(antecedent_sid)) = sentence.elements.get(1) else {
+            return Some(Formula::Imp(antecedent, consequent));
+        };
+        let guards =
+            crate::trans::rewrite::domain_guards(&self.semantic, sid, *antecedent_sid, mode.scope);
+        if guards.is_empty() {
+            return Some(Formula::Imp(antecedent, consequent));
+        }
+
+        let syntactic = &self.semantic.syntactic;
+        let instance = InternedSym("instance".into());
+        let mut premise = Vec::with_capacity(guards.len() + 1);
+        for (variable, class) in guards {
+            let guard = Sentence {
+                parent: Vec::new(),
+                elements: smallvec::smallvec![
+                    Element::Symbol(instance.clone()),
+                    Element::Variable {
+                        id: variable,
+                        name: String::new(),
+                        is_row: false,
+                        var_index: *indices.get(&variable)?,
+                    },
+                    Element::Symbol(InternedSym(syntactic.sym_name(class)?)),
+                ],
+            };
+            premise.push(self.atomic_to_formula(&guard, mode, vars, decls)?);
+        }
+        premise.push(*antecedent);
+        Some(Formula::imp(Formula::and(premise), *consequent))
     }
 
     fn sym_name_string(&self, id: SymbolId) -> String {

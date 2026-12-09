@@ -263,11 +263,7 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
             let started = crate::clock::Instant::now();
             let mut r = self.audit_with(prover, focus, opts, limit - proofs.len());
             inconsistent |= r.status == ProverStatus::Inconsistent;
-            let mut found = std::mem::take(&mut r.contradiction_proofs);
-            if found.is_empty() && !r.proof_kif.is_empty() {
-                found.push(std::mem::take(&mut r.proof_kif));
-            }
-            for steps in found {
+            for steps in r.take_audit_refutations() {
                 let mut culprits: Vec<SentenceId> =
                     steps.iter().filter_map(|s| s.source_sid).collect();
                 culprits.sort_unstable();
@@ -1047,6 +1043,79 @@ fof(f4, plain, $false, inference(resolution, [], [f1, f3])).\n\
             !tptp.contains("s__Tweety"),
             "an unrelated axiom leaked into the neighborhood:\n{tptp}"
         );
+    }
+
+    #[test]
+    fn sampled_audit_emits_one_guarded_rule_and_ignores_saturation_output() {
+        let runner = Arc::new(Canned {
+            transcript: "% SZS status Satisfiable for input\n\
+% SZS output start Saturation.\n\
+cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
+% SZS output end Saturation.\n",
+            seen: Mutex::new(Vec::new()),
+        });
+        let mut kb = kb_with(runner.clone());
+        let signatures = "(subclass BinaryFunction Function)
+            (domain instance 1 Entity)
+            (domain instance 2 Entity)
+            (instance Mean3SecondWindSpeedListFn BinaryFunction)
+            (domain Mean3SecondWindSpeedListFn 1 GeographicArea)
+            (domain Mean3SecondWindSpeedListFn 2 TimeInterval)";
+        let rule = "(=> (equal ?SPEEDLIST (Mean3SecondWindSpeedListFn ?PLACE ?TIME))
+            (exists (?TIMEDUR)
+                (and (instance ?TIMEDUR TimeDuration)
+                     (equal ?TIMEDUR TwoMinutes)
+                     (duration ?TIME ?TIMEDUR))))";
+        for (file, text) in [("signature.kif", signatures), ("weather.kif", rule)] {
+            let result = kb.reload_kif(text, &std::path::PathBuf::from(file), file);
+            assert!(result.ok, "{:?}", result.diagnostics);
+            kb.make_session_axiomatic(file).expect("promote");
+        }
+        let focus = kb.file_roots("weather.kif");
+        let sample = super::AuditSample {
+            count: 1,
+            batch: 1,
+            limit: 1,
+            seed: 0,
+            step: 0,
+        };
+        let opts = ExternalOpts {
+            mode: crate::TptpLang::Fof,
+            ..ExternalOpts::default()
+        };
+        let result = kb.audit_sampled(&focus, sample, &opts);
+        assert_eq!(result.batches[0].outcome.status, ProverStatus::Consistent);
+        assert!(result.batches[0].outcome.proof_kif.is_empty());
+        assert!(result.result.contradiction_proofs.is_empty());
+
+        let replacement = signatures.replace("TimeInterval", "ObservationInterval");
+        let result = kb.reload_kif(
+            &replacement,
+            &std::path::PathBuf::from("signature.kif"),
+            "signature.kif",
+        );
+        assert!(result.ok, "{:?}", result.diagnostics);
+        kb.make_session_axiomatic("signature.kif").expect("promote");
+        kb.audit_sampled(&focus, sample, &opts);
+
+        let seen = runner.seen.lock().unwrap();
+        for (problem, interval) in seen.iter().zip(["TimeInterval", "ObservationInterval"]) {
+            let lines: Vec<_> = problem
+                .lines()
+                .filter(|line| line.contains("s__Mean3SecondWindSpeedListFn("))
+                .collect();
+            assert_eq!(lines.len(), 1, "{problem}");
+            let (premise, _) = lines[0].split_once(" => ").expect("implication");
+            assert!(premise.contains(",s__GeographicArea)"), "{premise}");
+            assert!(premise.contains(&format!(",s__{interval})")), "{premise}");
+            assert!(!premise.contains(",s__Entity)"), "{premise}");
+            assert!(
+                lines[0].contains(&format!("kb_{}", focus[0])),
+                "{}",
+                lines[0]
+            );
+        }
+        assert_eq!(seen.len(), 2);
     }
 
     #[test]

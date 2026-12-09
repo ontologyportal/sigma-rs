@@ -6,9 +6,11 @@ use smallvec::smallvec;
 
 use super::subst::{collect_conjuncts, decompose_implication};
 use crate::parse::ast::OpKind;
+use crate::semantics::consts::ROOT_SYMBOL;
+use crate::semantics::types::{RelationDomain, Scope};
 use crate::semantics::SemanticLayer;
 use crate::syntactic::SyntacticLayer;
-use crate::types::{Element, ElementVec, InternedSym, SentenceId, SymbolId};
+use crate::types::{Element, ElementVec, InternedSym, SentenceId, Symbol, SymbolId};
 
 /// For each implication in `seed`, scan every use of free variables in
 /// predicate/function argument positions, look up `domain(rel)[pos]` for
@@ -23,9 +25,8 @@ pub(crate) fn inject_domain_guards(
     seed: &[SentenceId],
     suppressed: &mut HashSet<SentenceId>,
 ) -> Vec<SentenceId> {
-    let instance_id = match semantic.syntactic.sym_id("instance") {
-        Some(id) => id,
-        None => return Vec::new(),
+    let Some(instance_id) = semantic.syntactic.sym_id("instance") else {
+        return Vec::new();
     };
 
     // Phase 1 — plan injections under immutable access.
@@ -47,44 +48,8 @@ pub(crate) fn inject_domain_guards(
             continue;
         };
 
-        let mut var_uses: HashMap<SymbolId, Vec<SymbolId>> = HashMap::new();
-        collect_var_uses(semantic, sid, &mut var_uses);
-
-        let existing = collect_instance_guards(&semantic.syntactic, ant_sid, instance_id);
-
-        let mut guards: Vec<(SymbolId, SymbolId)> = Vec::new();
-        for (var_id, classes) in var_uses {
-            let dedup: Vec<SymbolId> = {
-                let mut seen = HashSet::new();
-                classes
-                    .into_iter()
-                    .filter(|c| *c != u64::MAX && seen.insert(*c))
-                    .collect()
-            };
-            if dedup.is_empty() {
-                continue;
-            }
-
-            let Some(class_id) = most_specific(semantic, &dedup) else {
-                continue;
-            };
-
-            // An existing `(instance ?V G)` guard subsumes our candidate if
-            // class_id has G as an ancestor (candidate equally or more specific).
-            if let Some(set) = existing.get(&var_id) {
-                if set
-                    .iter()
-                    .any(|g| *g == class_id || semantic.has_ancestor(class_id, *g))
-                {
-                    continue;
-                }
-            }
-            guards.push((var_id, class_id));
-        }
-
+        let guards = domain_guards(semantic, sid, ant_sid, Scope::Base);
         if !guards.is_empty() {
-            // Sort for determinism.
-            guards.sort_unstable_by_key(|&(v, c)| (v, c));
             plans.push(Plan {
                 sid,
                 ant_sid,
@@ -158,6 +123,35 @@ pub(crate) fn inject_domain_guards(
     new_sids
 }
 
+/// Find the missing instance guards for the free variables of an implication.
+pub(in crate::trans) fn domain_guards(
+    semantic: &SemanticLayer,
+    sid: SentenceId,
+    antecedent: SentenceId,
+    scope: Scope,
+) -> Vec<(SymbolId, SymbolId)> {
+    let instance_id = Symbol::hash_name("instance");
+    let mut uses = HashMap::new();
+    collect_var_uses(semantic, sid, scope, &mut uses);
+    let existing = collect_instance_guards(&semantic.syntactic, antecedent, instance_id);
+    let mut guards = Vec::new();
+    for (variable, classes) in uses {
+        let Some(class) = most_specific(semantic, &classes, scope) else {
+            continue;
+        };
+        if existing.get(&variable).is_some_and(|guards| {
+            guards
+                .iter()
+                .any(|&guard| semantic.has_ancestor_scoped(guard, class, scope))
+        }) {
+            continue;
+        }
+        guards.push((variable, class));
+    }
+    guards.sort_unstable();
+    guards
+}
+
 /// Walk the sentence tree rooted at `sid`, recording every
 /// `(var_id, domain(rel)[pos].id())` pair where a variable appears as an
 /// argument to a Symbol-headed atom.  Quantifier scopes (`forall`/`exists`)
@@ -166,6 +160,7 @@ pub(crate) fn inject_domain_guards(
 fn collect_var_uses(
     semantic: &SemanticLayer,
     sid: SentenceId,
+    scope: Scope,
     out: &mut HashMap<SymbolId, Vec<SymbolId>>,
 ) {
     let syntactic = &semantic.syntactic;
@@ -177,17 +172,19 @@ fn collect_var_uses(
         Some(Element::Symbol(head_sym)) => {
             let head_id = head_sym.id();
             // Snapshot the domain so subsequent recursive calls don't reborrow.
-            let domain = semantic.domain(head_id);
+            let domain = semantic.domain_scoped(head_id, scope);
             for (i, elem) in sentence.elements[1..].iter().enumerate() {
                 match elem {
-                    Element::Variable { id, .. } => {
-                        let class_id = domain.get(i).and_then(|d| d.id()).unwrap_or(u64::MAX);
-                        if class_id != u64::MAX {
-                            out.entry(*id).or_default().push(class_id);
+                    // Requiring an explicit Entity fact would block rules
+                    // used to derive that fact.
+                    Element::Variable { id, .. } => match domain.get(i) {
+                        Some(RelationDomain::Domain(class)) if *class != ROOT_SYMBOL.id() => {
+                            out.entry(*id).or_default().push(*class);
                         }
-                    }
+                        _ => {}
+                    },
                     Element::Sub(child) => {
-                        collect_var_uses(semantic, *child, out);
+                        collect_var_uses(semantic, *child, scope, out);
                     }
                     _ => {}
                 }
@@ -201,7 +198,7 @@ fn collect_var_uses(
             }
             for elem in sentence.elements[1..].iter() {
                 if let Element::Sub(child) = elem {
-                    collect_var_uses(semantic, *child, out);
+                    collect_var_uses(semantic, *child, scope, out);
                 }
             }
         }
@@ -246,10 +243,14 @@ fn collect_instance_guards(
 /// Among `candidates`, find one `c` that is a descendant (via the taxonomy)
 /// of every other candidate.  Returns `None` when no single winner exists
 /// (cross-hierarchy ambiguity — caller should skip injection).
-pub(super) fn most_specific(semantic: &SemanticLayer, candidates: &[SymbolId]) -> Option<SymbolId> {
+pub(super) fn most_specific(
+    semantic: &SemanticLayer,
+    candidates: &[SymbolId],
+    scope: Scope,
+) -> Option<SymbolId> {
     candidates.iter().copied().find(|&c| {
         candidates
             .iter()
-            .all(|&other| semantic.has_ancestor(c, other))
+            .all(|&other| semantic.has_ancestor_scoped(c, other, scope))
     })
 }
