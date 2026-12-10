@@ -71,6 +71,111 @@ test("formatKif is idempotent", () => {
   assert.equal(formatKif(EXPECTED), EXPECTED);
 });
 
+test("formatKif breaks before every open paren but a variable list", () => {
+  const src =
+    "(forall (?T ?Y) (=> (and (instance ?T USThanksgivingDay) (during ?T ?Y)" +
+    " (instance ?Y (YearFn 2034))) (instance ?T (DayFn 22 (MonthFn November" +
+    " (YearFn 2034))))))";
+  assert.equal(
+    formatKif(src),
+    [
+      "(forall (?T ?Y)",
+      "  (=>",
+      "    (and",
+      "      (instance ?T USThanksgivingDay)",
+      "      (during ?T ?Y)",
+      "      (instance ?Y",
+      "        (YearFn 2034)))",
+      "    (instance ?T",
+      "      (DayFn 22",
+      "        (MonthFn November",
+      "          (YearFn 2034))))))",
+    ].join("\n"),
+  );
+});
+
+test("formatKif joins atoms and closing parens onto the current line", () => {
+  const src = [
+    "(=>",
+    "  (equal",
+    "    (RemainderFn ?N1 ?N2)",
+    "    ?N",
+    "  )",
+    "  (not",
+    "    (equal",
+    "      ?N2",
+    "      0)",
+    "  )",
+    ")",
+  ].join("\n");
+  assert.equal(
+    formatKif(src),
+    "(=>\n  (equal\n    (RemainderFn ?N1 ?N2) ?N)\n  (not\n    (equal ?N2 0)))",
+  );
+});
+
+test("formatKif keeps comments and top-level blank lines", () => {
+  const src = [
+    "; header",
+    "(subclass Dog Mammal) ; dogs",
+    "",
+    "",
+    "(=> (instance ?X Dog) ; premise",
+    "  (instance ?X Mammal) ; why",
+    ")",
+  ].join("\n");
+  const out = formatKif(src);
+  assert.equal(
+    out,
+    [
+      "; header",
+      "(subclass Dog Mammal) ; dogs",
+      "",
+      "(=>",
+      "  (instance ?X Dog) ; premise",
+      "  (instance ?X Mammal)) ; why",
+    ].join("\n"),
+  );
+  assert.equal(formatKif(out), out);
+});
+
+test("formatKif keeps a .tq query formula on the query's line", () => {
+  assert.equal(
+    formatKif("(query (instance ?X (YearFn 2034)))"),
+    "(query (instance ?X\n  (YearFn 2034)))",
+  );
+});
+
+test("formatKif wraps long strings at 80 columns from column 0", () => {
+  const src =
+    '(documentation instance EnglishLanguage "An object is an &%instance of a' +
+    " &%SetOrClass if it is included in that &%SetOrClass.  An individual may" +
+    ' be an instance of many classes, some of which may be subclasses of others.")';
+  const out = formatKif(src);
+  const lines = out.split("\n");
+  assert.ok(lines.length > 1, out);
+  for (const l of lines) assert.ok([...l].length <= 80, `over 80: ${l}`);
+  assert.ok(lines.slice(1).every((l) => !l.startsWith(" ")), out);
+  assert.ok(out.includes("&%SetOrClass.  An"), out);
+  assert.equal(formatKif(out), out);
+});
+
+test("formatKif re-flows an edited string and keeps paragraph breaks", () => {
+  assert.equal(
+    formatKif('(documentation Dog EnglishLanguage "A dog\nbarks.")'),
+    '(documentation Dog EnglishLanguage "A dog barks.")',
+  );
+  const para = '(documentation Dog EnglishLanguage "First.\n\nSecond.")';
+  assert.equal(formatKif(para), para);
+});
+
+test("formatKif tolerates unbalanced and unterminated input", () => {
+  assert.equal(formatKif("(instance ?X"), "(instance ?X");
+  assert.equal(formatKif("(a b))) (c"), "(a b)))\n(c");
+  assert.equal(formatKif('(p "open'), '(p "open');
+  assert.equal(formatKif(""), "");
+});
+
 test("formatTest writes every harness directive", () => {
   assert.equal(
     formatTest({

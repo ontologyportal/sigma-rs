@@ -102,9 +102,9 @@ impl<L: crate::layer::TopLayer> KnowledgeBase<L> {
         crate::syntactic::sentence_to_plain_kif(sid, &self.layer.semantic().syntactic)
     }
 
-    /// Pretty-print a stored sentence as indented KIF. Sentences that fit
-    /// within ~72 columns at `base_indent` stay on one line; longer ones break
-    /// with each top-level argument indented two further columns.
+    /// Pretty-print a stored sentence as indented KIF in the SUMO layout:
+    /// every nested form but a quantifier's variable list starts a new line
+    /// indented two further columns, and long strings wrap at 80 columns.
     ///
     /// `form` picks what is shown (see [`SentenceForm`]); `color` adds ANSI
     /// colour codes for terminals and must be `false` for any other sink

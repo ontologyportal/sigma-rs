@@ -69,11 +69,19 @@ fn emit_number(h: &mut Xxh64, value: &str) {
     h.update(&[0]);
 }
 
-/// Update a hash with the value of a literal [`AstNode::Str`]
+/// Update a hash with the value of a literal [`AstNode::Str`], each run of
+/// whitespace hashed as one space: wrapping a string over several lines (as
+/// the formatter does past 80 columns) leaves its sentence's identity unchanged.
 #[inline]
 fn emit_str(h: &mut Xxh64, value: &str) {
     h.update(&[TAG_STR]);
-    h.update(value.as_bytes());
+    let mut rest = value;
+    while let Some(i) = rest.find(char::is_whitespace) {
+        h.update(&rest.as_bytes()[..i]);
+        h.update(b" ");
+        rest = rest[i..].trim_start();
+    }
+    h.update(rest.as_bytes());
     h.update(&[0]);
 }
 
@@ -261,6 +269,20 @@ mod tests {
         let a = hash_of("(subclass Human Animal)");
         let b = hash_of("(subclass  Human\n  Animal)");
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn whitespace_inside_a_string_hashes_as_one_space() {
+        let a = hash_of("(documentation Dog EnglishLanguage \"A dog.  It barks.\")");
+        let b = hash_of("(documentation Dog EnglishLanguage \"A dog.\nIt\n\n barks.\")");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn string_words_still_distinguish_hashes() {
+        let a = hash_of("(documentation Dog EnglishLanguage \"A dog.\")");
+        let b = hash_of("(documentation Dog EnglishLanguage \"Adog.\")");
+        assert_ne!(a, b);
     }
 
     #[test]

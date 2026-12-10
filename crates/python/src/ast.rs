@@ -347,7 +347,7 @@ impl PyNode {
         self.node().flat()
     }
 
-    /// Render as indented, width-wrapped KIF.
+    /// Render as indented KIF in the SUMO layout.
     #[pyo3(signature = (indent=0))]
     fn pretty(&self, indent: usize) -> String {
         self.node().format_plain(indent)

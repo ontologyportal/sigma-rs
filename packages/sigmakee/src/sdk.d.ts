@@ -340,13 +340,13 @@ export class Source {
 export function init(input?: unknown): Promise<unknown>;
 
 /**
- * Reformat raw KIF source by rewriting each line's leading whitespace to
- * match its paren-nesting depth. Pure JS, no WASM/KB involved — comments,
- * strings (including one spanning a newline), and blank lines are preserved
- * byte-for-byte; only leading indentation is rewritten. `indentUnit`
- * defaults to `"  "` (2 spaces), matching the core Rust formatter
- * (`crates/core/src/parse/kif/dis.rs`) so this fallback never visibly
- * disagrees with the LSP's canonical layout.
+ * Reformat raw KIF source (need not parse) in the SUMO layout, the same one
+ * the core Rust formatter (`crates/core/src/parse/kif/dis.rs`) produces: every
+ * open paren but a form's first starts a new line indented one `indentUnit`
+ * (default `"  "`) further, except a quantifier's variable list; atoms and
+ * closing parens stay on the current line; quoted strings wrap at 80 columns
+ * with continuation lines at column 0. Comments are kept, as are blank lines
+ * between top-level forms. Pure JS, no WASM/KB involved.
  */
 export function formatKif(text: string, opts?: { indentUnit?: string }): string;
 

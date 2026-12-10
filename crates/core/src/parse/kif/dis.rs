@@ -6,12 +6,15 @@
 // is just its formula rendered as KIF.  Three views are provided, all here:
 //
 //   * `flat`       — compact one-line `(op a b)`; also the `Display` impl.
-//   * `format_plain` (styled, color=false) — indented, width-wrapped, ASCII;
-//     always re-parseable.
+//   * `format_plain` (styled, color=false) - the SUMO layout: every open
+//     paren but the first starts a new line indented two further than its
+//     parent's, except a quantifier's variable list, which stays inline;
+//     atoms and closing parens stay on the current line; long strings wrap
+//     at 80 columns.  Always re-parseable.
 //   * `pretty_print` (styled, color=true)  — same layout, ANSI-coloured for
 //     terminals.
 //
-// `pretty_print` and `format_plain` share one width-wrapping implementation
+// `pretty_print` and `format_plain` share one layout implementation
 // (`styled`), differing only in leaf colourisation.  The [`AstKif`] extension
 // trait re-exposes the three as methods on `AstNode` so callers `use` it and
 // keep `node.flat()` / `node.pretty_print(0)` syntax; `ast.rs` itself carries
@@ -24,9 +27,13 @@ use crate::parse::ast::AstNode;
 use crate::parse::dialect::{Emit, PrettyEmit};
 use crate::parse::doc::{CommentBlock, DocItem};
 
-/// Soft-wrap threshold: forms fitting in this many columns at their indent stay
-/// on one line; longer ones break with each argument indented two further.
+/// Soft-wrap threshold for re-flowed `;` comments.
 const LINE_WIDTH: usize = 72;
+
+/// Column limit for quoted strings: a longer string is re-flowed at word
+/// boundaries onto continuation lines that start at column 0, as SUMO's
+/// `documentation` strings are.
+const STRING_WIDTH: usize = 80;
 
 /// Compact flat KIF — `(op a b)` with no extra spaces.
 pub(crate) fn flat(node: &AstNode) -> String {
@@ -49,7 +56,7 @@ pub(crate) fn flat(node: &AstNode) -> String {
     }
 }
 
-/// Indented, width-wrapped rendering.  `color` toggles ANSI leaf colourisation;
+/// Indented rendering in the SUMO layout.  `color` toggles ANSI leaf colourisation;
 /// the layout is identical either way, so the plain and coloured renderers can
 /// never drift.
 pub(crate) fn styled(node: &AstNode, indent: usize, color: bool) -> String {
@@ -85,12 +92,12 @@ fn styled_c(
     };
 
     let end_off = node.span().end_offset;
-    // Comments inside this node's source extent.  Anything remaining after
-    // the body is emitted trails the closing paren.
-    let has_interior = rem.first().is_some_and(|c| c.span.offset < end_off);
 
     let AstNode::List { elements, .. } = node else {
-        return leaf(node);
+        return match node {
+            AstNode::Str { value, .. } => styled_str(value, indent, color),
+            _ => leaf(node),
+        };
     };
     if elements.len() < 2 {
         let mut out = leaf(node);
@@ -111,25 +118,7 @@ fn styled_c(
         None
     };
 
-    // Render the inline slot eagerly — if it itself needs to break, that
-    // cascades: the parent can no longer stay on one line either, even
-    // though the inline exemption still holds.
-    // (Safe with the comment cursor: when interior comments exist the broken
-    // path below is forced, so nothing the recursion drains is discarded.)
     let inline_rendered = inline_idx.map(|idx| styled_c(&elements[idx], indent, color, src, rem));
-
-    let forces_break = has_interior
-        || inline_rendered.as_deref().is_some_and(|s| s.contains('\n'))
-        || elements
-            .iter()
-            .enumerate()
-            .skip(1)
-            .any(|(i, e)| Some(i) != inline_idx && is_compound(e));
-
-    let f = flat(node);
-    if !forces_break && indent + f.len() <= LINE_WIDTH {
-        return leaf(node);
-    }
 
     let pad = " ".repeat(indent + 2);
     let head = styled_c(&elements[0], 0, color, src, rem);
@@ -154,11 +143,18 @@ fn styled_c(
             emit_interior_comment(&mut lines, &pad, src, prev_elem_end, &c);
             after_comment = true;
         }
-        let rendered = styled_c(e, indent + 2, color, src, rem);
         if is_compound(e) || after_comment {
+            let rendered = styled_c(e, indent + 2, color, src, rem);
             lines.push(format!("{pad}{rendered}"));
         } else {
             let cur = lines.last_mut().expect("prefix seeds the vec");
+            let rendered = match e {
+                AstNode::Str { value, .. } => {
+                    let last_line = cur.rsplit('\n').next().unwrap_or_default();
+                    styled_str(value, display_width(last_line) + 1, color)
+                }
+                _ => styled_c(e, indent + 2, color, src, rem),
+            };
             cur.push(' ');
             cur.push_str(&rendered);
         }
@@ -171,6 +167,109 @@ fn styled_c(
     // the close: gluing `)` onto a comment line would swallow it.
     append_trailing_comments(&mut out, indent, drain_before(rem, end_off));
     out
+}
+
+/// A quoted string starting at column `col`, re-flowed by [`wrap_string`] and
+/// optionally ANSI-coloured like any other string leaf.
+fn styled_str(value: &str, col: usize, color: bool) -> String {
+    let wrapped = wrap_string(value, col);
+    if color {
+        format!("{color_green}{wrapped}{color_reset}")
+    } else {
+        wrapped
+    }
+}
+
+/// Re-flow a quoted KIF string (`value` includes its quotes) whose opening
+/// quote sits at column `col`, so no line runs past [`STRING_WIDTH`].
+///
+/// Words are kept whole and break only at whitespace; continuation lines start
+/// at column 0.  A single line break in the source is a word gap like any
+/// other, so an edited string re-wraps evenly; a blank line is kept as a
+/// paragraph break.  Gaps that stay on a line keep their spacing (two spaces
+/// after a period survive).  Whether a word fits is judged with a one-column
+/// gap, which keeps the result a fixed point: formatting twice changes nothing.
+/// Whitespace inside a string does not enter its fingerprint, so re-flowing
+/// never changes the identity of the sentence that holds it.
+pub(crate) fn wrap_string(value: &str, col: usize) -> String {
+    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
+        return value.to_string();
+    };
+    fn one_line_gap(gap: &str) -> &str {
+        if gap.contains('\n') {
+            " "
+        } else {
+            gap
+        }
+    }
+
+    let body = inner.trim_start();
+    let lead = &inner[..inner.len() - body.len()];
+    let words: Vec<(&str, &str)> = {
+        let mut out = Vec::new();
+        let mut rest = body;
+        let mut gap = "";
+        while !rest.is_empty() {
+            let wlen = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            out.push((gap, &rest[..wlen]));
+            let after = &rest[wlen..];
+            rest = after.trim_start();
+            gap = &after[..after.len() - rest.len()];
+        }
+        out.push((gap, ""));
+        out
+    };
+
+    let mut out = String::from('"');
+    out.push_str(one_line_gap(lead));
+    let mut cur = col + 1 + one_line_gap(lead).chars().count();
+    let last = words.len().saturating_sub(2);
+    for (i, &(gap, word)) in words.iter().enumerate() {
+        let wlen = word.chars().count();
+        if word.is_empty() {
+            out.push_str(one_line_gap(gap));
+        } else if i == 0 {
+            out.push_str(word);
+            cur += wlen;
+        } else if gap.matches('\n').count() >= 2 {
+            out.push_str("\n\n");
+            out.push_str(word);
+            cur = wlen;
+        } else {
+            let closing_quote = usize::from(i == last);
+            if cur + 1 + wlen + closing_quote > STRING_WIDTH {
+                out.push('\n');
+                cur = 0;
+            } else {
+                let gap = one_line_gap(gap);
+                out.push_str(gap);
+                cur += gap.chars().count();
+            }
+            out.push_str(word);
+            cur += wlen;
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Columns a rendered line occupies on screen: characters, not bytes, with
+/// ANSI colour sequences (`ESC [ ... m`) skipped.
+fn display_width(line: &str) -> usize {
+    let mut width = 0;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            width += 1;
+        }
+    }
+    width
 }
 
 /// Pop and return every block in `rem` starting before byte offset `off`.
@@ -714,6 +813,92 @@ mod format_document_tests {
         let out = assert_roundtrip("(subclass Dog Mammal)\n; the end");
         assert_eq!(out, "(subclass Dog Mammal)\n; the end");
     }
+
+    #[test]
+    fn every_open_paren_but_a_variable_list_starts_a_line() {
+        let src = "(forall (?T ?Y) (=> (and (instance ?T USThanksgivingDay) (during ?T ?Y) \
+                   (instance ?Y (YearFn 2034))) (instance ?T (DayFn 22 (MonthFn November \
+                   (YearFn 2034))))))";
+        assert_eq!(
+            assert_roundtrip(src),
+            "(forall (?T ?Y)\n  (=>\n    (and\n      (instance ?T USThanksgivingDay)\n      \
+             (during ?T ?Y)\n      (instance ?Y\n        (YearFn 2034)))\n    (instance ?T\n      \
+             (DayFn 22\n        (MonthFn November\n          (YearFn 2034))))))"
+        );
+    }
+
+    #[test]
+    fn atoms_after_a_nested_form_stay_on_its_closing_line() {
+        let src = "(=> (and (instance ?N1 Integer) (equal (RemainderFn ?N1 ?N2) ?N) \
+                   (not (equal ?N2 0))) (equal (AdditionFn (MultiplicationFn (FloorFn \
+                   (DivisionFn ?N1 ?N2)) ?N2) ?N) ?N1))";
+        assert_eq!(
+            assert_roundtrip(src),
+            "(=>\n  (and\n    (instance ?N1 Integer)\n    (equal\n      (RemainderFn ?N1 ?N2) ?N)\n    \
+             (not\n      (equal ?N2 0)))\n  (equal\n    (AdditionFn\n      (MultiplicationFn\n        \
+             (FloorFn\n          (DivisionFn ?N1 ?N2)) ?N2) ?N) ?N1))"
+        );
+    }
+
+    #[test]
+    fn a_long_atom_only_form_stays_on_one_line() {
+        let src = "(names \"a fairly long name that runs well past the comment budget\" \
+                   SomeVeryLongSymbolName)";
+        let out = assert_roundtrip(src);
+        assert_eq!(out.lines().count(), 1, "{out}");
+    }
+
+    const LONG_DOC: &str = "(documentation instance EnglishLanguage \"An object is an \
+        &%instance of a &%SetOrClass if it is included in that &%SetOrClass.  An \
+        individual may be an instance of many classes, some of which may be subclasses \
+        of others.\")";
+
+    #[test]
+    fn a_long_string_wraps_at_80_columns_from_column_0() {
+        let out = assert_roundtrip(LONG_DOC);
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines.len() > 1, "{out}");
+        for line in &lines {
+            assert!(line.chars().count() <= 80, "over 80 columns: {line}");
+        }
+        assert!(lines[1..].iter().all(|l| !l.starts_with(' ')), "{out}");
+        assert!(
+            out.contains("&%SetOrClass.  An"),
+            "double space lost:\n{out}"
+        );
+    }
+
+    #[test]
+    fn wrapping_a_string_is_idempotent() {
+        let once = fmt(LONG_DOC);
+        assert_eq!(fmt(&once), once);
+    }
+
+    #[test]
+    fn a_wrapped_string_reflows_after_an_edit() {
+        let ragged = "(documentation Dog EnglishLanguage \"A dog\nbarks.\")";
+        assert_eq!(
+            assert_roundtrip(ragged),
+            "(documentation Dog EnglishLanguage \"A dog barks.\")"
+        );
+    }
+
+    #[test]
+    fn a_blank_line_in_a_string_stays_a_paragraph_break() {
+        let src = "(documentation Dog EnglishLanguage \"First.\n\nSecond.\")";
+        assert_eq!(assert_roundtrip(src), src);
+    }
+
+    #[test]
+    fn a_string_inside_a_nested_form_wraps_from_its_own_column() {
+        let src = "(=> (instance ?X Dog) (comment ?X \"a remark long enough that the line \
+                   holding it has to wrap before the end of it\" Someone))";
+        let out = assert_roundtrip(src);
+        for line in out.lines() {
+            assert!(line.chars().count() <= 80, "over 80 columns: {line}");
+        }
+        assert!(out.ends_with("of it\" Someone))"), "{out}");
+    }
 }
 
 #[cfg(test)]
@@ -785,6 +970,16 @@ mod tests {
             "(and (instance Foo Bar) (instance Foo Baz) \
              (instance Foo VeryLongClassName) (instance Foo AnotherLong))",
         );
+        assert_eq!(strip_ansi(&n.pretty_print(0)), n.format_plain(0));
+    }
+
+    #[test]
+    fn colored_strings_wrap_where_plain_ones_do() {
+        let n = parse_one(
+            "(=> (instance ?X Dog) (comment ?X \"a remark long enough that the line \
+             holding it has to wrap before the end of it\" Someone))",
+        );
+        assert!(n.format_plain(0).contains('\n'));
         assert_eq!(strip_ansi(&n.pretty_print(0)), n.format_plain(0));
     }
 

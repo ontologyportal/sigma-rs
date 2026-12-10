@@ -668,201 +668,226 @@ export class Session {
 
 // -- KIF formatting -------------------------------------------------------------
 //
-// Deliberately NOT implemented as reparse-with-core-then-re-render (the
-// approach `sumo-lsp`'s textDocument/formatting uses, via
-// AstNode::format_plain): SUO-KIF comments (`;...`) are discarded at the
-// tokenizer stage and never reach core's AST at all — core has no concept of
-// a comment surviving a parse. Reformatting through core would silently
-// delete every comment in the buffer, and the LSP's formatter does exactly
-// that today (a known, accepted limitation there — an LSP client can at
-// least show a diff/confirm before applying an edit; a live editor button
-// should not carry that risk by surprise).
-//
-// Instead: a structural re-indenter/reflower that never discards to an AST.
-// It keeps every existing line break, blank line, comment, and string
-// exactly as written — it only ever ADDS line breaks, never removes one —
-// and rewrites leading whitespace to match paren-nesting depth. Safe on a
-// buffer with unbalanced parens (depth just clamps at 0) since it never
-// requires the input to parse.
+// The JS twin of core's KIF layout (`crates/core/src/parse/kif/dis.rs`), for
+// editors the language server does not own (the Ask/Tell panes, scratch
+// buffers) and for the proof graph. It runs on the main thread, where the wasm
+// module is not loaded, and must cope with text that does not parse, so it lays
+// out the token stream instead of an AST. Comments are kept.
 
-/** Two open parens are never allowed on the same output line, with one
- *  named exception: a quantifier's (`exists`/`forall`) variable list, which
- *  conventionally sits on the same line as the symbol that introduces it.
- *  Every other case of a second open before the first has closed gets a
- *  line break inserted before it -- including `not`'s argument, which is
- *  an ordinary compound like any other and always breaks. */
-const INLINE_HEAD_EXCEPTIONS = new Set(["exists", "forall"]);
+/** Heads whose first argument (a variable list) stays on the head's line. */
+const QUANTIFIERS = new Set(["exists", "forall"]);
 
-/** Tokenizer for the reflow pass: comments/strings/parens as before (see
- *  the two-alternative closed-vs-unterminated-string split below), plus a
- *  dedicated symbol-word group — the only token kind that can BE "not" /
- *  "exists" / "forall" — and a single-char catch-all for everything else
- *  (variables, numbers, operators). The catch-all is coarse (one char per
- *  match rather than a whole token), but that's harmless here: all that
- *  matters for anything besides parens/words is *that* something occupied
- *  the position, invalidating a pending inline exception — not what it was. */
-const KIF_REFLOW_SCAN_RE =
-  /(;[^\n]*)|("(?:[^"\\]|\\.)*")|("(?:[^"\\]|\\.)*$)|([()])|([A-Za-z_][A-Za-z0-9_-]*)|(\S)/g;
+/** Column limit for quoted strings; see {@link wrapString}. */
+const STRING_WIDTH = 80;
+
+/** Comment | string (possibly unterminated) | single-quoted symbol | paren |
+ *  any other atom. */
+const KIF_TOKEN_RE =
+  /(;[^\n]*)|("[^"]*"?)|('(?:[^'\\\n]|\\.)*')|([()])|([^\s()";]+)/g;
+
+const codePoints = (s) => [...s].length;
+const oneLineGap = (gap) => (gap.includes("\n") ? " " : gap);
 
 /**
- * Reformat `text` (raw KIF source, need not even be syntactically valid):
- * rewrite leading whitespace to match paren-nesting depth, and insert a line
- * break wherever a second open paren would otherwise land on a line that
- * already has one open (except a quantifier's variable list — see
- * {@link INLINE_HEAD_EXCEPTIONS}). Never REMOVES an existing line
- * break for anything with content, so a file that's already broken up more
- * than the rule requires is left alone; it only closes gaps where the rule
- * is violated. Two exceptions to that, both matching SUMO's own Merge.kif
- * convention: a head symbol (e.g. `exists`) gets a space inserted before an
- * immediately-adjacent `(`, and a line consisting solely of closing parens
- * is folded onto the end of the previous non-blank line rather than left to
- * trail on its own. `indentUnit` defaults to 2 spaces, matching the core
- * Rust formatter (`crates/core/src/parse/kif/dis.rs`) so this JS fallback
- * and the LSP's canonical layout never visibly disagree. Comments, strings
- * (including one that happens to span a newline, however unusual), blank
- * lines, and inter-token spacing are otherwise preserved byte-for-byte.
+ * Re-flow a quoted KIF string (`s` includes its quotes) whose opening quote
+ * sits at column `col`, so no line runs past 80 columns. Words break only at
+ * whitespace and continuation lines start at column 0, as in SUMO's
+ * `documentation` strings. A single line break counts as an ordinary word gap
+ * (an edited string re-wraps evenly); a blank line stays a paragraph break;
+ * gaps kept on a line keep their spacing. Mirrors core's `wrap_string`, so the
+ * two formatters agree, and is idempotent.
+ *
+ * @param {string} s
+ * @param {number} col
+ * @returns {string}
+ */
+function wrapString(s, col) {
+  if (s.length < 2 || !s.startsWith('"') || !s.endsWith('"')) return s;
+  const inner = s.slice(1, -1);
+  const body = inner.trimStart();
+  const lead = inner.slice(0, inner.length - body.length);
+  const words = [];
+  let rest = body;
+  let gap = "";
+  while (rest.length) {
+    const ws = /\s/.exec(rest);
+    const wlen = ws ? ws.index : rest.length;
+    words.push([gap, rest.slice(0, wlen)]);
+    const after = rest.slice(wlen);
+    rest = after.trimStart();
+    gap = after.slice(0, after.length - rest.length);
+  }
+  words.push([gap, ""]);
+
+  let out = '"' + oneLineGap(lead);
+  let cur = col + 1 + codePoints(oneLineGap(lead));
+  const last = Math.max(0, words.length - 2);
+  words.forEach(([g, w], i) => {
+    const wl = codePoints(w);
+    if (!w) {
+      out += oneLineGap(g);
+    } else if (i === 0) {
+      out += w;
+      cur += wl;
+    } else if ((g.match(/\n/g) || []).length >= 2) {
+      out += "\n\n" + w;
+      cur = wl;
+    } else {
+      if (cur + 1 + wl + (i === last ? 1 : 0) > STRING_WIDTH) {
+        out += "\n";
+        cur = 0;
+      } else {
+        const og = oneLineGap(g);
+        out += og;
+        cur += codePoints(og);
+      }
+      out += w;
+      cur += wl;
+    }
+  });
+  return out + '"';
+}
+
+/**
+ * Reformat KIF source (need not parse) in the SUMO layout: every open paren
+ * but a form's first starts a new line indented `indentUnit` further per
+ * nesting level, except a quantifier's variable list (and a `.kif.tq`
+ * `(query ...)` formula), which stays on the head's line; atoms and closing
+ * parens stay on the current line; long strings wrap at 80 columns. Blank
+ * lines between top-level forms are kept, blank lines inside a form dropped.
+ * A comment stays on its line or its own line as written; one that falls
+ * before closing parens moves after them, since the parens cannot follow it
+ * on its line. Unbalanced parens never throw (depth stops at 0).
  *
  * @param {string} text
  * @param {{indentUnit?: string}} [opts]
  * @returns {string}
  */
 export function formatKif(text, { indentUnit = "  " } = {}) {
-  const srcLines = text.split("\n");
-  const out = [];
-
-  let depth = 0;
-  let inString = false; // true mid-line ⇒ carried over an unterminated "…\n
-  // One-shot per-nesting-level bookkeeping (0-based: level d == paren depth
-  // d+1): headAtLevel[d] is the head symbol of the form open at that level,
-  // once its first token is seen; exceptionOpen[d] is true only until that
-  // head's one allowed inline argument (if it has one) has been placed.
-  const headAtLevel = [];
-  const exceptionOpen = [];
-
-  // The output line currently being assembled — one source line may expand
-  // into several of these when a break gets inserted mid-line.
+  // Finished lines plus the one being written: trimming and measuring touch
+  // only the current line, keeping a whole-file format linear.
+  const done = [];
   let cur = "";
-  // A one-way latch, NOT a count of still-open parens: once any '(' has
-  // landed on this line, it stays true even after that form fully closes —
-  // "two open parens on one line" is a textual rule, not "two simultaneously
-  // unclosed", so a second sibling argument that's itself a compound form
-  // still isn't allowed to share the line just because the first already
-  // closed (e.g. `(instance ?X Dog) (instance ?X Animal)` still splits).
-  let openedOnCur = false;
-  const startAt = (indentDepth) => {
-    cur = indentUnit.repeat(Math.max(0, indentDepth));
-    openedOnCur = false;
+  const started = () => done.length > 0 || cur !== "";
+  const emit = (s) => {
+    const parts = s.split("\n");
+    cur += parts[0];
+    for (const part of parts.slice(1)) {
+      done.push(cur);
+      cur = part;
+    }
   };
+  /** One frame per open form: its head atom, how many elements it has, and
+   *  the indent level of its continuation lines. */
+  const frames = [];
+  let prevEnd = 0;
+  let prevKind = null; // "open" | "close" | "atom" | "comment" | null
+  let mustBreak = false; // the last thing written was a comment
+  let pending = []; // comments inside a form, held until the next non-`)`
 
-  /** Scans `scanText` for parens/heads, updating depth/head state. When
-   *  `emit` is true, also reconstructs the text into `cur` (flushing to
-   *  `out` and starting a fresh indented line at each rule violation);
-   *  when false, only the depth/head bookkeeping runs — used for a string
-   *  continuation line's trailing content, which (matching the rest of
-   *  that line) is never split or re-emitted, only scanned. */
-  const scan = (scanText, emit) => {
-    KIF_REFLOW_SCAN_RE.lastIndex = 0;
-    let m;
-    let lastWritten = 0;
-    let prevWordEnd = -1; // end index of the last bare word token, for the
-    // "head(" adjacency check below
-    while ((m = KIF_REFLOW_SCAN_RE.exec(scanText))) {
-      const [, , , openStr, paren, word] = m; // [full, comment, closedStr, openStr, paren, word]
-      if (paren === "(") {
-        const parentLevel = depth - 1;
-        const exempt =
-          parentLevel >= 0 &&
-          exceptionOpen[parentLevel] &&
-          INLINE_HEAD_EXCEPTIONS.has(headAtLevel[parentLevel]);
-        if (emit && openedOnCur && !exempt) {
-          // Flush everything up to (not including) this '(' first, trimming
-          // the dangling trailing space a line break would otherwise leave.
-          cur += scanText.slice(lastWritten, m.index).replace(/[ \t]+$/, "");
-          out.push(cur);
-          startAt(depth);
-          lastWritten = m.index;
-        } else if (emit && prevWordEnd === m.index) {
-          // A head symbol (e.g. `exists`) sitting directly against this '('
-          // with no separating space — always insert one.
-          cur += scanText.slice(lastWritten, m.index) + " ";
-          lastWritten = m.index;
-        }
-        if (exempt) exceptionOpen[parentLevel] = false; // one-shot, now used
-        depth++;
-        headAtLevel[depth - 1] = undefined;
-        exceptionOpen[depth - 1] = false;
-        if (emit) openedOnCur = true;
-      } else if (paren === ")") {
-        depth--; // does NOT clear openedOnCur — see the latch comment above
-      } else if (word !== undefined) {
-        const lvl = depth - 1;
-        if (lvl >= 0 && headAtLevel[lvl] === undefined) {
-          headAtLevel[lvl] = word;
-          exceptionOpen[lvl] = INLINE_HEAD_EXCEPTIONS.has(word);
-        }
-        prevWordEnd = m.index + word.length;
-      } else if (openStr !== undefined) {
-        inString = true; // reached EOL still inside a string
-      }
-      // comment / a fully-closed string: no effect on depth or inString.
-    }
-    if (emit) cur += scanText.slice(lastWritten);
+  const trimEnd = () => {
+    cur = cur.replace(/[ \t]+$/, "");
   };
-
-  for (const line of srcLines) {
-    if (inString) {
-      // Inside a string literal opened on an earlier line. The line is never
-      // re-indented or split — it starts as string content, not code — but a
-      // common SUMO pattern is a `documentation` string wrapping across
-      // exactly two lines with the form's OWN closing ')' sitting right
-      // after the closing quote (`...")`), so whatever follows the quote
-      // still needs scanning (not emitting): skipping it undercounts depth
-      // by one for every such form, and the drift compounds across the file.
-      out.push(line);
-      const m = /^(?:[^"\\]|\\.)*"/.exec(line);
-      if (!m) continue; // still open at EOL — nothing on this line to scan
-      inString = false;
-      scan(line.slice(m[0].length), false);
-      continue;
-    }
-
-    const trimmed = line.replace(/^[ \t]+/, "");
-    if (trimmed.length === 0) {
-      out.push("");
-      continue;
-    }
-    // This line's own indent reflects depth AFTER any closing parens it
-    // opens with (`)  )  qux)` should sit at the depth *after* those closes,
-    // not before) — a plain run of leading ')' can't be inside a string or
-    // comment, so counting it directly (ahead of the full scan below) is safe.
-    let leadDepth = depth;
-    for (let i = 0; trimmed[i] === ")"; i++) leadDepth--;
-    startAt(leadDepth);
-    scan(trimmed, true);
-    out.push(cur);
-  }
-
-  // Fold a line that's nothing but closing parens onto the end of the
-  // previous non-blank line, so a form's closes land together instead of
-  // trailing one-per-line. Skipped when the previous line is blank (an
-  // intentional separator) or carries a `;` comment, since appending after
-  // a comment would get swallowed by it.
-  const folded = [];
-  for (const ln of out) {
-    const trimmedLn = ln.trim();
-    const prev = folded[folded.length - 1];
-    if (
-      /^\)+$/.test(trimmedLn) &&
-      prev !== undefined &&
-      prev.trim().length > 0 &&
-      !prev.includes(";")
-    ) {
-      folded[folded.length - 1] = prev.replace(/[ \t]+$/, "") + trimmedLn;
+  const newline = () => {
+    trimEnd();
+    done.push(cur);
+    cur = indentUnit.repeat(frames.length ? frames[frames.length - 1].body : 0);
+  };
+  const column = () => codePoints(cur);
+  const placeComment = (c) => {
+    if (c.trailing && !mustBreak) {
+      trimEnd();
+      emit(" " + c.text);
     } else {
-      folded.push(ln);
+      newline();
+      emit(c.text);
     }
+    mustBreak = true;
+  };
+  const flushPending = () => {
+    for (const c of pending) placeComment(c);
+    pending = [];
+  };
+  /** Separation before a top-level item: a blank line where the source had one. */
+  const topLevelBreak = (gap) => {
+    if (!started()) return;
+    trimEnd();
+    emit(/\n[ \t]*\n/.test(gap) ? "\n\n" : "\n");
+  };
+
+  KIF_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = KIF_TOKEN_RE.exec(text))) {
+    const [tok, comment, str, quoted, paren] = m;
+    const gap = text.slice(prevEnd, m.index);
+    prevEnd = m.index + tok.length;
+    const frame = frames[frames.length - 1];
+
+    if (comment !== undefined) {
+      const trailing = !gap.includes("\n") && prevKind !== null;
+      if (frame) {
+        pending.push({ text: comment, trailing });
+      } else if (trailing && prevKind !== "comment") {
+        trimEnd();
+        emit(" " + comment);
+      } else {
+        topLevelBreak(gap);
+        emit(comment);
+      }
+      mustBreak = !frame;
+      prevKind = "comment";
+      continue;
+    }
+
+    if (paren === ")") {
+      emit(")");
+      if (frames.length) frames.pop();
+      if (!frames.length) flushPending();
+      mustBreak = false;
+      prevKind = "close";
+      continue;
+    }
+
+    flushPending();
+    if (paren === "(") {
+      // A form's own lines sit one level in from the line it opens on; an
+      // inline form shares its parent's line, so its lines match its siblings'.
+      let body = 1;
+      if (!frame) {
+        topLevelBreak(gap);
+      } else {
+        const inline =
+          frame.n === 1 &&
+          !mustBreak &&
+          (QUANTIFIERS.has(frame.head) ||
+            (frame.head === "query" && frames.length === 1));
+        if (inline) emit(" ");
+        else if (frame.n > 0 || mustBreak) newline();
+        body = inline || frame.n === 0 ? frame.body : frame.body + 1;
+        frame.n++;
+      }
+      emit("(");
+      frames.push({ head: undefined, n: 0, body });
+      prevKind = "open";
+    } else {
+      const atom = str ?? quoted ?? tok;
+      if (!frame) topLevelBreak(gap);
+      else if (mustBreak) newline();
+      else if (prevKind !== "open") emit(" ");
+      emit(str !== undefined ? wrapString(atom, column()) : atom);
+      if (frame) {
+        if (frame.n === 0) frame.head = atom;
+        frame.n++;
+      }
+      prevKind = "atom";
+    }
+    mustBreak = false;
   }
-  return folded.join("\n");
+  flushPending();
+  trimEnd();
+  done.push(cur);
+  const out = done.join("\n");
+  return /\n\s*$/.test(text) && out ? out + "\n" : out;
 }
 
 // -- Standalone loaders --------------------------------------------------------
