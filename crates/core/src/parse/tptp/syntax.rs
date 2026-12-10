@@ -131,6 +131,8 @@ pub const IMPLIES: &str = " => ";
 pub const IFF: &str = " <=> ";
 /// Equality connective (spaced).
 pub const EQ: &str = " = ";
+/// Disequality connective (spaced).
+pub const NEQ: &str = " != ";
 /// Universal / existential quantifier prefixes.
 pub const FORALL: &str = "!";
 pub const EXISTS: &str = "?";

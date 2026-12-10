@@ -138,10 +138,19 @@ fn emit_formula(out: &mut String, f: &Formula) {
             emit_term(out, rhs);
         }
 
-        Formula::Not(inner) => {
-            out.push_str(syntax::NOT);
-            emit_sub(out, inner, Prec::Not);
-        }
+        // `~X = Y` is ambiguous in TFF, where `~X` can read as a term; `!=`
+        // says "not equal" with no precedence question.
+        Formula::Not(inner) => match inner.as_ref() {
+            Formula::Eq(lhs, rhs) | Formula::EqTyped { lhs, rhs, .. } => {
+                emit_term(out, lhs);
+                out.push_str(syntax::NEQ);
+                emit_term(out, rhs);
+            }
+            _ => {
+                out.push_str(syntax::NOT);
+                emit_sub(out, inner, Prec::Not);
+            }
+        },
 
         Formula::And(parts) => emit_nary(out, parts, syntax::AND, Prec::And),
         Formula::Or(parts) => emit_nary(out, parts, syntax::OR, Prec::Or),
@@ -257,5 +266,32 @@ mod tests {
         let p = Predicate::new("P", 1);
         let f = Formula::atom(p, vec![Term::var(0)]);
         assert_eq!(f.to_tptp(), "P(X0)");
+    }
+
+    #[test]
+    fn negated_typed_equality_is_a_disequality() {
+        let f = Formula::not(Formula::eq_typed(
+            Term::var(1),
+            Term::int("0"),
+            super::super::symbol::Sort::int(),
+        ));
+        assert_eq!(f.to_tptp(), "X1 != 0");
+    }
+
+    #[test]
+    fn negated_equality_inside_a_conjunction_stays_unambiguous() {
+        let p = Predicate::new("P", 1);
+        let f = Formula::And(vec![
+            Formula::atom(p, vec![Term::var(0)]),
+            Formula::not(Formula::eq(Term::var(0), Term::var(1))),
+        ]);
+        assert_eq!(f.to_tptp(), "P(X0) & X0 != X1");
+    }
+
+    #[test]
+    fn negated_atom_keeps_the_tilde() {
+        let p = Predicate::new("P", 1);
+        let f = Formula::not(Formula::atom(p, vec![Term::var(0)]));
+        assert_eq!(f.to_tptp(), "~P(X0)");
     }
 }
