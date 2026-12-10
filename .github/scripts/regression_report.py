@@ -99,6 +99,7 @@ def collect(results: Path):
     status = (results / "status").read_text().strip() \
         if (results / "status").exists() else "FAIL"
 
+    outcomes = dict(read_tsv(results / "outcomes.tsv"))
     backends = []
     for backend, passed, graded, fv in read_tsv(results / "sumo.tsv"):
         log = results / "logs" / f"{backend}.log"
@@ -114,7 +115,7 @@ def collect(results: Path):
     # older results.json fed in as --prev, when the column didn't exist yet).
     tptp = [{"name": r[0], "szs": r[1], "vampire_szs": r[2] if len(r) > 2 else ""}
             for r in read_tsv(results / "tptp.tsv")]
-    return {"meta": meta, "status": status, "backends": backends, "tptp": tptp}
+    return {"meta": meta, "status": status, "outcomes": outcomes, "backends": backends, "tptp": tptp}
 
 
 # ------------------------------------------------------------------ diffs
@@ -132,11 +133,11 @@ def diff_runs(cur: dict, prev: dict | None):
     if not prev or "backends" not in prev:
         return None
     prev_backends = {b["backend"]: {c["name"]: c["verdict"] for c in b.get("cases", [])}
-                     for b in prev["backends"]}
+                     for b in prev["backends"] if b.get("passed") is not None}
     out = {"backends": {}, "tptp": {}}
     for b in cur["backends"]:
         old = prev_backends.get(b["backend"])
-        if old is None:
+        if old is None or not old or b["passed"] is None or not b["cases"]:
             continue
         new = {c["name"]: c["verdict"] for c in b["cases"]}
         out["backends"][b["backend"]] = {
@@ -282,11 +283,15 @@ def render(data: dict, deltas: dict | None, history: list, run_url: str | None) 
     w(f'ontology <a href="{esc(raw_base)}/commit/{esc(sumo_commit)}">'
       f'<code>{esc(sumo_commit[:12])}</code></a> '
       f'(<a href="{esc(raw_base)}">{esc(raw_base.split("github.com/")[-1])}</a> '
-      f'@ {esc(meta.get("sumo_branch", ""))}, loaded via the CLI git feature; '
+      f'@ {esc(meta.get("sumo_branch", ""))}, loaded from the pinned Git snapshot; '
       f'tests fetched per-case over raw HTTP)')
     if run_url:
         w(f' &nbsp;·&nbsp; <a href="{esc(run_url)}">workflow run</a>')
     w("</p>")
+
+    for stage, outcome in data.get("outcomes", {}).items():
+        if stage in ("prepare", "tptp") and outcome != "Complete":
+            w(f'<p class="meta">{esc(stage)}: {esc(outcome)}</p>')
 
     # -- per-backend summary -------------------------------------------
     w("<h2>SUMO tests</h2>")
@@ -294,6 +299,9 @@ def render(data: dict, deltas: dict | None, history: list, run_url: str | None) 
     w("<tr><th>backend</th><th>result</th><th>false verdicts</th></tr>")
     for s in data["backends"]:
         res = "—" if s["passed"] is None else f'{s["passed"]} / {s["graded"]} passed'
+        outcome = data.get("outcomes", {}).get(s["backend"])
+        if outcome and outcome != "Complete":
+            res = outcome if s["passed"] is None else f"{res} ({outcome})"
         fv = s["false_verdicts"]
         fv_cell = pill("FALSE VERDICT") + f" × {fv}" if fv else "0"
         w(f'<tr><td>{esc(s["backend"])}</td><td>{esc(res)}</td>'

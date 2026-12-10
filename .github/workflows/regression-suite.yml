@@ -1,0 +1,113 @@
+name: Regression suite runner
+
+on:
+  workflow_call:
+    inputs:
+      part:
+        type: string
+        required: true
+      tptp_budget:
+        type: string
+        default: "10"
+      ext_budget:
+        type: string
+        default: "60"
+
+permissions:
+  contents: read
+
+env:
+  VAMPIRE_VERSION: v5.0.1
+
+jobs:
+  suite:
+    name: regression (${{ inputs.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: regression-inputs
+          path: ${{ runner.temp }}
+      - name: Restore shared inputs
+        run: |
+          tar -xf "$RUNNER_TEMP/regression-inputs.tar"
+          target/release/sumo --ugly --config regression-out/work/config.xml \
+            config --edit-dir "$PWD/regression-out/work" >/dev/null
+
+      # A standalone `vampire` binary on PATH — separate from the embedded
+      # FFI build above — turns on the SUMO pool's `subprocess` backend and
+      # the TPTP smoke slice's raw-vampire comparison column (see
+      # ci_regression.sh). Cached by version so this is a cache hit on every
+      # run except a VAMPIRE_VERSION bump.
+      - name: Cache vampire binary
+        if: (inputs.part == 'subprocess' || inputs.part == 'tptp')
+        id: cache-vampire
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/vampire-bin
+          key: vampire-${{ env.VAMPIRE_VERSION }}-linux-x64
+
+      - name: Install vampire
+        if: (inputs.part == 'subprocess' || inputs.part == 'tptp') && steps.cache-vampire.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/vampire-bin
+          curl -fsSL -o /tmp/vampire.zip \
+            "https://github.com/vprover/vampire/releases/download/${VAMPIRE_VERSION}/vampire-Linux-X64.zip"
+          unzip -q /tmp/vampire.zip -d ~/.local/vampire-bin
+          chmod +x ~/.local/vampire-bin/vampire
+
+      - name: Add vampire to PATH
+        if: (inputs.part == 'subprocess' || inputs.part == 'tptp')
+        run: |
+          echo "$HOME/.local/vampire-bin" >> "$GITHUB_PATH"
+          "$HOME/.local/vampire-bin/vampire" --version
+
+      # The scraped TPTP tree only changes when the problem list (or the
+      # scraper) does — cache it so tptp.org is normally never touched.
+      - name: Cache TPTP problem tree
+        if: inputs.part == 'tptp'
+        uses: actions/cache@v4
+        with:
+          path: ~/TPTP
+          key: tptp-tree-${{ hashFiles('.github/scripts/tptp_regression.list', '.github/scripts/fetch_tptp.py') }}
+
+      - name: Fetch TPTP problems (tptp.org SeeTPTP scrape, cache misses only)
+        if: inputs.part == 'tptp'
+        run: python3 .github/scripts/fetch_tptp.py --list .github/scripts/tptp_regression.list --dest ~/TPTP
+
+      - name: Run regression suite
+        env:
+          REGRESSION_PART: ${{ inputs.part }}
+          SKIP_BUILD: "1"
+          TPTP_BUDGET: ${{ inputs.tptp_budget || '10' }}
+          EXT_BUDGET: ${{ inputs.ext_budget || '60' }}
+        run: |
+          # Leave room under the job limit to upload partial logs.
+          rc=0
+          timeout --kill-after=30s 330m bash .github/scripts/ci_regression.sh || rc=$?
+          case "$rc" in
+            0) outcome=Complete ;;
+            124|137) outcome="Suite timed out or was killed" ;;
+            *) outcome="Suite failed (exit $rc)"
+               if [ -s regression-out/failures ]; then
+                 outcome=$(head -1 regression-out/failures)
+               fi ;;
+          esac
+          printf '%s\n' "$outcome" > regression-out/outcome
+          exit "$rc"
+
+      - name: Upload suite results and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-results-${{ inputs.part }}
+          path: |
+            regression-out/*.tsv
+            regression-out/status
+            regression-out/outcome
+            regression-out/failures
+            regression-out/logs
+          overwrite: true
+          retention-days: 14

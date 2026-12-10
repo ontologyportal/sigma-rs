@@ -1,0 +1,4 @@
+(minLang tff)
+(instance RegressionSmokeFirst Human)
+(query (instance RegressionSmokeFirst Human))
+(answer yes)

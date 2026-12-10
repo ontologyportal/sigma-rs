@@ -1,0 +1,15 @@
+name: Standalone Vampire regression
+
+on:
+  workflow_call:
+    inputs:
+      ext_budget:
+        type: string
+        default: "60"
+
+jobs:
+  suite:
+    uses: ./.github/workflows/regression-suite.yml
+    with:
+      part: subprocess
+      ext_budget: ${{ inputs.ext_budget }}

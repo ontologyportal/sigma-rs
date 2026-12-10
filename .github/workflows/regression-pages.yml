@@ -1,0 +1,191 @@
+name: Publish regression report and API docs
+
+on:
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      publish_regression:
+        type: boolean
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+# A push publishes the previous report. Serialize it with the nightly so
+# it cannot overwrite a freshly generated report.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'regression-pages' || format('regression-publish-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  regression:
+    name: build regression pages
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.status.outputs.status }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: regression-pages
+
+      - name: Download available regression results
+        continue-on-error: true
+        if: inputs.publish_regression
+        uses: actions/download-artifact@v4
+        with:
+          pattern: regression-results-*
+          path: regression-parts
+
+      - name: Collect regression results
+        if: inputs.publish_regression
+        id: status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p regression-parts
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            > regression-parts/jobs.json; then
+            rm -f regression-parts/jobs.json
+          fi
+          python3 .github/scripts/merge_regression_results.py regression-parts regression-out
+          status=$(cat regression-out/status)
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "Regression status: $status"
+
+      # The previous deploy's results.json/history.json seed the "changes
+      # since last run" section and the history table — the site itself is
+      # the storage, carried forward deploy to deploy.  Both fetches are
+      # best-effort: a first run (or disabled Pages) just builds without them.
+      - name: Fetch previous published results (deltas + history)
+        if: inputs.publish_regression
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p prev
+          url=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url 2>/dev/null || true)
+          [ -n "$url" ] || url="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          echo "pages url: $url"
+          curl -fsSL "${url%/}/results.json?run=$GITHUB_RUN_ID" -o prev/results.json || true
+          curl -fsSL "${url%/}/history.json?run=$GITHUB_RUN_ID" -o prev/history.json || true
+          ls -la prev/ || true
+
+      - name: Build report site
+        if: inputs.publish_regression
+        run: |
+          python3 .github/scripts/regression_report.py \
+            --results regression-out \
+            --out site \
+            --prev prev/results.json \
+            --history prev/history.json \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+      - name: Upload raw results (debugging)
+        continue-on-error: true
+        if: inputs.publish_regression
+        uses: actions/upload-artifact@v4
+        with:
+          name: regression-out
+          overwrite: true
+          path: |
+            regression-out
+            !regression-out/work
+          retention-days: 14
+
+      # ---- Push builds: keep the most recent regression report --------------
+      # The report is self-contained (index.html + results/history/badge json),
+      # so re-fetch it from the live Pages site and publish it with the docs. Best-effort: on a first
+      # deploy (no site yet) the report is simply absent until the next nightly.
+      - name: Restore last published report
+        if: ${{ !inputs.publish_regression }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site
+          url=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url 2>/dev/null || true)
+          [ -n "$url" ] || url="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          echo "pages url: $url"
+          for f in index.html results.json history.json badge.json; do
+            curl -fsSL "${url%/}/$f?run=$GITHUB_RUN_ID" -o "site/$f" \
+              && echo "restored $f" || echo "no prior $f (first deploy?)"
+          done
+
+      # ---- Rust API docs (every run) ------------------------------------------
+      # Served at <pages>/docs/rust/. Rebuilt on push AND nightly: a Pages
+      # deploy replaces the whole site, so they must be in every artifact.
+      # Every library feature except `integrated-prover`, which pulls in the
+      # vampire-sys C++ build (cmake) that push runs don't install.
+      - name: Build Rust API docs
+        run: |
+          cargo doc --no-deps --locked \
+            -p sigmakee-rs-core -p sigmakee-rs-sdk -p sumo-lsp \
+            --features "sigmakee-rs-core/persist sigmakee-rs-core/native-prover sigmakee-rs-core/model-builder sigmakee-rs-core/lexicon sigmakee-rs-core/parallel"
+          mkdir -p site/docs/rust
+          cp -r target/doc/. site/docs/rust/
+          cat > site/docs/rust/index.html <<'EOF'
+          <!doctype html>
+          <meta charset="utf-8">
+          <title>sigmakee-rs API docs</title>
+          <meta http-equiv="refresh" content="0; url=sigmakee_rs_sdk/index.html">
+          <a href="sigmakee_rs_sdk/index.html">sigmakee_rs_sdk</a> ·
+          <a href="sigmakee_rs_core/index.html">sigmakee_rs_core</a> ·
+          <a href="sumo_lsp/index.html">sumo_lsp</a>
+          EOF
+          test -f site/docs/rust/sigmakee_rs_sdk/index.html
+
+      # ---- JavaScript API docs (every run) ------------------------------------
+      # Served at <pages>/docs/js/. TypeDoc reads the generated dist/*.d.ts, so
+      # the wasm package is built first.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Build JavaScript API docs
+        run: |
+          npm ci
+          npm run build --workspace sigmakee
+          npm run docs --workspace sigmakee
+          mkdir -p site/docs/js
+          cp -r packages/sigmakee/dist-docs/. site/docs/js/
+          test -f site/docs/js/index.html
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    name: deploy pages
+    needs: regression
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  # Turns the run red when the nightly regression itself was unhealthy (build,
+  # load, enumeration, TPTP inputs) — after the page is up. Skipped on push
+  # builds, which don't run the battery.
+  gate:
+    name: run-health gate
+    if: ${{ !cancelled() && inputs.publish_regression }}
+    needs: [regression, deploy]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if regression failed
+        run: |
+          echo "status: ${{ needs.regression.outputs.status }}"
+          test "${{ needs.deploy.result }}" = "success"
+          test "${{ needs.regression.outputs.status }}" = "GREEN"
