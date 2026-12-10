@@ -105,7 +105,7 @@ impl TranslationLayer {
                             .collect();
                         let resolved = self.resolve_call_sorts(head.id(), &actual, scope);
                         if let Some(unified) = unified_numeric(&resolved) {
-                            return Some(unified);
+                            return Some(arith.result_sort(unified));
                         }
                     }
                 }

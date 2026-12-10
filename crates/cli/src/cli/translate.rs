@@ -61,6 +61,13 @@ where
     match formula {
         Some(text) => match session.translate_formula(&text, opts.lang) {
             Ok(s) => {
+                if s.trim().is_empty() {
+                    log::warn!(
+                        "the formula has no {:?} translation; a formula used as an \
+                         argument (as in holdsDuring) needs --lang thf",
+                        opts.lang
+                    );
+                }
                 print!("{}", s);
                 true
             }

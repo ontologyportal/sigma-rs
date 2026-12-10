@@ -46,6 +46,14 @@ impl ProblemIr {
             ProblemIr::Ho(p) => p.axioms().len(),
         }
     }
+
+    /// Whether the problem carries a conjecture.
+    pub fn has_conjecture(&self) -> bool {
+        match self {
+            ProblemIr::Fo(p) => p.conjecture_ref().is_some(),
+            ProblemIr::Ho(p) => p.conjecture_ref().is_some(),
+        }
+    }
 }
 pub use symbol::{Function, Interp, Predicate, Sort};
 pub use term::{Term, VarId};

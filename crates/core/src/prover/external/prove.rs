@@ -28,6 +28,9 @@ impl<T: crate::trans::HasTranslation + 'static> ExternalProverLayer<T> {
             opts.mode,
             ctx,
         );
+        if !query_sids.is_empty() && !built.problem.has_conjecture() {
+            return (untranslatable_query(), built.raw_selected);
+        }
         let prover_opts = ProverOpts {
             timeout_secs: slice as u64,
             mode: ProverMode::Prove,
@@ -44,5 +47,18 @@ impl<T: crate::trans::HasTranslation + 'static> ExternalProverLayer<T> {
         };
         result.timings.input_gen += built.input_gen;
         (result, built.raw_selected)
+    }
+}
+
+/// The result for a query that could not be translated, typically because
+/// it is higher-order (a formula used as an argument, as in `holdsDuring`).
+/// Without it the prover would run with no conjecture and report a timeout.
+fn untranslatable_query() -> ProverResult {
+    ProverResult {
+        status: super::super::ProverStatus::InputError,
+        raw_output: "the query could not be translated to TPTP; a formula used as an \
+                     argument (as in holdsDuring) needs --lang thf"
+            .into(),
+        ..Default::default()
     }
 }

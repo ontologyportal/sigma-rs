@@ -924,6 +924,49 @@ fof(f4, plain, $false, inference(resolution, [], [f1, f3])).\n\
         );
     }
 
+    #[test]
+    fn a_universal_query_reaches_the_runner_universally_quantified() {
+        let runner = Arc::new(Canned {
+            transcript: "% SZS status GaveUp for input\n",
+            seen: Mutex::new(Vec::new()),
+        });
+        let kb = kb_with(runner.clone());
+        kb.ask(
+            query("(forall (?X) (=> (instance ?X Dog) (instance ?X Cat)))"),
+            &ExternalOpts::default(),
+        );
+        let seen = runner.seen.lock().unwrap();
+        let conjecture = seen[0]
+            .lines()
+            .find(|l| l.contains(", conjecture,"))
+            .expect("a conjecture");
+        assert!(conjecture.contains("![X0]"), "{conjecture}");
+        assert!(!conjecture.contains("?[X0]"), "{conjecture}");
+    }
+
+    #[test]
+    fn a_query_with_no_first_order_translation_is_an_input_error() {
+        let runner = Arc::new(Canned {
+            transcript: THEOREM,
+            seen: Mutex::new(Vec::new()),
+        });
+        let mut kb = kb_with(runner.clone());
+        let loaded = kb.reload_kif(
+            "(instance holdsDuring BinaryPredicate)
+             (domain holdsDuring 2 Formula)",
+            &std::path::PathBuf::from("holds.kif"),
+            "holds.kif",
+        );
+        assert!(loaded.ok, "{:?}", loaded.diagnostics);
+        kb.make_session_axiomatic("holds.kif").unwrap();
+        let res = kb.ask(
+            query("(holdsDuring Today (instance Rex Dog))"),
+            &ExternalOpts::default(),
+        );
+        assert_eq!(res.status, ProverStatus::InputError, "{}", res.raw_output);
+        assert!(runner.seen.lock().unwrap().is_empty());
+    }
+
     fn kif(text: &str) -> Vec<crate::AstNode> {
         parse_document("hyp.kif", text.to_string(), Parser::Kif { options: None })
             .ast

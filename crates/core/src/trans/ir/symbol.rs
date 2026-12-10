@@ -480,6 +480,9 @@ pub enum Interp {
     IntQuotientE,
     /// Integer remainder truncated toward zero (`$remainder_t`).
     IntRemainderT,
+    /// Integer remainder of floor division (`$remainder_f`): the result has
+    /// the divisor's sign.
+    IntRemainderF,
     // Rational comparisons
     RatGreater,
     RatGreaterEqual,
@@ -580,6 +583,7 @@ impl Interp {
             Interp::IntAbs => "$abs",
             Interp::IntQuotientE => "$quotient_e",
             Interp::IntRemainderT => "$remainder_t",
+            Interp::IntRemainderF => "$remainder_f",
             Interp::RatQuotient | Interp::RealQuotient => "$quotient",
             Interp::IntFloor | Interp::RatFloor | Interp::RealFloor => "$floor",
             Interp::IntCeiling | Interp::RatCeiling | Interp::RealCeiling => "$ceiling",

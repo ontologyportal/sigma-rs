@@ -100,10 +100,10 @@ impl From<TPTPConstant> for IrF {
 /// | `SubtractionFn`    | `$difference`                     |
 /// | `MultiplicationFn` | `$product`                        |
 /// | `DivisionFn`       | `$quotient` / `$quotient_e`       |
-/// | `FloorFn`          | `$floor` (+ optional `$to_int`)   |
-/// | `CeilingFn`        | `$ceiling`                        |
-/// | `RoundFn`          | `$round`                          |
-/// | `RemainderFn`      | `$remainder_t`                    |
+/// | `FloorFn`          | `$floor` (`$to_int` of a non-int) |
+/// | `CeilingFn`        | `$ceiling` (likewise)             |
+/// | `RoundFn`          | `$round` (likewise)               |
+/// | `RemainderFn`      | `$remainder_f`                    |
 ///
 /// The `sort` argument selects the right `Interp` family (Int / Rat / Real).
 /// When sort is `Individual` (unknown), the Real family is used as the
@@ -200,8 +200,9 @@ impl SumoArith {
     /// `DivisionFn` with `Integer` sort emits `$quotient_e` (Euclidean
     /// integer division); all other sorts emit `$quotient`.
     ///
-    /// `RemainderFn` always uses the integer interpretation (`$remainder_t`)
-    /// regardless of sort — TPTP defines remainder only over integers.
+    /// `RemainderFn` always uses the integer interpretation (`$remainder_f`)
+    /// regardless of sort -- TPTP defines remainder only over integers, and
+    /// SUMO's remainder has the sign of the divisor (floor division).
     ///
     /// Returns `None` if called on a comparison predicate variant.
     pub(crate) fn to_ir_fn(&self, sort: KifSort) -> Option<IrFn> {
@@ -232,17 +233,30 @@ impl SumoArith {
             (Self::RoundFn, KifSort::Rational) => Interp::RatRound,
             (Self::RoundFn, _) => Interp::RealRound,
 
-            (Self::RemainderFn, _) => Interp::IntRemainderT,
+            (Self::RemainderFn, _) => Interp::IntRemainderF,
 
             _ => return None, // comparison predicate variant
         };
         Some(IrFn::interpreted(interp.tptp_name(), interp))
     }
 
+    /// The `$to_int` coercion that brings a rounding function's value at
+    /// `sort` to SUMO's `Integer` range (TPTP's `$floor` etc. return their
+    /// argument's sort), or `None` when no coercion is needed.
+    pub(crate) fn integer_coercion(&self, sort: KifSort) -> Option<Interp> {
+        if !matches!(self, Self::FloorFn | Self::CeilingFn | Self::RoundFn) {
+            return None;
+        }
+        match sort {
+            KifSort::Rational => Some(Interp::RatToInt),
+            KifSort::Real => Some(Interp::RealToInt),
+            _ => None,
+        }
+    }
+
     /// The sort of the *result* produced by this operation, given the input
     /// sort.  Used to determine what sort annotation to place on the variable
     /// that receives the result.
-    #[allow(dead_code)]
     pub(crate) fn result_sort(&self, arg_sort: KifSort) -> KifSort {
         match self {
             Self::FloorFn | Self::CeilingFn | Self::RoundFn => KifSort::Integer,

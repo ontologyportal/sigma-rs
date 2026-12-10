@@ -809,7 +809,21 @@ impl TranslationLayer {
         } else {
             Function::new(&self.rel_name(head, n_args), n_args as u32)
         };
-        Some(Term::apply(func, args))
+        let coercion = if func.interp().is_some() {
+            SumoArith::from_sumo_name(&head.name())
+                .zip(unified_numeric(&call_sorts))
+                .and_then(|(arith, sort)| arith.integer_coercion(sort))
+        } else {
+            None
+        };
+        let term = Term::apply(func, args);
+        Some(match coercion {
+            Some(to_int) => Term::apply(
+                Function::interpreted(to_int.tptp_name(), to_int),
+                vec![term],
+            ),
+            None => term,
+        })
     }
 
     /// Convert a literal to a `Term`, honouring the expected sort (widening

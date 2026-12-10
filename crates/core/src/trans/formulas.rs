@@ -628,7 +628,20 @@ mod tests {
         (instance DivisionFn BinaryFunction)
         (domain DivisionFn 1 RealNumber)
         (domain DivisionFn 2 RealNumber)
-        (range DivisionFn RealNumber)";
+        (range DivisionFn RealNumber)
+        (instance RemainderFn BinaryFunction)
+        (domain RemainderFn 1 Integer)
+        (domain RemainderFn 2 Integer)
+        (range RemainderFn Integer)
+        (subclass UnaryFunction Function)
+        (instance FloorFn UnaryFunction)
+        (domain FloorFn 1 RealNumber)
+        (range FloorFn Integer)
+        (instance CeilingFn UnaryFunction)
+        (domain CeilingFn 1 RealNumber)
+        (range CeilingFn Integer)
+        (instance weight BinaryPredicate)
+        (domain weight 2 RealNumber)";
 
     /// The TFF rendering of the root whose KIF mentions `marker`.
     fn tff_of(trans: &TranslationLayer, marker: &str) -> String {
@@ -663,6 +676,39 @@ mod tests {
         let tptp = tff_of(&trans, "lessThan");
         assert!(tptp.contains("$quotient($to_real(X1),2.0)"), "{tptp}");
         assert!(!tptp.contains("$quotient_e"), "{tptp}");
+    }
+
+    #[test]
+    fn formula_tff_remainder_takes_the_divisor_sign() {
+        let trans = make_trans(&format!(
+            "{INTEGER_ARITHMETIC_SIGNATURES}
+            (=> (age ?X ?N) (age ?X (RemainderFn ?N -60)))"
+        ));
+        let tptp = tff_of(&trans, "(RemainderFn ?N -60)");
+        assert!(tptp.contains("$remainder_f(X1,-60)"), "{tptp}");
+        assert!(!tptp.contains("$remainder_t"), "{tptp}");
+    }
+
+    #[test]
+    fn formula_tff_floor_of_a_real_is_an_integer() {
+        let trans = make_trans(&format!(
+            "{INTEGER_ARITHMETIC_SIGNATURES}
+            (=> (weight ?X ?W) (age ?X (FloorFn ?W)))"
+        ));
+        let tptp = tff_of(&trans, "(FloorFn ?W)");
+        assert!(tptp.contains("$to_int($floor(X1))"), "{tptp}");
+        assert!(!tptp.contains("age__1RePred"), "{tptp}");
+    }
+
+    #[test]
+    fn formula_tff_ceiling_of_an_integer_needs_no_coercion() {
+        let trans = make_trans(&format!(
+            "{INTEGER_ARITHMETIC_SIGNATURES}
+            (=> (age ?X ?N) (age ?X (CeilingFn ?N)))"
+        ));
+        let tptp = tff_of(&trans, "(CeilingFn ?N)");
+        assert!(tptp.contains("$ceiling(X1)"), "{tptp}");
+        assert!(!tptp.contains("$to_int"), "{tptp}");
     }
 
     #[test]

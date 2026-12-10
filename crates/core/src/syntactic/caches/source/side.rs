@@ -71,6 +71,11 @@ impl SourceSide {
         key.starts_with("__") && key.ends_with(")__")
     }
 
+    /// True if `key` is a conjecture's scratch source key (`__query(N)__`).
+    pub(crate) fn is_query_key(key: &str) -> bool {
+        Self::is_scratch_key(key) && key.starts_with("__query(")
+    }
+
     /// The source keys ingested under `session` (empty if unknown).
     pub(crate) fn sources_of_session(&self, session: &str) -> Vec<String> {
         self.session_sources

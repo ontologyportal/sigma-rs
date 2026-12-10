@@ -237,6 +237,16 @@ impl LmdbEnv {
                 format!("cannot open LMDB at {}: {}", path.display(), e),
             )
         })?;
+        // Free the reader slots of processes that died with the store open;
+        // LMDB keeps them otherwise, and they run out (`MDB_READERS_FULL`).
+        let stale = env.clear_stale_readers().map_err(Diagnostic::from)?;
+        if stale > 0 {
+            crate::log!(
+                Info,
+                "sigmakee_rs_core::persist",
+                format!("cleared {stale} stale LMDB reader slot(s)")
+            );
+        }
         let page = {
             let rtxn = env.read_txn().map_err(Diagnostic::from)?;
             let main: Database<DecodeIgnore, DecodeIgnore> = env
@@ -473,6 +483,49 @@ fn read_u64(bytes: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const STALE_READER_DIR: &str = "SIGMA_TEST_STALE_READER_DIR";
+
+    /// Child half of `open_clears_a_killed_process_reader_slot`: holds a read
+    /// transaction until it is killed.  A no-op when run on its own.
+    #[test]
+    fn stale_reader_child() {
+        let Some(dir) = std::env::var_os(STALE_READER_DIR) else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        let env = LmdbEnv::open(&dir).expect("open");
+        let _rtxn = env.read_txn().expect("rtxn");
+        std::fs::write(dir.join("ready"), b"").expect("ready");
+        std::thread::sleep(std::time::Duration::from_secs(120));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_clears_a_killed_process_reader_slot() {
+        let dir = std::env::temp_dir().join(format!("sigma_env_stale_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(LmdbEnv::open(&dir).expect("create"));
+        let mut child = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args(["--exact", "persist::env::tests::stale_reader_child"])
+            .env(STALE_READER_DIR, &dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !dir.join("ready").exists() {
+            assert!(std::time::Instant::now() < deadline, "child never opened");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        child.kill().expect("kill");
+        child.wait().expect("wait");
+
+        let env = LmdbEnv::open(&dir).expect("reopen");
+        assert_eq!(env.env.clear_stale_readers().expect("check"), 0);
+        drop(env);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn open_creates_and_stamps_format_version() {

@@ -125,6 +125,9 @@ fn lower_interp(i: ir::Interp) -> SysInterp {
         ir::Interp::RealQuotient => SysInterp::RealQuotient,
         ir::Interp::IntQuotientE => SysInterp::IntQuotientE,
         ir::Interp::IntRemainderT => SysInterp::IntRemainderT,
+        ir::Interp::IntRemainderF => {
+            unreachable!("$remainder_f is expanded by lower_term before lowering")
+        }
         ir::Interp::IntFloor => SysInterp::IntFloor,
         ir::Interp::IntCeiling => SysInterp::IntCeiling,
         ir::Interp::IntTruncate => SysInterp::IntTruncate,
@@ -155,6 +158,11 @@ fn lower_term(t: &ir::Term) -> SysTerm {
         ir::Term::Int(s) => SysTerm::int(s),
         ir::Term::Real(s) => SysTerm::real(s),
         ir::Term::Rational(s) => SysTerm::rational(s),
+        ir::Term::Apply(func, args)
+            if func.interp() == Some(ir::Interp::IntRemainderF) && args.len() == 2 =>
+        {
+            lower_term(&remainder_f_expansion(&args[0], &args[1]))
+        }
         ir::Term::Apply(func, args) => {
             let ffi_func = lower_function(func);
             if args.is_empty() {
@@ -165,6 +173,28 @@ fn lower_term(t: &ir::Term) -> SysTerm {
             }
         }
     }
+}
+
+/// `$remainder_f(a, b)` as `a - b * $to_int($quotient($to_rat(a), $to_rat(b)))`.
+/// The embedded library's C API has no `$remainder_f`; `$to_int` is floor, so
+/// this is the floor-division remainder.
+fn remainder_f_expansion(a: &ir::Term, b: &ir::Term) -> ir::Term {
+    use ir::{Function, Interp, Term};
+    let op = |interp: Interp, args: Vec<Term>| {
+        Term::apply(Function::interpreted(interp.tptp_name(), interp), args)
+    };
+    let quotient = op(
+        Interp::RatQuotient,
+        vec![
+            op(Interp::IntToRat, vec![a.clone()]),
+            op(Interp::IntToRat, vec![b.clone()]),
+        ],
+    );
+    let floor = op(Interp::RatToInt, vec![quotient]);
+    op(
+        Interp::IntMinus,
+        vec![a.clone(), op(Interp::IntMultiply, vec![b.clone(), floor])],
+    )
 }
 
 fn lower_formula(f: &ir::Formula) -> SysFormula {
@@ -214,5 +244,20 @@ fn lower_formula(f: &ir::Formula) -> SysFormula {
         ir::Formula::ExistsTyped(v, sort, body) => {
             SysFormula::new_exists_typed(v.index(), lower_sort(sort), lower_formula(body))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::remainder_f_expansion;
+    use crate::trans::ir::{tptp_emit::term_to_tptp, Term};
+
+    #[test]
+    fn remainder_f_expands_to_floor_division() {
+        let t = remainder_f_expansion(&Term::var(0), &Term::int("60"));
+        assert_eq!(
+            term_to_tptp(&t),
+            "$difference(X0,$product(60,$to_int($quotient($to_rat(X0),$to_rat(60)))))"
+        );
     }
 }

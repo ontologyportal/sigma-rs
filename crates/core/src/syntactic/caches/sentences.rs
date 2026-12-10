@@ -13,7 +13,7 @@ use smallvec::SmallVec;
 use crate::cache::events::{Event, EventKind};
 use crate::cache::{EagerMap, EagerMapBehavior, EntryCache};
 use crate::syntactic::caches::session::SessionCache;
-use crate::syntactic::caches::source::SourceCache;
+use crate::syntactic::caches::source::{SourceCache, SourceSide};
 use crate::syntactic::caches::symbol::SymbolCache;
 use crate::syntactic::sentence::ScopeCtx;
 use crate::syntactic::SyntacticLayer;
@@ -238,7 +238,14 @@ impl EagerMapBehavior for SentenceCache {
                 };
                 let session = session.clone();
 
-                let normalized: Vec<_> = crate::parse::macros::expand_node(raw)
+                // A conjecture keeps its top-level `forall`: its free
+                // variables are closed existentially when it is lowered.
+                let expanded = if SourceSide::is_query_key(&session) {
+                    crate::parse::macros::expand_node_conjecture(raw)
+                } else {
+                    crate::parse::macros::expand_node(raw)
+                };
+                let normalized: Vec<_> = expanded
                     .iter()
                     .flat_map(crate::parse::macros::normalize_ast)
                     .collect();
