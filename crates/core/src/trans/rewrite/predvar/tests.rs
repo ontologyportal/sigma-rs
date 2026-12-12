@@ -470,3 +470,34 @@ fn lifting_keeps_shadowed_variables_distinct() {
         rendered(&trans, rules[0])
     );
 }
+
+#[test]
+fn session_declared_relation_instance_lowers_in_the_session_scope() {
+    let mut syntactic = SyntacticLayer::default();
+    let kb = joined(&[
+        "(subclass Integer RationalNumber)",
+        "(subclass RationalNumber RealNumber)",
+        "(subclass TernaryPredicate Predicate)",
+        "(=> (and (domain ?REL ?N ?C) (instance ?REL Predicate) (?REL ?X ?Y ?Z)) \
+         (instance (ListOrderFn (ListFn ?X ?Y ?Z) ?N) ?C))",
+    ]);
+    assert!(syntactic.load_kif(&kb, "kb").is_empty());
+    let session = joined(&[
+        "(instance meets TernaryPredicate)",
+        "(domain meets 2 Integer)",
+        "(domain meets 3 Day)",
+        "(meets G1 3 D1)",
+    ]);
+    assert!(syntactic.load_kif_assert(&session, "sess").is_empty());
+    let trans = TranslationLayer::new(SemanticLayer::new(syntactic));
+    let roots = trans.semantic.syntactic.root_sids();
+    let scope = Scope::Session(crate::syntactic::caches::session::session_id("sess"));
+    let day_axiom = trans
+        .instantiate_predvars(&roots, &roots, scope)
+        .into_iter()
+        .find(|&sid| rendered(&trans, sid).contains("Day"))
+        .expect("domain 3 instance");
+    let cf = trans.formula_tff(day_axiom).expect("lowers");
+    let tptp = crate::trans::ir::tptp_emit::formula_to_tptp(&cf.formula);
+    assert!(tptp.contains("s__meets__1InPred("), "{tptp}");
+}

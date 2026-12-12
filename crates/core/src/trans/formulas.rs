@@ -395,7 +395,7 @@ impl TranslationLayer {
                     // Predicate-variable instantiations are per-problem only;
                     // never sweep them in here and don't recurse through them,
                     // or one problem's relation-property rules leak into another.
-                    if predvar_instances.contains(&child) {
+                    if predvar_instances.contains_key(&child) {
                         continue;
                     }
                     // Emit unless `child` is an intermediate building block or a
@@ -709,6 +709,76 @@ mod tests {
         let tptp = tff_of(&trans, "(CeilingFn ?N)");
         assert!(tptp.contains("$ceiling(X1)"), "{tptp}");
         assert!(!tptp.contains("$to_int"), "{tptp}");
+    }
+
+    #[test]
+    fn formula_tff_guards_only_individual_variables() {
+        let trans = make_trans(&format!(
+            "{INTEGER_ARITHMETIC_SIGNATURES}
+            (domain age 1 Organism)
+            (=> (age ?X ?N) (age ?X (CeilingFn ?N)))"
+        ));
+        let tptp = tff_of(&trans, "(CeilingFn ?N)");
+        assert!(tptp.contains("s__instance(X0,s__Organism)"), "{tptp}");
+        assert!(!tptp.contains("instance__0"), "{tptp}");
+    }
+
+    #[test]
+    fn formula_tff_numeric_instance_holds_by_sort() {
+        let trans = make_trans(&format!(
+            "{INTEGER_ARITHMETIC_SIGNATURES}
+            (=> (and (age ?X ?N) (instance ?N RealNumber)) (age ?X (AdditionFn ?N 1)))
+            (=> (weight ?X 2.5) (instance 2.5 Integer))"
+        ));
+        let by_sort = tff_of(&trans, "(instance ?N RealNumber)");
+        assert!(!by_sort.contains("s__RealNumber"), "{by_sort}");
+        let narrower = tff_of(&trans, "(instance 2.5 Integer)");
+        assert!(narrower.contains("s__Integer"), "{narrower}");
+    }
+
+    #[test]
+    fn formula_tff_guard_implied_by_antecedent_predicate_is_dropped() {
+        let trans = make_trans(
+            "(subclass BinaryPredicate Predicate)
+            (subclass UnaryFunction Function)
+            (subclass Minute TimeInterval)
+            (instance starts BinaryPredicate)
+            (domain starts 1 TimeInterval)
+            (domain starts 2 TimeInterval)
+            (instance minuteOf BinaryPredicate)
+            (domain minuteOf 1 Minute)
+            (domain minuteOf 2 Entity)
+            (instance BeginFn UnaryFunction)
+            (domain BeginFn 1 TimeInterval)
+            (=> (starts ?S ?I) (attribute ?S Initial))
+            (=> (starts ?S ?I) (minuteOf ?S Noon))
+            (=> (equal ?P (BeginFn ?J)) (attribute ?J Bounded))",
+        );
+        let implied = tff_of(&trans, "(attribute ?S Initial)");
+        assert!(!implied.contains("s__TimeInterval"), "{implied}");
+        let narrower = tff_of(&trans, "(minuteOf ?S Noon)");
+        assert!(narrower.contains("s__instance(X0,s__Minute)"), "{narrower}");
+        let function_only = tff_of(&trans, "(attribute ?J Bounded)");
+        assert!(function_only.contains("s__TimeInterval"), "{function_only}");
+    }
+
+    #[test]
+    fn formula_tff_domain_axiom_is_not_guarded() {
+        let trans = make_trans(
+            "(instance agent BinaryPredicate)
+            (domain agent 1 Process)
+            (domain agent 2 AutonomousAgent)
+            (=> (agent ?P ?A) (instance ?A AutonomousAgent))
+            (=> (agent ?P ?A) (attribute ?A Living))",
+        );
+        let domain_axiom = tff_of(&trans, "(instance ?A AutonomousAgent)");
+        assert!(!domain_axiom.contains("s__Process"), "{domain_axiom}");
+        let other = tff_of(&trans, "(attribute ?A Living)");
+        assert!(other.contains("s__instance(X0,s__Process)"), "{other}");
+        assert!(
+            other.contains("s__instance(X1,s__AutonomousAgent)"),
+            "{other}"
+        );
     }
 
     #[test]

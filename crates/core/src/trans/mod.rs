@@ -42,6 +42,7 @@ pub(crate) use types::CachedFormula;
 use crate::cache::{Cache, CacheConfig, EagerMap, WholeCache};
 use crate::layer::{Layer, NoLayer, TopLayer};
 #[allow(unused_imports)]
+use crate::semantics::types::Scope;
 use crate::semantics::SemanticLayer;
 // pub(crate) use crate::trans::ir::problem;
 use crate::types::SentenceId;
@@ -115,10 +116,12 @@ pub struct TranslationLayer {
     /// is the tuple of concrete values assigned to the schema's guard-bound
     /// variables (in `bound_vars` order). Cleared when the rewrite pass re-runs.
     pub(crate) predvar_cache: RwLock<HashMap<(SentenceId, Vec<rewrite::Bound>), SentenceId>>,
-    /// Every synthetic sentence id ever produced by `instantiate_predvars`.
+    /// Every synthetic sentence id ever produced by `instantiate_predvars`,
+    /// with the scope it was last instantiated for: an instance lowers in
+    /// that scope, since its binding may rest on session declarations.
     /// Lets `synthetic_replacements` reject them so they never leak between
     /// problems.  Persists across the rewrite pass (unlike `predvar_cache`).
-    pub(crate) predvar_instances: RwLock<HashSet<SentenceId>>,
+    pub(crate) predvar_instances: RwLock<HashMap<SentenceId, Scope>>,
 }
 
 impl TranslationLayer {
@@ -145,7 +148,7 @@ impl TranslationLayer {
             formulas_tff: Cache::new(cfg, FormulasTff),
             formulas_fof: Cache::new(cfg, FormulasFof),
             predvar_cache: RwLock::new(HashMap::new()),
-            predvar_instances: RwLock::new(HashSet::new()),
+            predvar_instances: RwLock::new(HashMap::new()),
         };
         layer.initialize_own_caches();
         layer

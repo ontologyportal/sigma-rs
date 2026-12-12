@@ -181,7 +181,7 @@ impl TranslationLayer {
                     .get(&(schema.schema_sid, binding.clone()))
                     .copied();
                 if let Some(cached) = cached {
-                    self.predvar_instances.write().unwrap().insert(cached);
+                    self.record_predvar_instance(cached, scope);
                     out.push(cached);
                     continue;
                 }
@@ -198,7 +198,7 @@ impl TranslationLayer {
                         .write()
                         .unwrap()
                         .insert((schema.schema_sid, binding), sid);
-                    self.predvar_instances.write().unwrap().insert(sid);
+                    self.record_predvar_instance(sid, scope);
                     out.push(sid);
                 }
             }
@@ -214,6 +214,18 @@ impl TranslationLayer {
             )
         );
         out
+    }
+
+    /// Record that instance `sid` belongs to a problem in `scope`.  A cached
+    /// lowering made for another scope is evicted, so the instance re-lowers
+    /// against this scope's declarations.
+    fn record_predvar_instance(&self, sid: SentenceId, scope: Scope) {
+        let previous = self.predvar_instances.write().unwrap().insert(sid, scope);
+        if previous.is_some_and(|p| p != scope) {
+            self.formulas_tff.evict_keys(&[sid]);
+            self.formulas_fof.evict_keys(&[sid]);
+            self.formulas_thf.evict_keys(&[sid]);
+        }
     }
 
     /// Enumerate bindings of `schema.bound_vars` (values aligned to it) that

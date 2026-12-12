@@ -152,6 +152,39 @@ pub(in crate::trans) fn domain_guards(
     guards
 }
 
+/// The classes each variable is already typed at by a positive conjunct of
+/// `antecedent`: a direct argument of a predicate whose domain declares that
+/// position.  The predicate's domain axiom derives those `instance` facts, so
+/// a guard one of them implies adds nothing but search.
+pub(in crate::trans) fn antecedent_types(
+    semantic: &SemanticLayer,
+    antecedent: SentenceId,
+    scope: Scope,
+) -> HashMap<SymbolId, Vec<SymbolId>> {
+    let syntactic = &semantic.syntactic;
+    let mut out: HashMap<SymbolId, Vec<SymbolId>> = HashMap::new();
+    for conjunct in collect_conjuncts(syntactic, antecedent) {
+        let Some(sentence) = syntactic.sentence(conjunct) else {
+            continue;
+        };
+        let Some(Element::Symbol(head)) = sentence.elements.first() else {
+            continue;
+        };
+        if !semantic.is_predicate_scoped(head.id(), scope) {
+            continue;
+        }
+        let domain = semantic.domain_scoped(head.id(), scope);
+        for (i, elem) in sentence.elements[1..].iter().enumerate() {
+            if let (Element::Variable { id, .. }, Some(RelationDomain::Domain(class))) =
+                (elem, domain.get(i))
+            {
+                out.entry(*id).or_default().push(*class);
+            }
+        }
+    }
+    out
+}
+
 /// Walk the sentence tree rooted at `sid`, recording every
 /// `(var_id, domain(rel)[pos].id())` pair where a variable appears as an
 /// argument to a Symbol-headed atom.  Quantifier scopes (`forall`/`exists`)

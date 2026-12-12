@@ -313,8 +313,12 @@ impl TranslationLayer {
 
     /// The scope a sentence's classification evidence resolves in: `Base` for
     /// promoted axioms, the owning session for staged assertions (first owner
-    /// when several — content-addressed re-asserts share one translation).
+    /// when several - content-addressed re-asserts share one translation),
+    /// and for a predicate-variable instance the scope it was instantiated for.
     pub(in crate::trans) fn scope_of(&self, sid: SentenceId) -> Scope {
+        if let Some(&scope) = self.predvar_instances.read().unwrap().get(&sid) {
+            return scope;
+        }
         let syn = &self.semantic.syntactic;
         if syn.sessions.is_axiom(sid) {
             return Scope::Base;
@@ -405,6 +409,13 @@ impl TranslationLayer {
 
     // Add the guards to the translated axiom so the existing source ID still
     // identifies the formula in the prover's proof.
+    //
+    // Variables already sorted `$int`/`$real` get no guard: their sort is
+    // their type, and an `instance` atom on them is an opaque predicate that
+    // nothing can prove. Nor does a variable whose guard is implied by a
+    // predicate atom of the antecedent, through that predicate's domain axiom. An axiom with a guard equal to its consequent is a
+    // domain axiom of a relation and is left unguarded: guarding would turn
+    // it into a tautology and remove the axioms that discharge guards.
     #[allow(clippy::too_many_arguments)]
     fn guard_implication(
         &self,
@@ -419,6 +430,9 @@ impl TranslationLayer {
         let Formula::Imp(antecedent, consequent) = body else {
             return Some(body);
         };
+        if *consequent == Formula::True {
+            return Some(Formula::Imp(antecedent, consequent));
+        }
         let Some(Element::Sub(antecedent_sid)) = sentence.elements.get(1) else {
             return Some(Formula::Imp(antecedent, consequent));
         };
@@ -429,9 +443,21 @@ impl TranslationLayer {
         }
 
         let syntactic = &self.semantic.syntactic;
+        let typed_by_antecedent =
+            crate::trans::rewrite::antecedent_types(&self.semantic, *antecedent_sid, mode.scope);
         let instance = InternedSym("instance".into());
         let mut premise = Vec::with_capacity(guards.len() + 1);
         for (variable, class) in guards {
+            if vars.get(&variable).is_some_and(|s| *s != Sort::Individual) {
+                continue;
+            }
+            if typed_by_antecedent.get(&variable).is_some_and(|classes| {
+                classes
+                    .iter()
+                    .any(|&c| self.semantic.has_ancestor_scoped(c, class, mode.scope))
+            }) {
+                continue;
+            }
             let guard = Sentence {
                 parent: Vec::new(),
                 elements: smallvec::smallvec![
@@ -445,7 +471,14 @@ impl TranslationLayer {
                     Element::Symbol(InternedSym(syntactic.sym_name(class)?)),
                 ],
             };
-            premise.push(self.atomic_to_formula(&guard, mode, vars, decls)?);
+            let guard = self.atomic_to_formula(&guard, mode, vars, decls)?;
+            if guard == *consequent {
+                return Some(Formula::Imp(antecedent, consequent));
+            }
+            premise.push(guard);
+        }
+        if premise.is_empty() {
+            return Some(Formula::Imp(antecedent, consequent));
         }
         premise.push(*antecedent);
         Some(Formula::imp(Formula::and(premise), *consequent))
@@ -621,6 +654,9 @@ impl TranslationLayer {
                 .iter()
                 .map(|e| self.infer_term_sort(e, mode.scope, vars))
                 .collect();
+            if instance_holds_by_sort(head, elems, &actual_sorts) {
+                return Some(Formula::True);
+            }
             // Declaration-driven: declared-numeric positions pin the variant,
             // call-site inference fills the undeclared/incompatible rest —
             // every use of a declared relation lands on the same variant.
@@ -1116,4 +1152,21 @@ fn remap_formula_vars(f: &mut Formula, map: &HashMap<u32, u32>) {
         }
         Formula::True | Formula::False => {}
     }
+}
+
+/// Whether `(instance T C)` holds by sort alone: `C` is a numeric root class
+/// (`Integer`, `RationalNumber`, `RealNumber`) and `T` already has that sort
+/// or a narrower one. Without this the atom is an opaque predicate that no
+/// axiom connects to the TFF sort, so it can never be proved.
+fn instance_holds_by_sort(head: &InternedSym, args: &[Element], sorts: &[Option<Sort>]) -> bool {
+    use crate::trans::caches::numeric_sorts::NUMERIC_ROOTS;
+    let (Some(Element::Symbol(class)), Some(Some(term_sort))) = (args.get(1), sorts.first()) else {
+        return false;
+    };
+    if args.len() != 2 || &*head.name() != "instance" || *term_sort == Sort::Individual {
+        return false;
+    }
+    NUMERIC_ROOTS
+        .iter()
+        .any(|&(root, root_sort)| &*class.name() == root && *term_sort >= root_sort)
 }
