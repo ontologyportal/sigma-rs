@@ -4,8 +4,12 @@ name: Labeler
 # supr / vscode / testing-deployment) to a PR based on which paths it
 # touches -- see .github/labeler.yml. Deterministic and path-based, so a
 # label is never missing because whoever opened the PR forgot to add it.
+#
+# Uses pull_request: GitHub blocks pull_request_target on public
+# repositories unless an Actions policy allows it. A fork PR gets a
+# read-only token, so it is skipped rather than failed.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -14,6 +18,7 @@ permissions:
 
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/labeler@v5
