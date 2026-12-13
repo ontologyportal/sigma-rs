@@ -68,7 +68,11 @@
 //      box: a pure box holds of every tautology for EVERY argument, so a
 //      SUMO axiom with a modal antecedent -- e.g. the typing axiom
 //      (=> (confersNorm ?E ?NORM ?F) (instance ?NORM ObjectiveNorm)) --
-//      would apply to every individual and make the KB inconsistent;
+//      would apply to every individual and make the KB inconsistent.  A
+//      positive occurrence in the conjecture has no guard: it asks whether
+//      the box holds (so a necessity that follows from the semantics, such
+//      as the necessity of a rigid identity, is provable), and axioms and
+//      facts are unaffected;
 //  10. Likely and Unlikely have neighborhood semantics, with consistency
 //      and monotonicity but no aggregation (Java: two unrelated reflexive
 //      boxes, so a Likely formula was true, and Likely formulas were Likely
@@ -105,8 +109,11 @@ use crate::SentenceId;
 enum World {
     /// In every world (axioms): the world is universally quantified.
     All,
-    /// At the actual world [`ACTUAL_WORLD`] (the conjecture).
+    /// At the actual world [`ACTUAL_WORLD`] (a fact).
     Actual,
+    /// At the actual world, as the conjecture: its positive modal
+    /// occurrences carry no guard.
+    Conjecture,
 }
 
 /// How a modal operator's arguments map onto its accessibility relation.
@@ -117,8 +124,31 @@ enum ModalKind {
     Operator { slot: usize, params: usize },
 }
 
+/// The polarity of a subformula: positive, negative, or both (under `<=>`,
+/// or as an argument of a relation).
+#[derive(Clone, Copy, PartialEq)]
+enum Polarity {
+    Pos,
+    Neg,
+    Both,
+}
+
+impl Polarity {
+    fn flip(self) -> Self {
+        match self {
+            Polarity::Pos => Polarity::Neg,
+            Polarity::Neg => Polarity::Pos,
+            Polarity::Both => Polarity::Both,
+        }
+    }
+}
+
 struct Modalizer<'a> {
     vocab: &'static ModalVocab,
+    /// Lowering the conjecture: a positive modal occurrence there is proved
+    /// by its box alone (see deviation 9).
+    conjecture: bool,
+    polarity: Polarity,
     /// The plain-THF declared sort of each constant in the formula.
     sorts: HashMap<&'a str, &'a HoSort>,
     /// Plain-THF sorts of the quantified variables in scope.
@@ -132,6 +162,8 @@ impl<'a> Modalizer<'a> {
     fn new(cached: &'a ThfCached) -> Self {
         Self {
             vocab: ModalVocab::get(),
+            conjecture: false,
+            polarity: Polarity::Pos,
             sorts: cached
                 .decls
                 .iter()
@@ -148,6 +180,14 @@ impl<'a> Modalizer<'a> {
         let v = self.next_var;
         self.next_var += 1;
         v
+    }
+
+    /// Walk `e` at world `w` with polarity `p`.
+    fn walk_at(&mut self, p: Polarity, e: &ThfExpr, w: &ThfExpr) -> Result<ThfExpr, ThfDrop> {
+        let saved = std::mem::replace(&mut self.polarity, p);
+        let out = self.walk(e, w);
+        self.polarity = saved;
+        out
     }
 
     fn declare(&mut self, c: ThfConst) {
@@ -209,25 +249,28 @@ impl<'a> Modalizer<'a> {
                 }
                 let mut out = Vec::with_capacity(args.len() + 1);
                 for a in args {
-                    out.push(self.walk(a, w)?);
+                    out.push(self.walk_at(Polarity::Both, a, w)?);
                 }
                 if !self.vocab.is_rigid(h) {
                     out.push(w.clone());
                 }
                 ThfExpr::apply(head.clone(), out)
             }
-            ThfExpr::Not(a) => ThfExpr::Not(Box::new(self.walk(a, w)?)),
+            ThfExpr::Not(a) => ThfExpr::Not(Box::new(self.walk_at(self.polarity.flip(), a, w)?)),
             ThfExpr::And(es) => ThfExpr::And(self.walk_all(es, w)?),
             ThfExpr::Or(es) => ThfExpr::Or(self.walk_all(es, w)?),
-            ThfExpr::Imp(a, b) => {
-                ThfExpr::Imp(Box::new(self.walk(a, w)?), Box::new(self.walk(b, w)?))
-            }
-            ThfExpr::Iff(a, b) => {
-                ThfExpr::Iff(Box::new(self.walk(a, w)?), Box::new(self.walk(b, w)?))
-            }
-            ThfExpr::Eq(a, b) => {
-                ThfExpr::Eq(Box::new(self.walk(a, w)?), Box::new(self.walk(b, w)?))
-            }
+            ThfExpr::Imp(a, b) => ThfExpr::Imp(
+                Box::new(self.walk_at(self.polarity.flip(), a, w)?),
+                Box::new(self.walk(b, w)?),
+            ),
+            ThfExpr::Iff(a, b) => ThfExpr::Iff(
+                Box::new(self.walk_at(Polarity::Both, a, w)?),
+                Box::new(self.walk_at(Polarity::Both, b, w)?),
+            ),
+            ThfExpr::Eq(a, b) => ThfExpr::Eq(
+                Box::new(self.walk_at(Polarity::Both, a, w)?),
+                Box::new(self.walk_at(Polarity::Both, b, w)?),
+            ),
             ThfExpr::Forall(v, s, b) | ThfExpr::Exists(v, s, b) => {
                 let sort = lift_binder(s)?;
                 let saved = self.binders.insert(*v, s.clone());
@@ -267,7 +310,7 @@ impl<'a> Modalizer<'a> {
                 let [formula, modality] = args else {
                     return Err(ThfDrop::ModalUnsupported);
                 };
-                let modality = self.walk(modality, w)?;
+                let modality = self.walk_at(Polarity::Both, modality, w)?;
                 let derived = match &modality {
                     ThfExpr::Const(name) => self
                         .vocab
@@ -296,7 +339,7 @@ impl<'a> Modalizer<'a> {
                 let mut ps = Vec::with_capacity(params);
                 for (i, a) in args.iter().enumerate() {
                     if i != slot {
-                        ps.push(self.walk(a, w)?);
+                        ps.push(self.walk_at(Polarity::Both, a, w)?);
                     }
                 }
                 let name = operator_individual(h);
@@ -314,11 +357,21 @@ impl<'a> Modalizer<'a> {
         let acc = accessibility(acc_params).ok_or(ThfDrop::ModalUnsupported)?;
         let acc_name = acc.name.clone();
         self.declare(acc);
-        let guard = holds_guard(acc_params);
-        let guard_atom = guard_atom(&guard.name, op.clone(), params.clone(), w.clone());
-        self.declare(guard);
+        let guarded = !(self.conjecture && self.polarity == Polarity::Pos);
+        let guard_atom = if guarded {
+            let guard = holds_guard(acc_params);
+            let atom = guard_atom(&guard.name, op.clone(), params.clone(), w.clone());
+            self.declare(guard);
+            Some(atom)
+        } else {
+            None
+        };
         let atom = access_atom(&acc_name, op, params, w.clone(), next.clone());
-        let body = self.walk(formula, &next)?;
+        let body_polarity = match derived {
+            Some(Derived::BoxNot) => self.polarity.flip(),
+            _ => self.polarity,
+        };
+        let body = self.walk_at(body_polarity, formula, &next)?;
         let quantified = match derived {
             Some(Derived::Diamond) => {
                 ThfExpr::Exists(v, HoSort::W, Box::new(ThfExpr::And(vec![atom, body])))
@@ -337,7 +390,10 @@ impl<'a> Modalizer<'a> {
                 Box::new(ThfExpr::Imp(Box::new(atom), Box::new(body))),
             ),
         };
-        Ok(ThfExpr::And(vec![guard_atom, quantified]))
+        Ok(match guard_atom {
+            Some(g) => ThfExpr::And(vec![g, quantified]),
+            None => quantified,
+        })
     }
 
     /// A neighborhood operator occurrence at `w` (`(doubts A F)`, or
@@ -360,7 +416,7 @@ impl<'a> Modalizer<'a> {
         self.declare(nb);
         let p = self.fresh();
         let v = self.fresh();
-        let mut body = self.walk(formula, &ThfExpr::Var(v))?;
+        let mut body = self.walk_at(Polarity::Both, formula, &ThfExpr::Var(v))?;
         if derived.is_some() {
             body = ThfExpr::Not(Box::new(body));
         }
@@ -460,7 +516,8 @@ fn modalize(cached: &ThfCached, world: World) -> Result<ThfCached, ThfDrop> {
             let body = m.walk(&cached.expr, &ThfExpr::Var(w))?;
             ThfExpr::Forall(w, HoSort::W, Box::new(body))
         }
-        World::Actual => {
+        World::Actual | World::Conjecture => {
+            m.conjecture = matches!(world, World::Conjecture);
             m.declare(ThfConst {
                 name: ACTUAL_WORLD.to_string(),
                 sort: HoSort::W,
@@ -589,7 +646,7 @@ impl TranslationLayer {
         }
 
         if let Some(cf) = self.lower_conjecture_thf(conjecture, query_scope) {
-            match modalize(&cf, World::Actual) {
+            match modalize(&cf, World::Conjecture) {
                 Ok(m) => {
                     for d in m.decls {
                         problem.declare(d);
@@ -916,5 +973,43 @@ mod tests {
             t.lower_root_modal(root_with(&t, "Rex")),
             ThfEntry::Dropped(ThfDrop::ModalUnsupported)
         ));
+    }
+
+    /// The plain-THF lowering of the root mentioning `marker`, world-indexed
+    /// as the conjecture.
+    fn conjecture_of(t: &TranslationLayer, marker: &str) -> String {
+        match t.formulas_thf.get(t, root_with(t, marker)) {
+            ThfEntry::Formula(c) => modalize(&c, World::Conjecture)
+                .expect("modalized")
+                .expr
+                .thf(),
+            ThfEntry::Dropped(d) => panic!("dropped: {d:?}"),
+        }
+    }
+
+    #[test]
+    fn positive_conjecture_occurrences_are_unguarded() {
+        let t = make_trans("(modalAttribute (equal Hesperus Phosphorus) Necessity)");
+        let text = conjecture_of(&t, "Hesperus");
+        assert!(!text.contains("modalHolds"), "{text}");
+        assert!(
+            text.contains("s__accreln1 @ s__Necessity @ s__CW"),
+            "{text}"
+        );
+        // As an axiom or fact the same statement keeps its guard.
+        let axiom = modal_of(&t, "Hesperus").expr.thf();
+        assert!(axiom.contains("s__modalHolds1 @ s__Necessity"), "{axiom}");
+    }
+
+    #[test]
+    fn negative_conjecture_occurrences_keep_the_guard() {
+        let t =
+            make_trans("(=> (knows John (located Rex Yard)) (believes Sue (located Rex Yard)))");
+        let text = conjecture_of(&t, "Sue");
+        assert!(
+            text.contains("s__modalHolds2 @ s__knows__m @ s__John @ s__CW"),
+            "antecedent guarded: {text}"
+        );
+        assert!(!text.contains("s__modalHolds2 @ s__believes__m"), "{text}");
     }
 }

@@ -364,6 +364,9 @@ Differences from `Modals.java`, all deliberate:
    modal antecedent applied to everything: the typing axiom
    `(=> (confersNorm ?E ?NORM ?F) (instance ?NORM ObjectiveNorm))` made every
    individual an `ObjectiveNorm`, contradicting SUMO's disjointness axioms.
+   A positive occurrence in the conjecture has no guard: the query asks
+   whether the box holds, so a necessity that follows from the semantics
+   (the necessity of a rigid identity) is provable.
 
 ### `sumo load`
 
