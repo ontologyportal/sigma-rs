@@ -308,13 +308,16 @@ from `.cargo/config.toml` (`HIGHER_*`, `MODAL_SYSTEM_*`, `MODAL_DERIVED`,
 the box of the negation over `Obligation`'s relation (standard deontic
 logic).
 
-`Likely` is not a box (`MODAL_NEIGHBORHOOD`): a box aggregates (`Likely` F
-and `Likely` G would imply `Likely` (F and G)), but two events each over 50%
-can be under 50% together.  It is a predicate on propositions (neighborhood
-semantics) with two explicit axioms: consistency (a `Likely` formula's
+`Likely` and `doubts` are not boxes (`MODAL_NEIGHBORHOOD`): each is a
+predicate on propositions (neighborhood semantics), with only the axioms
+configured for it.  A box would aggregate (`Likely` F and `Likely` G would
+imply `Likely` (F and G)), but two events each over 50% can be under 50%
+together.  `Likely` has two axioms: consistency (a `Likely` formula's
 negation is not `Likely`) and monotonicity (whatever a `Likely` formula
 entails is `Likely`).  `Unlikely` F is `Likely` (not F) (SUMO: more likely
-false than true), so a `Likely` formula is not `Unlikely`.
+false than true), so a `Likely` formula is not `Unlikely`.  `doubts` has
+none (one can doubt a formula and its negation, or doubt F without
+doubting what F entails).
 
 Only Vampire (`embedded` or `subprocess`) reads THF.  Sentences the
 translation cannot world-index (`KappaFn` lambdas, predicate variables) are
@@ -345,10 +348,13 @@ Differences from `Modals.java`, all deliberate:
    Java assumed the last one, which reverses `describes`.
 6. Formula predicates outside the modal lists (`entails`,
    `causesProposition`, `ProbabilityFn`) stay ordinary relations; Java gave
-   them a world but no accessibility relation.  So do attitudes that are not
-   closed under logical consequence (`MODAL_NON_NORMAL`, by default
-   `doubts`): a box operator holds of every tautology, which makes SUMO's
-   "one does not believe what one doubts" inconsistent.
+   them a world but no accessibility relation.  Attitudes that are not
+   closed under logical consequence (by default `doubts`) are neighborhood
+   operators, like `Likely` but with no axioms: `(doubts A F)` relates A to
+   the proposition F.  As a box, `doubts` would hold of every tautology,
+   which makes SUMO's "one does not believe what one doubts" inconsistent;
+   as a relation on F's truth value, doubting one false formula would mean
+   doubting every false formula.
 7. Modalities are individuals (`$i`), not a separate sort `m`, so axioms
    that quantify over the modality (`(modalAttribute ?F ?M)`) still type.
 8. `cooccur` is spelled correctly in the rigid-relation list.

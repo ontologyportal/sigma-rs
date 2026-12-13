@@ -16,8 +16,9 @@
 //   s__accreln2 : $i > $i > w > w > $o         (knows A F), (holdsDuring T F)
 //   s__accreln3 : $i > $i > $i > w > w > $o    (confersNorm A N F)
 //
-// A neighborhood modality is a predicate on propositions instead:
-//   s__neighborhood1 : $i > (w > $o) > w > $o   (modalAttribute F Likely)
+// A neighborhood operator or modality is a predicate on propositions instead:
+//   s__neighborhood1 : $i > (w > $o) > w > $o        (modalAttribute F Likely)
+//   s__neighborhood2 : $i > $i > (w > $o) > w > $o   (doubts A F)
 
 // Problem assembly (frame and neighborhood axioms, facts at the actual
 // world) exists only with the external provers.
@@ -28,8 +29,8 @@ use std::collections::{HashMap, HashSet};
 use once_cell::sync::Lazy;
 
 use crate::semantics::consts::{
-    HIGHER_ORDER_CATEGORIES, MODAL_DERIVED, MODAL_NEIGHBORHOOD, MODAL_NON_NORMAL,
-    MODAL_RIGID_RELATIONS, MODAL_SYSTEMS,
+    HIGHER_ORDER_CATEGORIES, MODAL_DERIVED, MODAL_NEIGHBORHOOD, MODAL_RIGID_RELATIONS,
+    MODAL_SYSTEMS,
 };
 use crate::trans::ir::{HoSort, ThfConst, ThfExpr};
 use crate::trans::symbol::{tptp_name, M, S};
@@ -136,7 +137,7 @@ pub(crate) struct ModalVocab {
     /// Derived modality -> how it reads, and the base modality whose relation
     /// it quantifies over.
     derived: HashMap<String, (Derived, String)>,
-    /// Neighborhood modality -> its axioms.
+    /// Neighborhood operator or modality -> its axioms.
     neighborhood: HashMap<String, Vec<NeighborhoodAx>>,
     /// Relations and functions that take no world argument.
     rigid: HashSet<String>,
@@ -152,12 +153,10 @@ fn constant_of(sumo_name: &str) -> String {
 
 impl ModalVocab {
     fn from_config() -> Self {
-        let non_normal: HashSet<String> = sumo_list(MODAL_NON_NORMAL).map(constant_of).collect();
         let operators = HIGHER_ORDER_CATEGORIES
             .iter()
             .flat_map(|(_, csv)| sumo_list(csv))
             .map(constant_of)
-            .filter(|c| !non_normal.contains(c))
             .collect();
         let mut systems = HashMap::new();
         for (system, csv) in MODAL_SYSTEMS {
@@ -225,9 +224,13 @@ impl ModalVocab {
         self.derived.get(name).map(|(k, b)| (*k, b.as_str()))
     }
 
-    /// For a neighborhood modality constant, its axioms.
+    /// For a neighborhood operator or modality constant (or an operator's
+    /// mention individual, `s__doubts__m`), its axioms.
     pub(crate) fn neighborhood(&self, name: &str) -> Option<&[NeighborhoodAx]> {
-        self.neighborhood.get(name).map(Vec::as_slice)
+        let name = name.strip_suffix(M).unwrap_or(name);
+        self.neighborhood
+            .get(base_constant(name))
+            .map(Vec::as_slice)
     }
 }
 
@@ -272,13 +275,22 @@ pub(crate) fn holds_guard(params: usize) -> ThfConst {
     }
 }
 
-/// The neighborhood predicate `s__neighborhood1 : $i > (w > $o) > w > $o`:
-/// `(N @ m @ P @ w)` -- proposition P has modality m at w.
-pub(crate) fn neighborhood_relation() -> ThfConst {
-    ThfConst {
-        name: "s__neighborhood1".to_string(),
-        sort: HoSort::curry(&[HoSort::I, proposition_sort(), HoSort::W], HoSort::O),
+/// The name prefix of the neighborhood predicates.
+pub(crate) const NEIGHBORHOOD: &str = "s__neighborhood";
+
+/// The neighborhood predicate for an operator with `params` non-formula
+/// arguments (0 for `modalAttribute`'s modality): `(N @ op @ params... @ P @
+/// w)` -- proposition P stands in op to the parameters at w.
+pub(crate) fn neighborhood_relation(params: usize) -> Option<ThfConst> {
+    if params > 2 {
+        return None;
     }
+    let mut args = vec![HoSort::I; params + 1];
+    args.extend([proposition_sort(), HoSort::W]);
+    Some(ThfConst {
+        name: format!("{NEIGHBORHOOD}{}", params + 1),
+        sort: HoSort::curry(&args, HoSort::O),
+    })
 }
 
 /// A proposition: a set of worlds, `w > $o`.
@@ -286,19 +298,38 @@ pub(crate) fn proposition_sort() -> HoSort {
     HoSort::Fn(Box::new(HoSort::W), Box::new(HoSort::O))
 }
 
-/// `(N @ op @ prop @ at)`.
-pub(crate) fn neighborhood_atom(nb: &str, op: ThfExpr, prop: ThfExpr, at: ThfExpr) -> ThfExpr {
-    ThfExpr::apply(ThfExpr::Const(nb.to_string()), vec![op, prop, at])
+/// `(N @ op @ params... @ prop @ at)`.
+pub(crate) fn neighborhood_atom(
+    nb: &str,
+    op: ThfExpr,
+    params: Vec<ThfExpr>,
+    prop: ThfExpr,
+    at: ThfExpr,
+) -> ThfExpr {
+    let mut args = vec![op];
+    args.extend(params);
+    args.push(prop);
+    args.push(at);
+    ThfExpr::apply(ThfExpr::Const(nb.to_string()), args)
 }
 
-/// One neighborhood axiom for modality `op` over the relation `nb`, as a
-/// closed, lambda-free formula (the embedded Vampire takes no lambdas).
-pub(crate) fn neighborhood_axiom(nb: &str, op: &str, ax: NeighborhoodAx) -> ThfExpr {
+/// One neighborhood axiom for operator `op` over the relation `nb`,
+/// universally closed over the operator's `params` extra arguments, as a
+/// lambda-free formula (the embedded Vampire takes no lambdas).
+pub(crate) fn neighborhood_axiom(nb: &str, op: &str, params: usize, ax: NeighborhoodAx) -> ThfExpr {
     let (p, q, w, v) = (0, 1, 2, 3);
+    let ps: Vec<u32> = (4..4 + params as u32).collect();
     let var = ThfExpr::Var;
     let at = |prop: u32| ThfExpr::App(Box::new(var(prop)), Box::new(var(v)));
-    let holds =
-        |prop: u32| neighborhood_atom(nb, ThfExpr::Const(op.to_string()), var(prop), var(w));
+    let holds = |prop: u32| {
+        neighborhood_atom(
+            nb,
+            ThfExpr::Const(op.to_string()),
+            ps.iter().map(|&x| var(x)).collect(),
+            var(prop),
+            var(w),
+        )
+    };
     let every_world = |body: ThfExpr| ThfExpr::Forall(v, HoSort::W, Box::new(body));
     let imp = |a: ThfExpr, b: ThfExpr| ThfExpr::Imp(Box::new(a), Box::new(b));
     let all_prop = |x: u32, body: ThfExpr| ThfExpr::Forall(x, proposition_sort(), Box::new(body));
@@ -331,7 +362,11 @@ pub(crate) fn neighborhood_axiom(nb: &str, op: &str, ax: NeighborhoodAx) -> ThfE
         ),
         NeighborhoodAx::Necessitation => all_prop(p, imp(every_world(at(p)), holds(p))),
     };
-    ThfExpr::Forall(w, HoSort::W, Box::new(body))
+    let mut f = ThfExpr::Forall(w, HoSort::W, Box::new(body));
+    for &x in ps.iter().rev() {
+        f = ThfExpr::Forall(x, HoSort::I, Box::new(f));
+    }
+    f
 }
 
 /// `(guard @ op @ params... @ at)`.
@@ -411,7 +446,9 @@ mod tests {
         assert!(v.is_operator("s__holdsDuring"));
         assert!(v.is_operator("s__modalAttribute"));
         assert!(!v.is_operator("s__entails"));
-        assert!(!v.is_operator("s__doubts"), "non-normal attitude");
+        assert!(v.is_operator("s__doubts"));
+        assert_eq!(v.neighborhood("s__doubts"), Some(&[][..]));
+        assert_eq!(v.neighborhood("s__doubts__m"), Some(&[][..]));
         assert!(v.is_rigid("s__instance"));
         assert!(v.is_rigid("s__AdditionFn"));
         assert!(v.is_rigid("s__cooccur"));
@@ -448,9 +485,9 @@ mod tests {
 
     #[test]
     fn neighborhood_axiom_texts() {
-        let nb = neighborhood_relation();
+        let nb = neighborhood_relation(0).unwrap();
         assert_eq!(nb.sort.thf(), "$i > (w > $o) > w > $o");
-        let n = |ax| neighborhood_axiom(&nb.name, "s__Likely", ax).thf();
+        let n = |ax| neighborhood_axiom(&nb.name, "s__Likely", 0, ax).thf();
         assert_eq!(
             n(NeighborhoodAx::Consistent),
             "(! [X2: w] : (! [X0: w > $o] : ((s__neighborhood1 @ s__Likely @ X0 @ X2) => \
@@ -467,6 +504,19 @@ mod tests {
             n(NeighborhoodAx::Necessitation),
             "(! [X2: w] : (! [X0: w > $o] : ((! [X3: w] : (X0 @ X3)) => \
              (s__neighborhood1 @ s__Likely @ X0 @ X2))))"
+        );
+    }
+
+    #[test]
+    fn neighborhood_relations_by_parameter_count() {
+        let nb = neighborhood_relation(1).unwrap();
+        assert_eq!(nb.name, "s__neighborhood2");
+        assert_eq!(nb.sort.thf(), "$i > $i > (w > $o) > w > $o");
+        assert!(neighborhood_relation(3).is_none());
+        assert_eq!(
+            neighborhood_axiom(&nb.name, "s__doubts__m", 1, NeighborhoodAx::Necessitation).thf(),
+            "(! [X4: $i] : (! [X2: w] : (! [X0: w > $o] : ((! [X3: w] : (X0 @ X3)) => \
+             (s__neighborhood2 @ s__doubts__m @ X4 @ X0 @ X2)))))"
         );
     }
 

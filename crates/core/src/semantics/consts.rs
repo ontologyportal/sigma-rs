@@ -132,14 +132,10 @@ pub const MODAL_SYSTEMS: &[(&str, &str)] = &[
     ("D45", env!("MODAL_SYSTEM_D45")),
 ];
 
-/// Comma-separated higher-order relations the Kripke translation does not
-/// read as box operators (not closed under logical consequence).
-pub const MODAL_NON_NORMAL: &str = env!("MODAL_NON_NORMAL");
-
-/// Comma-separated `modalAttribute` modalities the Kripke translation reads
-/// with neighborhood semantics, as `NAME:AXIOMS` (letters `D` consistency,
-/// `M` monotonicity, `N` necessitation): no aggregation, so two Likely
-/// formulas need not be Likely together.
+/// Comma-separated operators and `modalAttribute` modalities the Kripke
+/// translation reads with neighborhood semantics, as `NAME:AXIOMS` (letters
+/// `D` consistency, `M` monotonicity, `N` necessitation): no aggregation, so
+/// two Likely formulas need not be Likely together.
 pub const MODAL_NEIGHBORHOOD: &str = env!("MODAL_NEIGHBORHOOD");
 
 /// Comma-separated derived modalities for the Kripke translation:
