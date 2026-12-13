@@ -53,8 +53,8 @@ pub use term::{Term, VarId};
 #[allow(unused_imports)]
 pub use clause::{Clause, LitKind, Literal as IrLiteral};
 #[cfg(feature = "external-prover")]
-pub use ho::HoProblem;
-pub use ho::{HoSort, ThfConst, ThfExpr, WORLD_SORT};
+pub use ho::{HoProblem, WORLD_SORT};
+pub use ho::{HoSort, ThfConst, ThfExpr};
 pub use problem::{LogicMode, Problem};
 #[cfg(feature = "external-prover")]
 pub use tptp_parse::{ParseError as TptpParseError, TptpParser};

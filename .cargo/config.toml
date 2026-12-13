@@ -140,8 +140,16 @@ MODAL_SYSTEM_D45       = ""
 # EVERY such world").  This is standard deontic logic for Permission and
 # Prohibition; separate box relations make SUMO's
 # (=> (modalAttribute ?F Prohibition) (not (modalAttribute ?F Permission)))
-# inconsistent (take F a tautology).
-MODAL_DERIVED          = "Possibility:<>Necessity,Permission:<>Obligation,Prohibition:[]~Obligation"
+# inconsistent (take F a tautology).  Unlikely F is Likely (not F) (SUMO:
+# more likely false than true).
+MODAL_DERIVED          = "Possibility:<>Necessity,Permission:<>Obligation,Prohibition:[]~Obligation,Unlikely:[]~Likely"
+# `modalAttribute` modalities with neighborhood semantics instead of an
+# accessibility relation, as `NAME:AXIOMS`: D (N F implies not N (not F)),
+# M (N F and F entails G imply N G), N (every necessary formula is N).  A
+# box would aggregate (Likely F and Likely G imply Likely (F and G)), which
+# probability over 50% does not.  A derived modality may be defined over one
+# (Unlikely above): with D, a Likely formula is not Unlikely.
+MODAL_NEIGHBORHOOD     = "Likely:DM"
 # Relations and functions that do not vary between worlds (no world
 # argument): taxonomy, arithmetic, calendar and time-point functions.
 MODAL_RIGID_RELATIONS  = "instance,subclass,domain,domainSubclass,range,rangeSubclass,immediateInstance,immediateSubclass,disjoint,partition,exhaustiveDecomposition,disjointDecomposition,successorClass,partialOrderingOn,trichotomizingOn,totalOrderingOn,AfternoonFn,MorningFn,EveningFn,weddingAnniversary,typicallyContainsTemporalPart,typicalTemporalPart,time,cooccur,anniversary,WhenFn,BeginFn,EndFn,PastFn,FutureFn,ImmediatePastFn,ImmediateFutureFn,TimeIntervalFn,YearFn,MonthFn,DayFn,HourFn,MinuteFn,SecondFn,MeasureFn,AbsoluteValueFn,AdditionFn,SubtractionFn,MultiplicationFn,DivisionFn,ExponentiationFn,ReciprocalFn,RemainderFn,RoundFn,FloorFn,CeilingFn,SquareRootFn,LogFn,SineFn,CosineFn,TangentFn,ArcSineFn,ArcCosineFn,arcTangentFn,AverageFn,MaxFn,MinFn,ListFn,ListSumFn,FirstFn,LastFn,greaterThan,lessThan,greaterThanOrEqualTo,lessThanOrEqualTo"

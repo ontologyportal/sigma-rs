@@ -308,6 +308,14 @@ from `.cargo/config.toml` (`HIGHER_*`, `MODAL_SYSTEM_*`, `MODAL_DERIVED`,
 the box of the negation over `Obligation`'s relation (standard deontic
 logic).
 
+`Likely` is not a box (`MODAL_NEIGHBORHOOD`): a box aggregates (`Likely` F
+and `Likely` G would imply `Likely` (F and G)), but two events each over 50%
+can be under 50% together.  It is a predicate on propositions (neighborhood
+semantics) with two explicit axioms: consistency (a `Likely` formula's
+negation is not `Likely`) and monotonicity (whatever a `Likely` formula
+entails is `Likely`).  `Unlikely` F is `Likely` (not F) (SUMO: more likely
+false than true), so a `Likely` formula is not `Unlikely`.
+
 Only Vampire (`embedded` or `subprocess`) reads THF.  Sentences the
 translation cannot world-index (`KappaFn` lambdas, predicate variables) are
 left out of the problem and logged at debug level.
@@ -328,7 +336,10 @@ Differences from `Modals.java`, all deliberate:
    `Permission` and `Prohibition` each an unrelated box relation; with that,
    SUMO's own axiom "a prohibited formula is not permitted" (Merge.kif) is
    inconsistent, since both boxes hold of a tautology.  They are now defined
-   over `Necessity`'s and `Obligation`'s relations.
+   over `Necessity`'s and `Obligation`'s relations.  Java made `Likely` and
+   `Unlikely` two unrelated reflexive boxes, so a likely formula was true
+   and likely formulas were likely together; they now have neighborhood
+   semantics, as above.
 4. Propositional constants (a formula named by a constant) are declared.
 5. Which argument is the formula comes from SUMO's `domain` declarations;
    Java assumed the last one, which reverses `describes`.

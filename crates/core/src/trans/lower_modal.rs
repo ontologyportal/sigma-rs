@@ -15,6 +15,12 @@
 //     Possibility and Permission are diamonds,
 //       ?[V: w]: (s__accreln1 @ s__Obligation @ W @ V) & F@V,
 //     and Prohibition is the box of the negation (standard deontic logic);
+//   * a neighborhood modality (`MODAL_NEIGHBORHOOD`, Likely) has no
+//     relation: `(modalAttribute F Likely)` says the proposition F is in
+//     Likely's neighborhood, (s__neighborhood1 @ s__Likely @ P @ W) for the
+//     P with P@V <=> F@V, and Unlikely is Likely of the negation.  Its
+//     axioms are explicit (consistency, monotonicity), and two Likely
+//     formulas need not be Likely together;
 //   * every non-rigid relation and function gets W as an extra last
 //     argument, and its declared sort gains `w` before the result;
 //   * a formula variable is typed `w > $o` and applied to W, and a
@@ -58,7 +64,15 @@
 //      box: a pure box holds of every tautology for EVERY argument, so a
 //      SUMO axiom with a modal antecedent -- e.g. the typing axiom
 //      (=> (confersNorm ?E ?NORM ?F) (instance ?NORM ObjectiveNorm)) --
-//      would apply to every individual and make the KB inconsistent.
+//      would apply to every individual and make the KB inconsistent;
+//  10. Likely and Unlikely have neighborhood semantics, with consistency
+//      and monotonicity but no aggregation (Java: two unrelated reflexive
+//      boxes, so a Likely formula was true, and Likely formulas were Likely
+//      together).
+
+// Problem assembly (frame and neighborhood axioms, facts at the actual
+// world) exists only with the external provers.
+#![cfg_attr(not(feature = "external-prover"), allow(dead_code))]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -70,12 +84,14 @@ use crate::trans::ir::HoProblem;
 use crate::trans::ir::WORLD_SORT;
 use crate::trans::ir::{HoSort, ThfConst, ThfExpr};
 use crate::trans::lower_thf::{ThfCached, ThfDrop, ThfEntry};
-#[cfg(feature = "external-prover")]
-use crate::trans::modal::frame_axiom;
 use crate::trans::modal::{
-    access_atom, accessibility, base_constant, guard_atom, holds_guard, operator_individual,
-    Derived, ModalVocab, ACTUAL_WORLD, MODAL_ATTRIBUTE,
+    access_atom, accessibility, base_constant, guard_atom, holds_guard, neighborhood_atom,
+    neighborhood_relation, operator_individual, proposition_sort, Derived, ModalVocab,
+    ACTUAL_WORLD, MODAL_ATTRIBUTE,
 };
+#[cfg(feature = "external-prover")]
+use crate::trans::modal::{frame_axiom, neighborhood_axiom};
+#[cfg(feature = "external-prover")]
 use crate::trans::symbol::M;
 use crate::trans::TranslationLayer;
 use crate::SentenceId;
@@ -265,6 +281,11 @@ impl<'a> Modalizer<'a> {
                     }
                     None => (modality, None),
                 };
+                if let ThfExpr::Const(name) = &op {
+                    if self.vocab.neighborhood(name).is_some() {
+                        return self.neighborhood(op, formula, derived, w);
+                    }
+                }
                 (0, *formula, op, Vec::new(), derived)
             }
             ModalKind::Operator { slot, params } => {
@@ -310,6 +331,46 @@ impl<'a> Modalizer<'a> {
             ),
         };
         Ok(ThfExpr::And(vec![guard_atom, quantified]))
+    }
+
+    /// `(modalAttribute F M)` at `w` for a neighborhood modality M: the
+    /// proposition F (the set of worlds where it holds) is in M's
+    /// neighborhood at `w`,
+    ///   ?[P: w > $o]: (![V: w]: (P@V <=> F@V)) & (s__neighborhood1 @ M @ P @ w).
+    /// A derived `[]~M` reads M of the negated proposition, `<>M` its dual.
+    /// Lambda-free, since the embedded Vampire takes no lambdas.
+    fn neighborhood(
+        &mut self,
+        op: ThfExpr,
+        formula: &ThfExpr,
+        derived: Option<Derived>,
+        w: &ThfExpr,
+    ) -> Result<ThfExpr, ThfDrop> {
+        let nb = neighborhood_relation();
+        let nb_name = nb.name.clone();
+        self.declare(nb);
+        let p = self.fresh();
+        let v = self.fresh();
+        let mut body = self.walk(formula, &ThfExpr::Var(v))?;
+        if derived.is_some() {
+            body = ThfExpr::Not(Box::new(body));
+        }
+        let at_v = ThfExpr::App(Box::new(ThfExpr::Var(p)), Box::new(ThfExpr::Var(v)));
+        let names = ThfExpr::Forall(
+            v,
+            HoSort::W,
+            Box::new(ThfExpr::Iff(Box::new(at_v), Box::new(body))),
+        );
+        let holds = neighborhood_atom(&nb_name, op, ThfExpr::Var(p), w.clone());
+        let prop = ThfExpr::Exists(
+            p,
+            proposition_sort(),
+            Box::new(ThfExpr::And(vec![names, holds])),
+        );
+        Ok(match derived {
+            Some(Derived::Diamond) => ThfExpr::Not(Box::new(prop)),
+            _ => prop,
+        })
     }
 
     /// The plain-THF declarations, world-indexed: modal operators vanish
@@ -405,8 +466,9 @@ fn modalize(cached: &ThfCached, world: World) -> Result<ThfCached, ThfDrop> {
     })
 }
 
-/// Every `(accrelnK @ op @ ...)` atom with a constant operator in `e`, as
-/// `(relation, operator, parameter count)`.
+/// Every `(accrelnK @ op @ ...)` or `(s__neighborhood1 @ op @ ...)` atom
+/// with a constant operator in `e`, as `(relation, operator, parameter
+/// count)`.
 fn modal_uses(e: &ThfExpr, out: &mut BTreeSet<(String, String, usize)>) {
     match e {
         ThfExpr::App(..) => {
@@ -416,6 +478,8 @@ fn modal_uses(e: &ThfExpr, out: &mut BTreeSet<(String, String, usize)>) {
                     if let Ok(k) = k.parse::<usize>() {
                         out.insert((h.clone(), op.clone(), k - 1));
                     }
+                } else if *h == neighborhood_relation().name {
+                    out.insert((h.clone(), op.clone(), 0));
                 }
             }
             for a in args {
@@ -542,6 +606,12 @@ impl TranslationLayer {
         }
         let vocab = ModalVocab::get();
         for (acc, op, params) in uses {
+            if let Some(axioms) = vocab.neighborhood(&op) {
+                for &ax in axioms {
+                    problem.with_axiom(neighborhood_axiom(&acc, &op, ax));
+                }
+                continue;
+            }
             let named = op.strip_suffix(M).unwrap_or(&op);
             for &ax in vocab.system(named).frame_axioms() {
                 problem.with_axiom(frame_axiom(&acc, &op, params, ax));
@@ -745,6 +815,45 @@ mod tests {
         assert!(
             text.contains("(? [X1: w] : ((s__accreln1 @ s__Necessity @ X0 @ X1) & (s__located"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn likely_is_a_neighborhood_of_the_proposition() {
+        let t = make_trans("(modalAttribute (located Rex Yard) Likely)");
+        let m = modal_of(&t, "Likely");
+        let text = m.expr.thf();
+        assert!(
+            text.contains(
+                "(? [X2: w > $o] : ((! [X3: w] : ((X2 @ X3) <=> (s__located @ s__Rex @ s__Yard @ X3))) \
+                 & (s__neighborhood1 @ s__Likely @ X2 @ X0)))"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("accreln"), "{text}");
+        assert!(!text.contains("modalHolds"), "{text}");
+        assert!(m.decls.iter().any(|d| d.name == "s__neighborhood1"));
+    }
+
+    #[test]
+    fn unlikely_is_likely_of_the_negation() {
+        let t = make_trans("(modalAttribute (located Rex Yard) Unlikely)");
+        let text = modal_of(&t, "Unlikely").expr.thf();
+        assert!(
+            text.contains("<=> (~ (s__located @ s__Rex @ s__Yard @ X3)))) & (s__neighborhood1 @ s__Likely @ X2 @ X0)"),
+            "{text}"
+        );
+        assert!(!text.contains("s__Unlikely"), "{text}");
+    }
+
+    #[test]
+    fn neighborhood_uses_are_collected() {
+        let t = make_trans("(modalAttribute (located Rex Yard) Unlikely)");
+        let mut uses = BTreeSet::new();
+        modal_uses(&modal_of(&t, "Unlikely").expr, &mut uses);
+        assert_eq!(
+            uses.into_iter().collect::<Vec<_>>(),
+            vec![("s__neighborhood1".to_string(), "s__Likely".to_string(), 0)]
         );
     }
 

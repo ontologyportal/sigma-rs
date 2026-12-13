@@ -38,6 +38,7 @@ pub enum HoSort {
 }
 
 /// The name of the declared world sort [`HoSort::W`].
+#[cfg(feature = "external-prover")]
 pub const WORLD_SORT: &str = "w";
 
 impl HoSort {
