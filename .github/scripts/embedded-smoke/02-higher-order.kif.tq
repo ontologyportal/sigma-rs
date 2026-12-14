@@ -1,0 +1,4 @@
+(minLang thf)
+(holdsRight RegressionSmokeAgent (instance RegressionSmokeSecond Human))
+(query (holdsRight RegressionSmokeAgent (instance RegressionSmokeSecond Human)))
+(answer yes)

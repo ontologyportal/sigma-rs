@@ -1,0 +1,17 @@
+--- a/vampire-lib/Indexing/TermSharing.hpp
++++ b/vampire-lib/Indexing/TermSharing.hpp
+@@ -44,2 +44,3 @@
+   void setPoly();
++  void enablePoly() { _poly = true; }
+
+--- a/vampire-lib/Api/VampireAPI.cpp
++++ b/vampire-lib/Api/VampireAPI.cpp
+@@ -289,2 +289,4 @@
+ TermList holApp(TermList head, TermList arg) {
++    // A previous first-order solve may have selected monomorphic checking.
++    env.sharing->enablePoly();
+     return HOL::create::app(head, arg);
+@@ -296,2 +298,3 @@
+ TermList holAppSorted(TermList head, unsigned headSortIndex, TermList arg) {
++    env.sharing->enablePoly();
+     return HOL::create::app(reconstructSort(headSortIndex), head, arg);
