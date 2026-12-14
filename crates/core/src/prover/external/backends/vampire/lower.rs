@@ -69,7 +69,10 @@ fn lower_sort(s: &ir::Sort) -> SysSort {
 
 fn lower_function(f: &ir::Function) -> SysFunction {
     if let Some(i) = f.interp() {
-        return SysFunction::interpreted(f.name(), lower_interp(i));
+        return match lower_interp(i) {
+            Some(si) => SysFunction::interpreted(f.name(), si),
+            None => uninterpreted_int_function(f),
+        };
     }
     if f.is_typed() {
         let arg_sorts: Vec<SysSort> = f.arg_sorts().iter().map(lower_sort).collect();
@@ -82,9 +85,17 @@ fn lower_function(f: &ir::Function) -> SysFunction {
     SysFunction::new(f.name(), f.arity())
 }
 
+/// An integer function whose interpretation the Vampire bindings lack
+/// (`$remainder_f`), as an uninterpreted `$int` function.  The KB's own
+/// axioms for it (SUMO's `RemainderFn` definition) still constrain it.
+fn uninterpreted_int_function(f: &ir::Function) -> SysFunction {
+    let args = vec![SysSort::int(); f.arity() as usize];
+    SysFunction::typed(f.name().trim_start_matches('$'), &args, SysSort::int())
+}
+
 fn lower_predicate(p: &ir::Predicate) -> SysPredicate {
-    if let Some(i) = p.interp() {
-        return SysPredicate::interpreted(p.name(), lower_interp(i));
+    if let Some(si) = p.interp().and_then(lower_interp) {
+        return SysPredicate::interpreted(p.name(), si);
     }
     if p.is_typed() {
         let arg_sorts: Vec<SysSort> = p.arg_sorts().iter().map(lower_sort).collect();
@@ -93,8 +104,9 @@ fn lower_predicate(p: &ir::Predicate) -> SysPredicate {
     SysPredicate::new(p.name(), p.arity())
 }
 
-fn lower_interp(i: ir::Interp) -> SysInterp {
-    match i {
+/// The bindings' interpretation for `i`, or `None` when they have none.
+fn lower_interp(i: ir::Interp) -> Option<SysInterp> {
+    Some(match i {
         ir::Interp::Equal => SysInterp::Equal,
         ir::Interp::IntGreater => SysInterp::IntGreater,
         ir::Interp::IntGreaterEqual => SysInterp::IntGreaterEqual,
@@ -124,7 +136,7 @@ fn lower_interp(i: ir::Interp) -> SysInterp {
         ir::Interp::RealMultiply => SysInterp::RealMultiply,
         ir::Interp::RealQuotient => SysInterp::RealQuotient,
         ir::Interp::IntQuotientE => SysInterp::IntQuotientE,
-        ir::Interp::IntRemainderT => SysInterp::IntRemainderT,
+        ir::Interp::IntRemainderF => return None,
         ir::Interp::IntFloor => SysInterp::IntFloor,
         ir::Interp::IntCeiling => SysInterp::IntCeiling,
         ir::Interp::IntTruncate => SysInterp::IntTruncate,
@@ -146,7 +158,7 @@ fn lower_interp(i: ir::Interp) -> SysInterp {
         ir::Interp::RealToInt => SysInterp::RealToInt,
         ir::Interp::RealToRat => SysInterp::RealToRat,
         ir::Interp::RealToReal => SysInterp::RealToReal,
-    }
+    })
 }
 
 fn lower_term(t: &ir::Term) -> SysTerm {
@@ -214,5 +226,21 @@ fn lower_formula(f: &ir::Formula) -> SysFormula {
         ir::Formula::ExistsTyped(v, sort, body) => {
             SysFormula::new_exists_typed(v.index(), lower_sort(sort), lower_formula(body))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remainder_f_lowers_as_an_uninterpreted_int_function() {
+        let f = ir::Function::interpreted("$remainder_f", ir::Interp::IntRemainderF);
+        let lowered = lower_function(&f);
+        assert_eq!(lowered.arity(), 2);
+        let decl = lowered.tptp_decl().expect("a typed declaration");
+        assert!(decl.contains("remainder_f"), "{decl}");
+        assert!(!decl.contains("$remainder"), "{decl}");
+        assert!(decl.contains("$int"), "{decl}");
     }
 }
