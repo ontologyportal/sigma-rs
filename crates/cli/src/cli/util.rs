@@ -58,18 +58,26 @@ pub fn kif_files_in_dir(dir: &Path) -> DiagResult<Vec<PathBuf>> {
 
 // -- stdin / source tag --------------------------------------------------------
 
-/// Read stdin if it is piped (not a TTY); return `None` if empty or a TTY.
-pub fn read_stdin() -> Option<String> {
-    if io::stdin().is_terminal() {
-        return None;
+/// The formula argument that reads its text from stdin.
+pub const STDIN_ARG: &str = "-";
+
+/// A command's optional formula argument, with [`STDIN_ARG`] replaced by the
+/// text read from stdin (`None` if that text is blank).
+///
+/// Stdin is read only when asked for: reading it whenever it is not a
+/// terminal blocks forever when the caller's stdin is a pipe that never
+/// closes, as under CI runners, cron and `ssh` without `-n`.
+pub fn formula_arg(formula: Option<String>) -> Option<String> {
+    formula_from(formula, io::stdin())
+}
+
+fn formula_from(formula: Option<String>, mut input: impl Read) -> Option<String> {
+    if formula.as_deref() != Some(STDIN_ARG) {
+        return formula;
     }
     let mut buf = String::new();
-    io::stdin().read_to_string(&mut buf).ok();
-    if buf.trim().is_empty() {
-        None
-    } else {
-        Some(buf)
-    }
+    input.read_to_string(&mut buf).ok();
+    (!buf.trim().is_empty()).then_some(buf)
 }
 
 /// File tag used for formulas supplied inline or via stdin.
@@ -85,5 +93,49 @@ pub fn parse_lang(s: &str) -> TptpLang {
     match s {
         "tff" => TptpLang::Tff,
         _ => TptpLang::Fof,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stdin that fails the test if anything reads it, standing in for a
+    /// pipe that never closes.
+    struct NeverRead;
+
+    impl Read for NeverRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("stdin read without an explicit `-`");
+        }
+    }
+
+    #[test]
+    fn omitted_formula_does_not_read_stdin() {
+        assert_eq!(formula_from(None, NeverRead), None);
+    }
+
+    #[test]
+    fn inline_formula_does_not_read_stdin() {
+        let f = Some("(instance Fido Dog)".to_string());
+        assert_eq!(formula_from(f.clone(), NeverRead), f);
+    }
+
+    #[test]
+    fn dash_reads_stdin() {
+        let input = "(subclass Dog Animal)\n".as_bytes();
+        assert_eq!(
+            formula_from(Some(STDIN_ARG.to_string()), input),
+            Some("(subclass Dog Animal)\n".to_string())
+        );
+    }
+
+    #[test]
+    fn dash_with_blank_stdin_is_no_formula() {
+        assert_eq!(
+            formula_from(Some(STDIN_ARG.to_string()), " \n".as_bytes()),
+            None
+        );
+        assert_eq!(formula_from(Some(STDIN_ARG.to_string()), io::empty()), None);
     }
 }

@@ -3,7 +3,7 @@ use sigmakee_rs_sdk::manager::KBManager;
 use sigmakee_rs_sdk::{Diagnostic, Session};
 use sigmakee_rs_sdk::{KnowledgeBase, ProvingLayer};
 
-use crate::cli::util::read_stdin;
+use crate::cli::util::formula_arg;
 use crate::style::*;
 
 /// Entry point for `sumo validate`.
@@ -36,7 +36,7 @@ where
         wordnet,
     );
 
-    let formula = formula.or_else(read_stdin);
+    let formula = formula_arg(formula);
 
     let hard_error = match formula {
         Some(text) => validate_single_formula(session, &text, parse_only, suppress, wordnet),
