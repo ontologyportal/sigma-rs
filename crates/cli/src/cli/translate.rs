@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use log;
 use sigmakee_rs_sdk::manager::KBManager;
-use sigmakee_rs_sdk::{HasTranslation, TopLayer, TptpOptions};
+use sigmakee_rs_sdk::{HasTranslation, OwlOptions, OwlSyntax, TopLayer, TptpOptions};
 use sigmakee_rs_sdk::{SdkError, Session, Source};
 
 use crate::cli::util::read_stdin;
@@ -86,4 +86,37 @@ where
             }
         },
     }
+}
+
+/// Entry point for `sumo translate --owl[=SYNTAX]`: print the KB's OWL 2 DL
+/// fragment to stdout and its translation counts to the log.
+pub fn run_translate_owl<L>(session: &Session<L>, syntax: &str) -> bool
+where
+    L: HasTranslation + TopLayer,
+{
+    let opts = OwlOptions {
+        syntax: match syntax {
+            "functional" => OwlSyntax::Functional,
+            _ => OwlSyntax::RdfXml,
+        },
+        ..OwlOptions::default()
+    };
+    let export = session.kb().to_owl(&opts);
+    print!("{}", export.text);
+    let s = &export.stats;
+    log::info!(
+        "OWL: {} of {} sentences translated ({} rules), {} skipped; \
+         {} classes, {} object properties, {} individuals, {} axioms; \
+         {} property characteristics dropped for OWL 2 DL",
+        s.translated,
+        s.sentences,
+        s.rules,
+        s.skipped,
+        s.classes,
+        s.object_properties,
+        s.individuals,
+        s.axioms,
+        s.characteristics_dropped
+    );
+    true
 }

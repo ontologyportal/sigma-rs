@@ -25,6 +25,7 @@ pub(crate) mod lower_thf;
 #[cfg(feature = "modal")]
 pub(crate) mod modal;
 pub mod operator;
+pub mod owl;
 #[cfg(feature = "external-prover")]
 pub(crate) mod poly_expand;
 pub(crate) mod rewrite;

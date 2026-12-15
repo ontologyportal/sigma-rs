@@ -7,8 +7,8 @@ use std::process;
 use sigmakee::cli::args_project;
 use sigmakee::cli::{
     maybe_notify_update, run_celt, run_check, run_config, run_config_tui, run_config_write,
-    run_flush, run_load, run_load_warm, run_man, run_search, run_translate, run_update,
-    run_validate, CeltFlags, ConstituentEdit,
+    run_flush, run_load, run_load_warm, run_man, run_search, run_translate, run_translate_owl,
+    run_update, run_validate, CeltFlags, ConstituentEdit,
 };
 #[cfg(feature = "ask")]
 use sigmakee::cli::{run_ask, run_ask_tui, run_audit, run_test};
@@ -749,7 +749,11 @@ fn dispatch_translation(
             test,
             full_kb,
             keep: _,
+            owl,
         } => {
+            if let Some(syntax) = owl {
+                return run_translate_owl(&session, &syntax);
+            }
             // Translation never runs the prover-feedback autoscaling ladder.
             manager.show_kif = show_kif;
             if full_kb {

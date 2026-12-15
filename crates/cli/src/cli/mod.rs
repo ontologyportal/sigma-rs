@@ -42,7 +42,7 @@ pub use config_tui::run_config_tui;
 pub use load::{run_flush, run_load, run_load_warm};
 pub use man::run_man;
 pub use search::run_search;
-pub use translate::run_translate;
+pub use translate::{run_translate, run_translate_owl};
 pub use update::{maybe_notify_update, run_update};
 pub use validate::run_validate;
 

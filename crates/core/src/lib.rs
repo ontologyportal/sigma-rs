@@ -68,6 +68,7 @@ pub mod lexicon;
 pub mod celt;
 
 #[doc(hidden)]
+pub use crate::trans::owl::{OwlExport, OwlOptions, OwlStats, OwlSyntax, DEFAULT_ONTOLOGY_IRI};
 pub use crate::trans::TranslationLayer;
 
 /// A generic trait used to control the active KB layer.

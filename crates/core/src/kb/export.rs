@@ -1,8 +1,7 @@
 //! TPTP export entrypoints on `KnowledgeBase`: `to_tptp`,
 //! `sentence_tptp`, and their helpers.
 
-#[cfg(feature = "external-prover")]
-use crate::layer::Layer;
+use crate::layer::{Layer, TopLayer};
 #[cfg(feature = "external-prover")]
 use crate::prover::Conjecture;
 use crate::semantics::consts::DEFAULT_EXCLUDED_HEADS;
@@ -264,6 +263,26 @@ impl<L: HasTranslation> KnowledgeBase<L> {
         let trans = self.layer.translation();
         trans.ensure_rewrite_pass();
         trans.synthetic_replacements(&[sid])
+    }
+}
+
+impl<L: TopLayer + Layer> KnowledgeBase<L> {
+    /// Export the fragment of the promoted KB that OWL 2 DL can express.
+    ///
+    /// Taxonomy, domain/range, disjointness and decomposition facts,
+    /// property characteristics, ground binary facts, `documentation` /
+    /// `termFormat` strings, and a few `=>` rule shapes that are class
+    /// restrictions are translated; every other sentence is counted in
+    /// [`OwlStats::skipped`](crate::OwlStats).  Property characteristics
+    /// OWL 2 DL forbids on non-simple properties are dropped, so the result
+    /// is always in the OWL 2 DL profile.
+    pub fn to_owl(&self, opts: &crate::OwlOptions) -> crate::OwlExport {
+        crate::with_guard!(self);
+        let (onto, stats) = crate::trans::owl::build(self.layer.semantic(), &opts.ontology_iri);
+        crate::OwlExport {
+            text: onto.render(opts.syntax),
+            stats,
+        }
     }
 }
 
