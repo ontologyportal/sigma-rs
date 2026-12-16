@@ -19,6 +19,7 @@
 import { defineStore } from "pinia";
 import {
   LocalOrigin,
+  ProjectOrigin,
   Origin,
   OriginJson,
   RemoteOrigin,
@@ -141,6 +142,7 @@ export const useTestsStore = defineStore("tests", {
   state: () => ({
     /** The tests loaded so far (text fetched and parsed). */
     tests: [] as TestEntry[],
+    projectFiles: {} as Record<string, string>,
     /** Library tests that could not be loaded this session. */
     failed: [] as FailedTest[],
     /** A `runAll` is in progress. */
@@ -168,6 +170,8 @@ export const useTestsStore = defineStore("tests", {
         if (!loaded.has(testKey(name, origin)))
           out.push({ name, origin, size });
       };
+      for (const [name, text] of Object.entries(state.projectFiles))
+        offer(name, new ProjectOrigin(), text.length);
       for (const e of library.entries)
         if (isTestFile(e.name))
           offer(
@@ -178,12 +182,41 @@ export const useTestsStore = defineStore("tests", {
       for (const repo of library.repos) {
         const origin = originForRepo(repo);
         for (const e of library.catalogs[library.repoId(repo)] ?? [])
-          if (isTestFile(e.path)) offer(origin.nameFor(e.path), origin, e.size);
+          if (
+            isTestFile(e.path) &&
+            !(origin.nameFor(e.path) in state.projectFiles)
+          )
+            offer(origin.nameFor(e.path), origin, e.size);
       }
       return out;
     },
   },
   actions: {
+    /** Project tests are snapshots, never KB axioms or persisted imports. */
+    async syncProject(files: Record<string, string>) {
+      const previous = this.projectFiles;
+      this.projectFiles = files;
+      for (const entry of [...this.tests, ...this.failed]) {
+        const { name, origin } = entry;
+        if (
+          origin.kind !== "project" &&
+          !(origin.kind === "sumo" && name in files)
+        )
+          continue;
+        if (origin.kind === "project" && previous[name] === files[name])
+          continue;
+        const loaded = this.tests.includes(entry as TestEntry);
+        const open = this.openTest?.name === name;
+        await this.remove(name, originId(origin));
+        if (loaded && name in files) {
+          const updated = await this.ensure(name, new ProjectOrigin()).catch(
+            () => null,
+          );
+          if (open && updated) this.setOpen(updated);
+        }
+      }
+    },
+
     /** Parse and add a test. Nothing is added on a parse failure. */
     async add(
       name: string,
@@ -219,7 +252,9 @@ export const useTestsStore = defineStore("tests", {
       try {
         await this.add(
           name,
-          await fromOrigin(name, entry.origin),
+          entry.origin.kind === "project"
+            ? this.projectFiles[name]
+            : await fromOrigin(name, entry.origin),
           entry.origin,
         );
       } catch (e) {

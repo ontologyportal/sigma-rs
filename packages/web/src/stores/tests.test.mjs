@@ -34,6 +34,9 @@ function fixture({ catalog = [], entries = [], edited = {} } = {}) {
     "../constants": { TQ_SETTING: "tests" },
     "../models/Origin": {
       LocalOrigin,
+      ProjectOrigin: class {
+        kind = "project";
+      },
       RemoteOrigin: class {
         kind = "url";
       },
@@ -355,4 +358,27 @@ test("every test a bulk run touches lands in the history, broken ones too", asyn
       ["bad.p", "Error"],
     ],
   );
+});
+
+test("project tests override GitHub, refresh open queries and recover after deletion", async () => {
+  const name = "tests/Communications_1.kif.tq";
+  const { store, fetched } = fixture({ catalog: [{ path: name, size: 1 }] });
+  await store.syncProject({ [name]: "first" });
+  assert.equal(store.available.length, 1);
+  const first = await store.ensure(name);
+  assert.equal(first.origin.kind, "project");
+  store.setOpen(first);
+  first.outcome = { cls: "ok", label: "passed" };
+  await store.syncProject({ [name]: "second" });
+  assert.equal(store.find(name).parsed.queryKif, "second");
+  assert.equal(store.find(name).outcome, null);
+  assert.equal(store.openTest.name, name);
+  assert.equal(fetched.length, 0);
+  await store.syncProject({});
+  assert.equal(store.openTest, null);
+  assert.equal((await store.ensure(name)).origin.kind, "sumo");
+  await store.syncProject({ [name]: "malformed" });
+  assert.equal(store.failed.length, 1);
+  await store.syncProject({ [name]: "fixed" });
+  assert.equal((await store.ensure(name)).text, "fixed");
 });

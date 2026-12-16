@@ -107,6 +107,7 @@ export interface ProjectFile {
 export interface OpenedProject {
   info: ProjectInfo;
   files: ProjectFile[];
+  tests?: Record<string, string> | null;
   settings: ProjectSettings | null;
   git: GitState | null;
 }
@@ -120,9 +121,11 @@ export const openProject = () => project<OpenedProject>("open");
 
 /** Each opened file's content hash on disk (null when unreadable). */
 export const projectStatus = () =>
-  project<{ files: Record<string, string | null>; git: GitState | null }>(
-    "status",
-  );
+  project<{
+    files: Record<string, string | null>;
+    git: GitState | null;
+    tests?: Record<string, string> | null;
+  }>("status");
 
 export const readProjectFile = (name: string) =>
   project<{ text: string; sha: string | null }>("read", { name });
