@@ -268,6 +268,7 @@ const OPTIONS: &[OptionMeta] = &[
     OptionMeta { field: "lang", json_paths: &["tptp_lang", "external_prover.tptpLang"], long: "lang", short: None,
         env: None, scope: Scope::Subsystems(TRANSLATORS), kind: Kind::Str,
         help: "TPTP language variant: 'auto' (default -- picks 'tff' if any selected axiom has a numeral, else 'fof'), 'fof', 'tff', 'thf', or 'cnf'." },
+    #[cfg(feature = "modal")]
     OptionMeta { field: "modal", json_paths: &["external_prover.modal"], long: "modal", short: None,
         env: None, scope: Scope::Subsystems(TRANSLATORS), kind: Kind::Bool,
         help: "Translate modal and higher-order operators (knows, believes, holdsDuring, modalAttribute, ...) with the possible-worlds (Kripke) THF encoding, for Vampire. Implies --lang thf." },

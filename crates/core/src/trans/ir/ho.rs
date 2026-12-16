@@ -44,6 +44,7 @@ pub const WORLD_SORT: &str = "w";
 impl HoSort {
     /// Split a curried arrow into its argument sorts and final result sort
     /// (`a > b > c` -> `([a, b], c)`); a non-arrow sort has no arguments.
+    #[cfg(feature = "modal")]
     pub fn uncurry(&self) -> (Vec<HoSort>, HoSort) {
         let mut args = Vec::new();
         let mut cur = self;

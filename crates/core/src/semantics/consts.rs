@@ -122,6 +122,7 @@ pub const HIGHER_ORDER_CATEGORIES: &[(&str, &str)] = &[
 
 /// Modal systems for the Kripke translation (`trans/modal.rs`): each entry
 /// is `(system, comma-separated operators or modalities)`.
+#[cfg(feature = "modal")]
 pub const MODAL_SYSTEMS: &[(&str, &str)] = &[
     ("T", env!("MODAL_SYSTEM_T")),
     ("D", env!("MODAL_SYSTEM_D")),
@@ -136,14 +137,17 @@ pub const MODAL_SYSTEMS: &[(&str, &str)] = &[
 /// translation reads with neighborhood semantics, as `NAME:AXIOMS` (letters
 /// `D` consistency, `M` monotonicity, `N` necessitation): no aggregation, so
 /// two Likely formulas need not be Likely together.
+#[cfg(feature = "modal")]
 pub const MODAL_NEIGHBORHOOD: &str = env!("MODAL_NEIGHBORHOOD");
 
 /// Comma-separated derived modalities for the Kripke translation:
 /// `NAME:<>BASE` (diamond of BASE) or `NAME:[]~BASE` (box of the negation).
+#[cfg(feature = "modal")]
 pub const MODAL_DERIVED: &str = env!("MODAL_DERIVED");
 
 /// Comma-separated relations and functions that take no world argument in
 /// the Kripke translation.
+#[cfg(feature = "modal")]
 pub const MODAL_RIGID_RELATIONS: &str = env!("MODAL_RIGID_RELATIONS");
 
 /// Canonical SUMO bookkeeping predicates that are noise for a theorem

@@ -510,9 +510,20 @@ impl TranslationLayer {
         let (problem, sid_map, mode) = {
             profile_span!(ctx, "ask.build_problem");
             if mode == TptpLang::Thf {
+                #[cfg(feature = "modal")]
                 let (p, m) = if modal {
                     self.assemble_problem_modal(&axiom_sids, &seeds, query_sids, scope)
                 } else {
+                    self.assemble_problem_thf(&axiom_sids, &seeds, query_sids, scope)
+                };
+                #[cfg(not(feature = "modal"))]
+                let (p, m) = {
+                    if modal {
+                        log::warn!(
+                            "modal translation requested, but this build lacks the `modal` \
+                             feature: using the plain THF translation"
+                        );
+                    }
                     self.assemble_problem_thf(&axiom_sids, &seeds, query_sids, scope)
                 };
                 (ProblemIr::Ho(Box::new(p)), m, mode)

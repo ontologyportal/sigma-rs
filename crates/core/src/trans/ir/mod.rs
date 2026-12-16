@@ -53,7 +53,9 @@ pub use term::{Term, VarId};
 #[allow(unused_imports)]
 pub use clause::{Clause, LitKind, Literal as IrLiteral};
 #[cfg(feature = "external-prover")]
-pub use ho::{HoProblem, WORLD_SORT};
+pub use ho::HoProblem;
+#[cfg(any(feature = "modal", feature = "integrated-prover"))]
+pub use ho::WORLD_SORT;
 pub use ho::{HoSort, ThfConst, ThfExpr};
 pub use problem::{LogicMode, Problem};
 #[cfg(feature = "external-prover")]
