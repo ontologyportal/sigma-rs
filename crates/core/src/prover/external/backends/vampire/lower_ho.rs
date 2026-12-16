@@ -82,6 +82,7 @@ impl<'a> LowerCx<'a> {
         let lowered = match s {
             HoSort::I => SysSort::default_sort(),
             HoSort::O => SysSort::bool_sort(),
+            HoSort::W => SysSort::new(crate::trans::ir::WORLD_SORT),
             HoSort::Fn(a, b) => {
                 let fa = self.sort(a);
                 let fb = self.sort(b);

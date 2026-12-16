@@ -106,6 +106,9 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
         if let Some(minimum) = tc.min_lang {
             opts.require_min_lang(minimum);
         }
+        if tc.use_modals {
+            opts.require_modal();
+        }
         opts.set_session(staged.session.clone());
 
         // The layer's `prove` warms up, prepares the conjecture (its own
@@ -1159,6 +1162,106 @@ cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
             !tptp.contains("fof("),
             "first-order framing leaked into THF:\n{tptp}"
         );
+        assert!(
+            !tptp.contains("accreln") && !tptp.contains("$tType"),
+            "plain THF must not be world-indexed:\n{tptp}"
+        );
+    }
+
+    /// `kb_with` plus a `knows` signature and one modal axiom.
+    fn modal_kb(runner: Arc<Canned>) -> KnowledgeBase<crate::prover::ExternalProverLayer> {
+        let mut kb = kb_with(runner);
+        let r = kb.reload_kif(
+            "(subclass BinaryPredicate Predicate)\n(subclass Predicate Relation)\n\
+             (subclass Formula Sentence)\n(instance knows BinaryPredicate)\n\
+             (domain knows 1 Agent)\n(domain knows 2 Formula)\n\
+             (knows John (instance Rex Dog))\n",
+            &std::path::PathBuf::from("modal.kif"),
+            "modal.kif",
+        );
+        assert!(r.ok, "load failed: {:?}", r.diagnostics);
+        kb.make_session_axiomatic("modal.kif").expect("promote");
+        kb
+    }
+
+    fn assert_world_indexed(tptp: &str) {
+        assert!(tptp.contains("thf(w_tp, type, w: $tType)."), "{tptp}");
+        assert!(tptp.contains("s__accreln2: $i > $i > w > w > $o"), "{tptp}");
+        assert!(
+            tptp.contains("s__accreln2 @ s__knows__m @ s__John @ s__CW @"),
+            "{tptp}"
+        );
+        // knows is in system T: its relation is reflexive.
+        assert!(
+            tptp.contains("(s__accreln2 @ s__knows__m @ X0 @ X1 @ X1)"),
+            "{tptp}"
+        );
+    }
+
+    #[test]
+    fn modal_mode_hands_the_runner_a_world_indexed_problem() {
+        let runner = Arc::new(Canned {
+            transcript: THEOREM,
+            seen: Mutex::new(Vec::new()),
+        });
+        let kb = modal_kb(runner.clone());
+        let opts = ExternalOpts {
+            modal: true,
+            ..ExternalOpts::default()
+        };
+        let res = kb.ask(query("(knows John (instance Rex Dog))"), &opts);
+        assert_eq!(res.status, ProverStatus::Proved, "raw: {}", res.raw_output);
+        assert_world_indexed(&runner.seen.lock().unwrap()[0]);
+    }
+
+    #[test]
+    fn modal_facts_hold_in_the_actual_world_and_rules_in_every_world() {
+        let runner = Arc::new(Canned {
+            transcript: THEOREM,
+            seen: Mutex::new(Vec::new()),
+        });
+        let kb = modal_kb(runner.clone());
+        let tc = crate::parse_test_content(
+            "(holUseModals true)\n(instance Rex Mammal)\n\
+             (=> (instance ?X Dog) (instance ?X Animal))\n\
+             (query (knows John (instance Rex Dog)))",
+            "facts.kif.tq",
+        )
+        .expect("test case");
+        let res = kb.ask(tc, &ExternalOpts::default());
+        assert_eq!(res.status, ProverStatus::Proved, "raw: {}", res.raw_output);
+        let seen = runner.seen.lock().unwrap();
+        let tptp = &seen[0];
+        assert_world_indexed(tptp);
+        // `instance` is rigid, so test a fact through its world quantifier:
+        // a fact carries none, a rule is closed over every world.
+        let fact = tptp
+            .lines()
+            .find(|l| l.contains("s__instance @ s__Rex @ s__Mammal"))
+            .expect("the fact");
+        assert!(
+            !fact.contains(": w]"),
+            "a fact holds at the actual world: {fact}"
+        );
+        let rule = tptp
+            .lines()
+            .find(|l| l.contains("s__instance @ X") && l.contains("s__Animal"))
+            .expect("the rule");
+        assert!(rule.contains(": w]"), "a rule holds in every world: {rule}");
+    }
+
+    #[test]
+    fn hol_use_modals_turns_the_modal_encoding_on() {
+        let runner = Arc::new(Canned {
+            transcript: THEOREM,
+            seen: Mutex::new(Vec::new()),
+        });
+        let kb = modal_kb(runner.clone());
+        let mut tc = query("(knows John (instance Rex Dog))");
+        tc.use_modals = true;
+        let res = kb.ask(tc, &ExternalOpts::default());
+        assert_eq!(res.status, ProverStatus::Proved, "raw: {}", res.raw_output);
+        assert_world_indexed(&runner.seen.lock().unwrap()[0]);
     }
 
     /// A runner that consumes the structured problem, recording which

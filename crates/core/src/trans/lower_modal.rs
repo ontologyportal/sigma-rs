@@ -1,0 +1,775 @@
+// crates/core/src/trans/lower_modal.rs
+//
+// Modal (Kripke, possible-worlds) THF -- the `--modal` variant of the THF
+// translation, a port of SigmaKEE's `Modals.java`.
+//
+// It is a transformation of the plain THF lowering (`lower_thf.rs`), which
+// already types every Formula argument `$o`; nothing is lowered twice.  The
+// transformation threads a world through each expression:
+//
+//   * a modal operator occurrence `(knows A F)` at world W becomes
+//       (s__modalHolds2 @ s__knows__m @ A @ W)
+//       & ![V: w]: (s__accreln2 @ s__knows__m @ A @ W @ V) => F@V
+//     and `(modalAttribute F M)` becomes the same over `s__accreln1 @ M`;
+//     a derived modality (`MODAL_DERIVED`) uses its base's relation:
+//     Possibility and Permission are diamonds,
+//       ?[V: w]: (s__accreln1 @ s__Obligation @ W @ V) & F@V,
+//     and Prohibition is the box of the negation (standard deontic logic);
+//   * every non-rigid relation and function gets W as an extra last
+//     argument, and its declared sort gains `w` before the result;
+//   * a formula variable is typed `w > $o` and applied to W, and a
+//     propositional constant `X__o` is declared `w > $o` the same way;
+//   * a KB axiom, or a hypothesis with free variables (a rule), holds in
+//     every world (its world is universally quantified); a hypothesis with
+//     none (a fact about the situation: ground, or existential) holds at
+//     the actual world `s__CW`, where the conjecture is evaluated.
+//
+// Problem assembly adds the declarations and, for each operator or modality
+// the problem uses, the frame axioms of its modal system (`trans/modal.rs`).
+//
+// Deliberate differences from Modals.java (documented in README.md):
+//   1. every modal occurrence gets a fresh world (Java numbered worlds by
+//      nesting depth, so sibling modals shared one -- unsound under `not`);
+//   2. the conjecture and the hypotheses that are facts are evaluated at
+//      `s__CW`, rules and KB axioms in all worlds (Java declared CW but
+//      never used it, and made every assertion true in every world, so a
+//      fact -- "Smith entered Area 51" -- contradicted any obligation not
+//      to: the serial obligation relation reaches a world where it is met);
+//   3. modal systems are configurable, and fixed where Java's made beliefs,
+//      desires and `holdsDuring` factive (T): `believes` is D, the other
+//      attitudes and `holdsDuring` are K; Possibility, Permission and
+//      Prohibition are defined over Necessity's and Obligation's relations
+//      (diamond, diamond, box of the negation) instead of each having an
+//      unrelated relation of its own -- with Java's encoding SUMO's
+//      "a prohibited formula is not permitted" axiom is inconsistent;
+//   4. propositional constants are declared;
+//   5. which argument is the formula comes from SUMO's domain declarations
+//      (Java assumed the last one, reversing `describes`), and the operators
+//      are the configured higher-order relations with one formula argument;
+//   6. formula predicates outside those lists (`entails`,
+//      `causesProposition`, `ProbabilityFn`), and attitudes that are not
+//      closed under consequence (`doubts`, `MODAL_NON_NORMAL`), stay
+//      ordinary relations -- a box holds of every tautology, so SUMO's
+//      "one does not believe what one doubts" would be inconsistent;
+//   7. modalities are individuals (`$i`), not a separate sort, so axioms
+//      quantifying over a modality (`(modalAttribute ?F ?M)`) still type;
+//   8. `cooccur` is spelled correctly in the rigid-relation list;
+//   9. each occurrence carries a guard atom (`s__modalHoldsK`) besides its
+//      box: a pure box holds of every tautology for EVERY argument, so a
+//      SUMO axiom with a modal antecedent -- e.g. the typing axiom
+//      (=> (confersNorm ?E ?NORM ?F) (instance ?NORM ObjectiveNorm)) --
+//      would apply to every individual and make the KB inconsistent.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+#[cfg(feature = "external-prover")]
+use crate::semantics::types::Scope;
+#[cfg(feature = "external-prover")]
+use crate::trans::ir::HoProblem;
+#[cfg(feature = "external-prover")]
+use crate::trans::ir::WORLD_SORT;
+use crate::trans::ir::{HoSort, ThfConst, ThfExpr};
+use crate::trans::lower_thf::{ThfCached, ThfDrop, ThfEntry};
+#[cfg(feature = "external-prover")]
+use crate::trans::modal::frame_axiom;
+use crate::trans::modal::{
+    access_atom, accessibility, base_constant, guard_atom, holds_guard, operator_individual,
+    Derived, ModalVocab, ACTUAL_WORLD, MODAL_ATTRIBUTE,
+};
+use crate::trans::symbol::M;
+use crate::trans::TranslationLayer;
+use crate::SentenceId;
+
+/// Where a lowered formula is evaluated.
+#[derive(Clone, Copy)]
+enum World {
+    /// In every world (axioms): the world is universally quantified.
+    All,
+    /// At the actual world [`ACTUAL_WORLD`] (the conjecture).
+    Actual,
+}
+
+/// How a modal operator's arguments map onto its accessibility relation.
+enum ModalKind {
+    /// `(modalAttribute F M)`: formula first, modality second.
+    Attribute,
+    /// One formula argument at `slot`; the others are parameters.
+    Operator { slot: usize, params: usize },
+}
+
+struct Modalizer<'a> {
+    vocab: &'static ModalVocab,
+    /// The plain-THF declared sort of each constant in the formula.
+    sorts: HashMap<&'a str, &'a HoSort>,
+    /// Plain-THF sorts of the quantified variables in scope.
+    binders: HashMap<u32, HoSort>,
+    next_var: u32,
+    added: Vec<ThfConst>,
+    added_names: HashSet<String>,
+}
+
+impl<'a> Modalizer<'a> {
+    fn new(cached: &'a ThfCached) -> Self {
+        Self {
+            vocab: ModalVocab::get(),
+            sorts: cached
+                .decls
+                .iter()
+                .map(|d| (d.name.as_str(), &d.sort))
+                .collect(),
+            binders: HashMap::new(),
+            next_var: max_var(&cached.expr).map_or(0, |v| v + 1),
+            added: Vec::new(),
+            added_names: HashSet::new(),
+        }
+    }
+
+    fn fresh(&mut self) -> u32 {
+        let v = self.next_var;
+        self.next_var += 1;
+        v
+    }
+
+    fn declare(&mut self, c: ThfConst) {
+        if self.added_names.insert(c.name.clone()) {
+            self.added.push(c);
+        }
+    }
+
+    /// The modal reading of constant `name`, judged from its plain-THF sort.
+    fn modal_kind(&self, name: &str) -> Option<ModalKind> {
+        if !self.vocab.is_operator(name) {
+            return None;
+        }
+        let (args, ret) = self.sorts.get(name)?.uncurry();
+        if ret != HoSort::O {
+            return None;
+        }
+        if base_constant(name) == format!("s__{MODAL_ATTRIBUTE}") {
+            return (args == [HoSort::O, HoSort::I]).then_some(ModalKind::Attribute);
+        }
+        let slots: Vec<usize> = (0..args.len()).filter(|&i| args[i] == HoSort::O).collect();
+        let params = args.len().checked_sub(1)?;
+        match slots.as_slice() {
+            [slot] if (1..=2).contains(&params) && args.iter().all(|s| *s != HoSort::W) => {
+                Some(ModalKind::Operator {
+                    slot: *slot,
+                    params,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn walk(&mut self, e: &ThfExpr, w: &ThfExpr) -> Result<ThfExpr, ThfDrop> {
+        let at = |head: ThfExpr| ThfExpr::App(Box::new(head), Box::new(w.clone()));
+        Ok(match e {
+            ThfExpr::True | ThfExpr::False => e.clone(),
+            ThfExpr::Const(n) => {
+                if self.sorts.get(n.as_str()) == Some(&&HoSort::O) {
+                    at(e.clone())
+                } else {
+                    e.clone()
+                }
+            }
+            ThfExpr::Var(v) => {
+                if self.binders.get(v) == Some(&HoSort::O) {
+                    at(e.clone())
+                } else {
+                    e.clone()
+                }
+            }
+            ThfExpr::App(..) => {
+                let (head, args) = spine(e);
+                let ThfExpr::Const(h) = head else {
+                    return Err(ThfDrop::ModalUnsupported);
+                };
+                if let Some(kind) = self.modal_kind(h) {
+                    return self.modal(h, kind, &args, w);
+                }
+                let mut out = Vec::with_capacity(args.len() + 1);
+                for a in args {
+                    out.push(self.walk(a, w)?);
+                }
+                if !self.vocab.is_rigid(h) {
+                    out.push(w.clone());
+                }
+                ThfExpr::apply(head.clone(), out)
+            }
+            ThfExpr::Not(a) => ThfExpr::Not(Box::new(self.walk(a, w)?)),
+            ThfExpr::And(es) => ThfExpr::And(self.walk_all(es, w)?),
+            ThfExpr::Or(es) => ThfExpr::Or(self.walk_all(es, w)?),
+            ThfExpr::Imp(a, b) => {
+                ThfExpr::Imp(Box::new(self.walk(a, w)?), Box::new(self.walk(b, w)?))
+            }
+            ThfExpr::Iff(a, b) => {
+                ThfExpr::Iff(Box::new(self.walk(a, w)?), Box::new(self.walk(b, w)?))
+            }
+            ThfExpr::Eq(a, b) => {
+                ThfExpr::Eq(Box::new(self.walk(a, w)?), Box::new(self.walk(b, w)?))
+            }
+            ThfExpr::Forall(v, s, b) | ThfExpr::Exists(v, s, b) => {
+                let sort = lift_binder(s)?;
+                let saved = self.binders.insert(*v, s.clone());
+                let body = self.walk(b, w);
+                match saved {
+                    Some(old) => self.binders.insert(*v, old),
+                    None => self.binders.remove(v),
+                };
+                let body = Box::new(body?);
+                if matches!(e, ThfExpr::Forall(..)) {
+                    ThfExpr::Forall(*v, sort, body)
+                } else {
+                    ThfExpr::Exists(*v, sort, body)
+                }
+            }
+            #[cfg(feature = "external-prover")]
+            ThfExpr::Lam(..) => return Err(ThfDrop::ModalUnsupported),
+        })
+    }
+
+    fn walk_all(&mut self, es: &[ThfExpr], w: &ThfExpr) -> Result<Vec<ThfExpr>, ThfDrop> {
+        es.iter().map(|x| self.walk(x, w)).collect()
+    }
+
+    /// A modal operator occurrence at world `w`.
+    fn modal(
+        &mut self,
+        h: &str,
+        kind: ModalKind,
+        args: &[&ThfExpr],
+        w: &ThfExpr,
+    ) -> Result<ThfExpr, ThfDrop> {
+        let v = self.fresh();
+        let next = ThfExpr::Var(v);
+        let (acc_params, formula, op, params, derived) = match kind {
+            ModalKind::Attribute => {
+                let [formula, modality] = args else {
+                    return Err(ThfDrop::ModalUnsupported);
+                };
+                let modality = self.walk(modality, w)?;
+                let derived = match &modality {
+                    ThfExpr::Const(name) => self
+                        .vocab
+                        .derived(name)
+                        .map(|(k, base)| (k, base.to_string())),
+                    _ => None,
+                };
+                let (op, derived) = match derived {
+                    Some((kind, base)) => {
+                        self.declare(ThfConst {
+                            name: base.clone(),
+                            sort: HoSort::I,
+                        });
+                        (ThfExpr::Const(base), Some(kind))
+                    }
+                    None => (modality, None),
+                };
+                (0, *formula, op, Vec::new(), derived)
+            }
+            ModalKind::Operator { slot, params } => {
+                let mut ps = Vec::with_capacity(params);
+                for (i, a) in args.iter().enumerate() {
+                    if i != slot {
+                        ps.push(self.walk(a, w)?);
+                    }
+                }
+                let name = operator_individual(h);
+                self.declare(ThfConst {
+                    name: name.clone(),
+                    sort: HoSort::I,
+                });
+                let formula = args.get(slot).ok_or(ThfDrop::ModalUnsupported)?;
+                (params, *formula, ThfExpr::Const(name), ps, None)
+            }
+        };
+        let acc = accessibility(acc_params).ok_or(ThfDrop::ModalUnsupported)?;
+        let acc_name = acc.name.clone();
+        self.declare(acc);
+        let guard = holds_guard(acc_params);
+        let guard_atom = guard_atom(&guard.name, op.clone(), params.clone(), w.clone());
+        self.declare(guard);
+        let atom = access_atom(&acc_name, op, params, w.clone(), next.clone());
+        let body = self.walk(formula, &next)?;
+        let quantified = match derived {
+            Some(Derived::Diamond) => {
+                ThfExpr::Exists(v, HoSort::W, Box::new(ThfExpr::And(vec![atom, body])))
+            }
+            Some(Derived::BoxNot) => ThfExpr::Forall(
+                v,
+                HoSort::W,
+                Box::new(ThfExpr::Imp(
+                    Box::new(atom),
+                    Box::new(ThfExpr::Not(Box::new(body))),
+                )),
+            ),
+            None => ThfExpr::Forall(
+                v,
+                HoSort::W,
+                Box::new(ThfExpr::Imp(Box::new(atom), Box::new(body))),
+            ),
+        };
+        Ok(ThfExpr::And(vec![guard_atom, quantified]))
+    }
+
+    /// The plain-THF declarations, world-indexed: modal operators vanish
+    /// (they no longer occur applied), propositional constants and
+    /// non-rigid relations and functions take a world.
+    fn decls(&self, plain: &[ThfConst]) -> Vec<ThfConst> {
+        let mut out = Vec::with_capacity(plain.len() + self.added.len());
+        for d in plain {
+            if self.modal_kind(&d.name).is_some() {
+                continue;
+            }
+            let sort = match &d.sort {
+                HoSort::O => HoSort::Fn(Box::new(HoSort::W), Box::new(HoSort::O)),
+                s @ HoSort::Fn(..) if !self.vocab.is_rigid(&d.name) => {
+                    let (mut args, ret) = s.uncurry();
+                    args.push(HoSort::W);
+                    HoSort::curry(&args, ret)
+                }
+                s => s.clone(),
+            };
+            out.push(ThfConst {
+                name: d.name.clone(),
+                sort,
+            });
+        }
+        out.extend(self.added.iter().cloned());
+        out
+    }
+}
+
+/// The modal sort of a quantified variable: a formula variable becomes a
+/// proposition, `w > $o`.  Predicate variables (`$i > $o`, from `KappaFn`)
+/// are not supported.
+fn lift_binder(s: &HoSort) -> Result<HoSort, ThfDrop> {
+    match s {
+        HoSort::O => Ok(HoSort::Fn(Box::new(HoSort::W), Box::new(HoSort::O))),
+        HoSort::Fn(..) => Err(ThfDrop::ModalUnsupported),
+        s => Ok(s.clone()),
+    }
+}
+
+/// `(f @ a @ b)` -> `(f, [a, b])`.
+fn spine(e: &ThfExpr) -> (&ThfExpr, Vec<&ThfExpr>) {
+    let mut args = Vec::new();
+    let mut cur = e;
+    while let ThfExpr::App(f, a) = cur {
+        args.push(&**a);
+        cur = f;
+    }
+    args.reverse();
+    (cur, args)
+}
+
+fn max_var(e: &ThfExpr) -> Option<u32> {
+    match e {
+        ThfExpr::Var(v) => Some(*v),
+        ThfExpr::Const(_) | ThfExpr::True | ThfExpr::False => None,
+        ThfExpr::App(a, b) | ThfExpr::Imp(a, b) | ThfExpr::Iff(a, b) | ThfExpr::Eq(a, b) => {
+            max_var(a).max(max_var(b))
+        }
+        ThfExpr::Not(a) => max_var(a),
+        ThfExpr::And(es) | ThfExpr::Or(es) => es.iter().filter_map(max_var).max(),
+        ThfExpr::Forall(v, _, b) | ThfExpr::Exists(v, _, b) => Some(*v).max(max_var(b)),
+        #[cfg(feature = "external-prover")]
+        ThfExpr::Lam(v, _, b) => Some(*v).max(max_var(b)),
+    }
+}
+
+/// World-index one plain-THF lowering.
+fn modalize(cached: &ThfCached, world: World) -> Result<ThfCached, ThfDrop> {
+    if !cached.defs.is_empty() {
+        return Err(ThfDrop::ModalUnsupported);
+    }
+    let mut m = Modalizer::new(cached);
+    let expr = match world {
+        World::All => {
+            let w = m.fresh();
+            let body = m.walk(&cached.expr, &ThfExpr::Var(w))?;
+            ThfExpr::Forall(w, HoSort::W, Box::new(body))
+        }
+        World::Actual => {
+            m.declare(ThfConst {
+                name: ACTUAL_WORLD.to_string(),
+                sort: HoSort::W,
+            });
+            m.walk(&cached.expr, &ThfExpr::Const(ACTUAL_WORLD.to_string()))?
+        }
+    };
+    Ok(ThfCached {
+        expr,
+        decls: m.decls(&cached.decls),
+        defs: Vec::new(),
+    })
+}
+
+/// Every `(accrelnK @ op @ ...)` atom with a constant operator in `e`, as
+/// `(relation, operator, parameter count)`.
+fn modal_uses(e: &ThfExpr, out: &mut BTreeSet<(String, String, usize)>) {
+    match e {
+        ThfExpr::App(..) => {
+            let (head, args) = spine(e);
+            if let (ThfExpr::Const(h), Some(ThfExpr::Const(op))) = (head, args.first()) {
+                if let Some(k) = h.strip_prefix("s__accreln") {
+                    if let Ok(k) = k.parse::<usize>() {
+                        out.insert((h.clone(), op.clone(), k - 1));
+                    }
+                }
+            }
+            for a in args {
+                modal_uses(a, out);
+            }
+        }
+        ThfExpr::Not(a) => modal_uses(a, out),
+        ThfExpr::Imp(a, b) | ThfExpr::Iff(a, b) | ThfExpr::Eq(a, b) => {
+            modal_uses(a, out);
+            modal_uses(b, out);
+        }
+        ThfExpr::And(es) | ThfExpr::Or(es) => es.iter().for_each(|x| modal_uses(x, out)),
+        ThfExpr::Forall(_, _, b) | ThfExpr::Exists(_, _, b) => modal_uses(b, out),
+        #[cfg(feature = "external-prover")]
+        ThfExpr::Lam(_, _, b) => modal_uses(b, out),
+        ThfExpr::Var(_) | ThfExpr::Const(_) | ThfExpr::True | ThfExpr::False => {}
+    }
+}
+
+impl TranslationLayer {
+    /// Lower a root sentence for the `formulas_modal` cache: its plain-THF
+    /// lowering, world-indexed and true in every world.
+    pub(crate) fn lower_root_modal(&self, sid: SentenceId) -> ThfEntry {
+        match self.formulas_thf.get(self, sid) {
+            ThfEntry::Formula(c) => match modalize(&c, World::All) {
+                Ok(m) => ThfEntry::Formula(m),
+                Err(d) => ThfEntry::Dropped(d),
+            },
+            dropped => dropped,
+        }
+    }
+
+    /// A hypothesis that is a fact (no free variables): its plain-THF
+    /// lowering, world-indexed at the actual world.  Not cached: hypotheses
+    /// are per query.
+    #[cfg(feature = "external-prover")]
+    fn lower_fact_modal(&self, sid: SentenceId) -> ThfEntry {
+        match self.formulas_thf.get(self, sid) {
+            ThfEntry::Formula(c) => match modalize(&c, World::Actual) {
+                Ok(m) => ThfEntry::Formula(m),
+                Err(d) => ThfEntry::Dropped(d),
+            },
+            dropped => dropped,
+        }
+    }
+
+    /// Assemble a modal THF problem: the THF sibling's selection and
+    /// conjecture, world-indexed (see the module docs), plus the world sort,
+    /// the accessibility relations, and the frame axioms of every operator
+    /// and modality the problem uses.
+    #[cfg(feature = "external-prover")]
+    pub(crate) fn assemble_problem_modal(
+        &self,
+        axiom_sids: &[SentenceId],
+        seed_sids: &[SentenceId],
+        conjecture: &[SentenceId],
+        query_scope: Option<Scope>,
+    ) -> (HoProblem, Vec<SentenceId>) {
+        let sids = self.prepare_problem_sids(axiom_sids, seed_sids, conjecture, query_scope);
+        let hypotheses: HashSet<SentenceId> = seed_sids.iter().copied().collect();
+        let mut problem = HoProblem::new();
+        problem.declare_type(WORLD_SORT);
+        let mut sid_map: Vec<SentenceId> = Vec::new();
+        let mut dropped = 0usize;
+        for &sid in &sids {
+            let entry = if hypotheses.contains(&sid) && self.root_vars(sid).1.is_empty() {
+                self.lower_fact_modal(sid)
+            } else {
+                self.formula_modal(sid)
+            };
+            match entry {
+                ThfEntry::Formula(cf) => {
+                    for d in cf.decls {
+                        problem.declare(d);
+                    }
+                    problem.with_axiom(cf.expr);
+                    sid_map.push(sid);
+                }
+                ThfEntry::Dropped(reason) => {
+                    dropped += 1;
+                    crate::log!(
+                        Debug,
+                        "sigmakee_rs_core::trans",
+                        format!("modal thf: dropped sid {sid}: {reason:?}")
+                    );
+                }
+            }
+        }
+        if dropped > 0 {
+            crate::log!(
+                Debug,
+                "sigmakee_rs_core::trans",
+                format!(
+                    "modal thf: {dropped} of {} selected sentences dropped",
+                    sids.len()
+                )
+            );
+        }
+
+        if let Some(cf) = self.lower_conjecture_thf(conjecture, query_scope) {
+            match modalize(&cf, World::Actual) {
+                Ok(m) => {
+                    for d in m.decls {
+                        problem.declare(d);
+                    }
+                    problem.conjecture(m.expr);
+                }
+                Err(reason) => {
+                    crate::log!(
+                        Debug,
+                        "sigmakee_rs_core::trans",
+                        format!("modal thf: conjecture dropped: {reason:?}")
+                    );
+                }
+            }
+        }
+
+        let mut uses = BTreeSet::new();
+        for ax in problem.axioms() {
+            modal_uses(ax, &mut uses);
+        }
+        if let Some(c) = problem.conjecture_ref() {
+            modal_uses(c, &mut uses);
+        }
+        let vocab = ModalVocab::get();
+        for (acc, op, params) in uses {
+            let named = op.strip_suffix(M).unwrap_or(&op);
+            for &ax in vocab.system(named).frame_axioms() {
+                problem.with_axiom(frame_axiom(&acc, &op, params, ax));
+            }
+        }
+        (problem, sid_map)
+    }
+}
+
+#[cfg(all(test, feature = "external-prover"))]
+mod tests {
+    use super::*;
+    use crate::semantics::SemanticLayer;
+    use crate::syntactic::SyntacticLayer;
+
+    const SIGNATURES: &str = "
+        (subclass BinaryPredicate Predicate) (subclass TernaryPredicate Predicate)
+        (subclass Predicate Relation) (subclass UnaryFunction Function) (subclass Function Relation)
+        (subclass Formula Sentence)
+        (instance knows BinaryPredicate) (domain knows 1 CognitiveAgent) (domain knows 2 Formula)
+        (instance believes BinaryPredicate) (domain believes 1 CognitiveAgent) (domain believes 2 Formula)
+        (instance holdsDuring BinaryPredicate) (domain holdsDuring 1 TimePosition) (domain holdsDuring 2 Formula)
+        (instance describes BinaryPredicate) (domain describes 1 Formula) (domain describes 2 Entity)
+        (instance modalAttribute BinaryPredicate) (domain modalAttribute 1 Formula) (domain modalAttribute 2 NormativeAttribute)
+        (instance deprivesNorm TernaryPredicate) (domain deprivesNorm 1 CognitiveAgent) (domain deprivesNorm 2 NormativeAttribute) (domain deprivesNorm 3 Formula)
+        (instance entails BinaryPredicate) (domain entails 1 Formula) (domain entails 2 Formula)
+        (instance acquaintance BinaryPredicate) (domain acquaintance 1 Human) (domain acquaintance 2 Human)
+        (instance located BinaryPredicate) (domain located 1 Physical) (domain located 2 Object)
+        (instance YearFn UnaryFunction) (domain YearFn 1 Integer) (range YearFn TimeInterval)
+        (subclass Human CognitiveAgent)
+    ";
+
+    fn make_trans(extra: &str) -> TranslationLayer {
+        let mut syn = SyntacticLayer::default();
+        syn.load_kif(&format!("{SIGNATURES}\n{extra}"), "t");
+        TranslationLayer::new(SemanticLayer::new(syn))
+    }
+
+    /// The root sentence mentioning the symbol `marker` (unique to the test
+    /// sentence, absent from the signatures).
+    fn root_with(t: &TranslationLayer, marker: &str) -> SentenceId {
+        let syn = &t.semantic.syntactic;
+        let id = syn.sym_id(marker).expect("marker symbol");
+        syn.root_sids()
+            .into_iter()
+            .find(|&sid| syn.sentence_symbols(sid).contains(&id))
+            .unwrap_or_else(|| panic!("no root mentions {marker}"))
+    }
+
+    fn modal_of(t: &TranslationLayer, marker: &str) -> ThfCached {
+        match t.lower_root_modal(root_with(t, marker)) {
+            ThfEntry::Formula(c) => c,
+            ThfEntry::Dropped(d) => panic!("dropped: {d:?}"),
+        }
+    }
+
+    /// The distinct world variables bound in `text`.
+    fn world_binders(text: &str) -> HashSet<String> {
+        text.match_indices(": w]")
+            .map(|(i, _)| {
+                let start = text[..i].rfind('X').unwrap_or(i);
+                text[start..i].to_string()
+            })
+            .collect()
+    }
+
+    fn count(text: &str, pat: &str) -> usize {
+        text.matches(pat).count()
+    }
+
+    #[test]
+    fn nested_operators_chain_through_fresh_worlds() {
+        let t = make_trans(
+            "(holdsDuring (YearFn 2025) (knows John (believes Sue (acquaintance Bill Jane))))",
+        );
+        let c = modal_of(&t, "Jane");
+        let text = c.expr.thf();
+        assert_eq!(
+            count(
+                &text,
+                "s__accreln2 @ s__holdsDuring__m @ (s__YearFn @ n__2025)"
+            ),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            count(&text, "s__accreln2 @ s__knows__m @ s__John"),
+            1,
+            "{text}"
+        );
+        assert_eq!(
+            count(&text, "s__accreln2 @ s__believes__m @ s__Sue"),
+            1,
+            "{text}"
+        );
+        // Three accessibility steps, four distinct worlds, and the innermost
+        // atom evaluated at the last one.
+        assert_eq!(world_binders(&text).len(), 4, "{text}");
+        assert!(
+            text.contains("(s__acquaintance @ s__Bill @ s__Jane @ X3)"),
+            "{text}"
+        );
+        // Each occurrence is guarded: knowing a tautology is not automatic.
+        assert!(
+            text.contains("(s__modalHolds2 @ s__knows__m @ s__John @ X1)"),
+            "{text}"
+        );
+        // YearFn is rigid: no world argument.
+        assert!(!text.contains("s__YearFn @ n__2025 @"), "{text}");
+        let sorts: HashMap<_, _> = c
+            .decls
+            .iter()
+            .map(|d| (d.name.as_str(), d.sort.thf()))
+            .collect();
+        assert_eq!(sorts["s__acquaintance"], "$i > $i > w > $o");
+        assert_eq!(sorts["s__YearFn"], "$i > $i");
+        assert_eq!(sorts["s__accreln2"], "$i > $i > w > w > $o");
+        assert!(
+            !sorts.contains_key("s__knows"),
+            "operators vanish: {sorts:?}"
+        );
+    }
+
+    #[test]
+    fn sibling_modals_get_distinct_worlds() {
+        let t = make_trans(
+            "(<=> (modalAttribute ?F Prohibition) (not (modalAttribute ?F Permission)))",
+        );
+        let c = modal_of(&t, "Prohibition");
+        let text = c.expr.thf();
+        assert!(
+            text.contains(": w > $o]"),
+            "formula variable typed w > $o: {text}"
+        );
+        assert_eq!(
+            world_binders(&text).len(),
+            3,
+            "axiom world + one per modal: {text}"
+        );
+        // Standard deontic logic: both over Obligation's relation; Prohibition
+        // the box of the negation, Permission the diamond.
+        assert!(!text.contains("s__accreln1 @ s__Prohibition"), "{text}");
+        assert!(!text.contains("s__accreln1 @ s__Permission"), "{text}");
+        assert!(
+            text.contains("=> (~ (X0 @ X"),
+            "box of the negation: {text}"
+        );
+        assert!(text.contains("(? [X"), "Permission is a diamond: {text}");
+        assert_eq!(count(&text, "s__accreln1 @ s__Obligation @"), 2, "{text}");
+    }
+
+    #[test]
+    fn three_place_norm_operator_and_its_parameters() {
+        let t = make_trans(
+            "(=> (located ?AGENT Home1) (deprivesNorm ?AGENT Permission (located ?AGENT Home1)))",
+        );
+        let text = modal_of(&t, "Home1").expr.thf();
+        assert!(
+            text.contains("s__accreln3 @ s__deprivesNorm__m @ X0 @ s__Permission @"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn formula_argument_found_by_domain_not_position() {
+        // describes takes its formula FIRST.
+        let t = make_trans("(describes (located Rex Yard) Report1)");
+        let text = modal_of(&t, "Report1").expr.thf();
+        assert!(
+            text.contains("s__accreln2 @ s__describes__m @ s__Report1 @"),
+            "{text}"
+        );
+        assert!(
+            text.contains("(s__located @ s__Rex @ s__Yard @ X1)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn non_modal_formula_predicates_stay_relations() {
+        let t = make_trans("(entails (located Rex Yard) (located Rex Earth))");
+        let c = modal_of(&t, "Earth");
+        let text = c.expr.thf();
+        assert!(!text.contains("accreln"), "{text}");
+        assert!(
+            text.contains("(s__entails @ (s__located @ s__Rex @ s__Yard @ X0) @"),
+            "{text}"
+        );
+        let sorts: HashMap<_, _> = c
+            .decls
+            .iter()
+            .map(|d| (d.name.as_str(), d.sort.thf()))
+            .collect();
+        assert_eq!(sorts["s__entails"], "$o > $o > w > $o");
+    }
+
+    #[test]
+    fn possibility_is_the_diamond_of_necessity() {
+        let t = make_trans("(modalAttribute (located Rex Yard) Possibility)");
+        let text = modal_of(&t, "Possibility").expr.thf();
+        assert!(
+            text.contains("(? [X1: w] : ((s__accreln1 @ s__Necessity @ X0 @ X1) & (s__located"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn propositional_constants_are_declared_as_propositions() {
+        let t = make_trans("(modalAttribute Form1 Obligation)");
+        let c = modal_of(&t, "Form1");
+        assert!(
+            c.expr.thf().contains("(s__Form1__o @ X1)"),
+            "{}",
+            c.expr.thf()
+        );
+        let form = c.decls.iter().find(|d| d.name == "s__Form1__o").unwrap();
+        assert_eq!(form.sort.thf(), "w > $o");
+    }
+
+    #[test]
+    fn kappa_lambdas_are_reported_unsupported() {
+        let t = make_trans(
+            "(instance KappaFn BinaryFunction) (domain KappaFn 1 SymbolicString) (domain KappaFn 2 Formula) (range KappaFn Class)
+             (instance Rex (KappaFn ?X (located ?X Yard)))",
+        );
+        assert!(matches!(
+            t.lower_root_modal(root_with(&t, "Rex")),
+            ThfEntry::Dropped(ThfDrop::ModalUnsupported)
+        ));
+    }
+}

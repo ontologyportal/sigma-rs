@@ -57,9 +57,14 @@ impl TptpProblemFile for HoProblem {
     }
 
     fn preamble_lines(&self) -> Vec<String> {
-        self.decls()
+        self.types()
             .iter()
-            .map(|d| format!("thf({}_tp, type, {}: {}).", d.name, d.name, d.sort.thf()))
+            .map(|t| format!("thf({t}_tp, type, {t}: $tType)."))
+            .chain(
+                self.decls()
+                    .iter()
+                    .map(|d| format!("thf({}_tp, type, {}: {}).", d.name, d.name, d.sort.thf())),
+            )
             .collect()
     }
 

@@ -107,13 +107,42 @@ pub const HIGHER_DEONTIC: &str = env!("HIGHER_DEONTIC");
 /// Comma-separated predicates marking a higher-order rule as epistemic.
 pub const HIGHER_EPISTEMIC: &str = env!("HIGHER_EPISTEMIC");
 
+/// Comma-separated symbols marking a higher-order rule as another modal
+/// (purpose, alethic and probabilistic modalities).
+pub const HIGHER_OTHER_MODAL: &str = env!("HIGHER_OTHER_MODAL");
+
 /// Higher-order rule categories as `(name, comma-separated predicates)`, in
 /// display order.  See `KnowledgeBase::higher_order_categories`.
 pub const HIGHER_ORDER_CATEGORIES: &[(&str, &str)] = &[
     ("temporal", HIGHER_TEMPORAL),
     ("deontic", HIGHER_DEONTIC),
     ("epistemic", HIGHER_EPISTEMIC),
+    ("other modal", HIGHER_OTHER_MODAL),
 ];
+
+/// Modal systems for the Kripke translation (`trans/modal.rs`): each entry
+/// is `(system, comma-separated operators or modalities)`.
+pub const MODAL_SYSTEMS: &[(&str, &str)] = &[
+    ("T", env!("MODAL_SYSTEM_T")),
+    ("D", env!("MODAL_SYSTEM_D")),
+    ("D4", env!("MODAL_SYSTEM_D4")),
+    ("B", env!("MODAL_SYSTEM_B")),
+    ("S4", env!("MODAL_SYSTEM_S4")),
+    ("S5", env!("MODAL_SYSTEM_S5")),
+    ("D45", env!("MODAL_SYSTEM_D45")),
+];
+
+/// Comma-separated higher-order relations the Kripke translation does not
+/// read as box operators (not closed under logical consequence).
+pub const MODAL_NON_NORMAL: &str = env!("MODAL_NON_NORMAL");
+
+/// Comma-separated derived modalities for the Kripke translation:
+/// `NAME:<>BASE` (diamond of BASE) or `NAME:[]~BASE` (box of the negation).
+pub const MODAL_DERIVED: &str = env!("MODAL_DERIVED");
+
+/// Comma-separated relations and functions that take no world argument in
+/// the Kripke translation.
+pub const MODAL_RIGID_RELATIONS: &str = env!("MODAL_RIGID_RELATIONS");
 
 /// Canonical SUMO bookkeeping predicates that are noise for a theorem
 /// prover: filtered out of exported TPTP and out of SInE / prover axiom
