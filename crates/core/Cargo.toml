@@ -130,3 +130,6 @@ vampire-sys = { git = "https://github.com/theo-kim/vampire-rs", rev = "513435d30
 
 [dev-dependencies]
 env_logger = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+tempfile = "3"

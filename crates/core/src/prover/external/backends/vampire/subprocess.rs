@@ -20,8 +20,8 @@ use crate::prover::vampire_proof::{result_from_transcript, vampire_cli_args_with
 pub struct VampireRunner {
     pub vampire_path: PathBuf,
     /// If set, write the generated TPTP to this path before running Vampire.
-    /// When `None` the TPTP is piped directly to Vampire via stdin with no
-    /// intermediate file.
+    /// When `None`, Unix pipes TPTP through stdin; Windows uses a temporary
+    /// file because Vampire cannot open `/dev/stdin` there.
     pub tptp_dump_path: Option<PathBuf>,
     /// Run Vampire's CASC portfolio instead of its single strategy.
     pub portfolio: bool,
@@ -63,13 +63,44 @@ impl ProverRunner for VampireRunner {
         let timeout = secs.to_string();
         let args = vampire_cli_args_with_portfolio(&timeout, self.portfolio);
 
+        #[cfg(windows)]
+        let input = {
+            let mut file = match tempfile::Builder::new()
+                .prefix("sigma-vampire-")
+                .suffix(".p")
+                .tempfile()
+            {
+                Ok(file) => file,
+                Err(e) => {
+                    return ProverResult {
+                        status: ProverStatus::Unknown,
+                        raw_output: format!("Failed to create Vampire input file: {e}"),
+                        ..Default::default()
+                    };
+                }
+            };
+            if let Err(e) = file.write_all(tptp.as_bytes()) {
+                return ProverResult {
+                    status: ProverStatus::Unknown,
+                    raw_output: format!("Failed to write Vampire input file: {e}"),
+                    ..Default::default()
+                };
+            }
+            file.into_temp_path()
+        };
+        #[cfg(windows)]
+        let input_path: &Path = input.as_ref();
+        #[cfg(not(windows))]
+        let input_path = Path::new("/dev/stdin");
+
         crate::log!(
             Debug,
             "sigmakee_rs_core::prover",
             format!(
-                "vampire: {} {} /dev/stdin",
+                "vampire: {} {} {}",
                 self.vampire_path.display(),
-                args.join(" ")
+                args.join(" "),
+                input_path.display()
             )
         );
         crate::log!(
@@ -78,10 +109,13 @@ impl ProverRunner for VampireRunner {
             "starting vampire prover".to_string()
         );
 
-        let mut child = match Command::new(&self.vampire_path)
-            .args(&args)
-            .arg("/dev/stdin")
-            .stdin(Stdio::piped())
+        let mut command = Command::new(&self.vampire_path);
+        command.args(&args).arg(input_path);
+        #[cfg(windows)]
+        command.stdin(Stdio::null());
+        #[cfg(not(windows))]
+        command.stdin(Stdio::piped());
+        let mut child = match command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -96,7 +130,7 @@ impl ProverRunner for VampireRunner {
             }
         };
 
-        // Write TPTP to Vampire's stdin then close it so Vampire sees EOF.
+        // On Unix, write TPTP to Vampire's stdin then close it for EOF.
         if let Some(mut stdin) = child.stdin.take() {
             if let Err(e) = stdin.write_all(tptp.as_bytes()) {
                 crate::log!(
