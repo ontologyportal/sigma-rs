@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use log;
 use sigmakee_rs_sdk::manager::KBManager;
+#[cfg(feature = "neo4j")]
+use sigmakee_rs_sdk::Neo4jOptions;
 use sigmakee_rs_sdk::{HasTranslation, TopLayer, TptpOptions};
 use sigmakee_rs_sdk::{SdkError, Session, Source};
 
@@ -86,4 +88,26 @@ where
             }
         },
     }
+}
+
+/// Entry point for `sumo translate --neo4j`: print the KB as a Cypher script
+/// to stdout and its counts to the log.
+#[cfg(feature = "neo4j")]
+pub fn run_translate_neo4j<L: TopLayer>(session: &Session<L>) -> bool {
+    let export = session.to_neo4j(&Neo4jOptions::default());
+    print!("{}", export.text);
+    let s = &export.stats;
+    log::info!(
+        "Neo4j: {} sentences: {} facts as relationships, {} axiom nodes, {} annotations, \
+         {} skipped; {} term nodes, {} relationships of {} types",
+        s.sentences,
+        s.fact_edges,
+        s.axioms,
+        s.annotations,
+        s.skipped,
+        s.terms,
+        s.relationships,
+        s.relationship_types
+    );
+    true
 }

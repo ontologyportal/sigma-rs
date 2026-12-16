@@ -43,6 +43,8 @@ pub use load::{run_flush, run_load, run_load_warm};
 pub use man::run_man;
 pub use search::run_search;
 pub use translate::run_translate;
+#[cfg(feature = "neo4j")]
+pub use translate::run_translate_neo4j;
 pub use update::{maybe_notify_update, run_update};
 pub use validate::run_validate;
 

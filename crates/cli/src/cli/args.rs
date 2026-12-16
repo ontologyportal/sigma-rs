@@ -348,6 +348,15 @@ pub enum Cmd {
         /// (with `--test`) Write the generated TPTP to FILE instead of stdout.
         #[arg(short = 'k', long, value_name = "FILE")]
         keep: Option<PathBuf>,
+
+        /// Emit the KB as a Neo4j property graph instead of TPTP: a Cypher
+        /// script that creates a node per term, a relationship per ground
+        /// binary fact, and an axiom node (with its KIF text) for every other
+        /// sentence.  Load it into an empty database with
+        /// `cypher-shell -f FILE`.  Counts go to the log.
+        #[cfg(feature = "neo4j")]
+        #[arg(long, conflicts_with_all = ["formula", "test"])]
+        neo4j: bool,
     },
 
     /// Run proof problems with the native prover.  Each PATH is classified

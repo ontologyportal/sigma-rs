@@ -27,6 +27,9 @@ pub mod man;
 pub mod views;
 // Recorded contradictions: audit-findings views and report import.
 pub mod findings;
+// Neo4j export: `Session::to_neo4j`.
+#[cfg(feature = "neo4j")]
+pub mod neo4j;
 // Proving ops (`ask`/`tell`/`audit`/`test`) currently take `NativeOpts`, so the
 // module is native-prover-specific (the external arm errors as "unwired").
 #[cfg(feature = "native-prover")]
