@@ -23,12 +23,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::semantics::types::Scope;
 use crate::trans::builtins::{numeric_constant_value, SumoArith, TPTPConstant};
+use crate::trans::caches::numeric_sorts::NUMERIC_ROOTS;
 use crate::trans::ir::{Formula, Function, Interp, Predicate, Sort as IrSort, Term, VarId};
 use crate::trans::sort::numeric_literal_sort;
 use crate::trans::term_sorts::{unified_numeric, unify_numeric_call, widen_term, VarSorts};
 use crate::trans::{Sort, TranslationLayer};
 use crate::types::CachedFormula;
-use crate::types::InternedSym;
+use crate::types::{InternedSym, Symbol};
 use crate::{Element, Literal, OpKind, Sentence, SentenceId, SymbolId};
 
 /// Map recorded for a converted conjecture so downstream binding extraction can
@@ -424,14 +425,21 @@ impl TranslationLayer {
         };
         let guards =
             crate::trans::rewrite::domain_guards(&self.semantic, sid, *antecedent_sid, mode.scope);
-        if guards.is_empty() {
-            return Some(Formula::Imp(antecedent, consequent));
-        }
-
         let syntactic = &self.semantic.syntactic;
         let instance = InternedSym("instance".into());
         let mut premise = Vec::with_capacity(guards.len() + 1);
         for (variable, class) in guards {
+            // A primitive numeric binder already restricts the variable to
+            // its carrier. An extra instance predicate would require facts
+            // about literals that the arithmetic theory never supplies.
+            if vars.get(&variable).is_some_and(|sort| {
+                NUMERIC_ROOTS
+                    .iter()
+                    .any(|&(root, required)| class == Symbol::hash_name(root) && *sort >= required)
+            }) {
+                continue;
+            }
+
             let guard = Sentence {
                 parent: Vec::new(),
                 elements: smallvec::smallvec![
@@ -446,6 +454,9 @@ impl TranslationLayer {
                 ],
             };
             premise.push(self.atomic_to_formula(&guard, mode, vars, decls)?);
+        }
+        if premise.is_empty() {
+            return Some(Formula::Imp(antecedent, consequent));
         }
         premise.push(*antecedent);
         Some(Formula::imp(Formula::and(premise), *consequent))
