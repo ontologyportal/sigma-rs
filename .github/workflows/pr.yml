@@ -25,6 +25,15 @@ jobs:
         uses: actions/checkout@v4
         with: { fetch-depth: 0 }
 
-      - name: Check Commit Messages
-        uses: wagoid/commitlint-github-action@v6
-        with: { configFile: .github/.commitlintrc.yml }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install commitlint
+        run: npm install --no-save --ignore-scripts --package-lock=false @commitlint/cli@19 @commitlint/config-conventional@19
+
+      - name: Check commit messages
+        run: >-
+          npx --no-install commitlint --config .github/.commitlintrc.yml
+          --from "${{ github.event.pull_request.base.sha }}"
+          --to "${{ github.event.pull_request.head.sha }}"
