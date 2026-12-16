@@ -27,9 +27,9 @@ use crate::{DiagResult, ToDiagnostic};
 /// Directive head keywords that classify a top-level `(kw …)` list as a
 /// [`MetaNode`] rather than a logical statement.  `query` is **not** here —
 /// it carries a formula, so it becomes a `Conjecture` statement.  Mirrors
-/// SigmaKEE's `InferenceTest.readTestFile`: the translation/prover switches
-/// (`regen`, `holUseModals`, ...) have no effect here, but must
-/// still never be asserted as hypotheses.
+/// SigmaKEE's `InferenceTest.readTestFile`: most translation/prover switches
+/// (`regen`, `modusPonens`, ...) have no effect here, but must still never be
+/// asserted as hypotheses.  `minLang` and `holUseModals` are honoured.
 const DIRECTIVES: &[&str] = &[
     "note",
     "time",
@@ -83,6 +83,9 @@ pub struct TestCase {
     pub includes: Vec<String>,
     /// Minimum external-prover translation language declared by `(minLang ...)`.
     pub min_lang: Option<TptpLang>,
+    /// `(holUseModals true)`: translate with the modal (possible-worlds) THF
+    /// encoding (`trans/lower_modal.rs`), as SigmaKEE's directive of that name.
+    pub use_modals: bool,
     /// The TPTP `% Status : <word>` header pragma, verbatim (`Theorem` /
     /// `Unsatisfiable` / `Satisfiable` / `CounterSatisfiable` / `Open` /
     /// `Unknown` / …), when the source carried a `status` [`MetaNode`].
@@ -127,6 +130,7 @@ impl TestCase {
             axioms: Vec::new(),
             includes: Vec::new(),
             min_lang: None,
+            use_modals: false,
             expected_status: None,
             has_fof_conjecture: false,
             input_formulas: 0,
@@ -190,6 +194,7 @@ impl TestCase {
             axioms: Vec::new(),
             includes: Vec::new(),
             min_lang: None,
+            use_modals: false,
             expected_status: None,
             has_fof_conjecture: false,
             input_formulas: 0,
@@ -262,6 +267,14 @@ impl TestCase {
                 if let Some(lang) = minimum_language(&m.args) {
                     self.min_lang = Some(self.min_lang.map_or(lang, |old| old.at_least(lang)));
                 }
+            }
+            "holUseModals" => {
+                self.use_modals = m.args.first().is_some_and(|a| {
+                    matches!(
+                        directive_text(a).to_ascii_lowercase().as_str(),
+                        "true" | "yes"
+                    )
+                });
             }
             "note" => {
                 if let Some(first) = m.args.first() {
@@ -618,6 +631,17 @@ mod tests {
             "(modalAttribute ?B Obligation)"
         );
         assert_eq!(tc.input_formulas, 2);
+        assert!(tc.use_modals);
+    }
+
+    #[test]
+    fn hol_use_modals_defaults_off_and_reads_its_switch() {
+        let off = parse_test_content("(query (p a))", "T.kif.tq").unwrap();
+        assert!(!off.use_modals);
+        let no = parse_test_content("(holUseModals false) (query (p a))", "T.kif.tq").unwrap();
+        assert!(!no.use_modals);
+        let yes = parse_test_content("(holUseModals yes) (query (p a))", "T.kif.tq").unwrap();
+        assert!(yes.use_modals);
     }
 
     #[test]

@@ -22,18 +22,37 @@ use std::collections::HashSet;
 #[cfg(feature = "external-prover")]
 use std::fmt::Write as _;
 
-/// A TH0 sort: `$i`, `$o`, or a (right-associated, curried) arrow.
+/// A TH0 sort: `$i`, `$o`, the declared world sort `w`, or a
+/// (right-associated, curried) arrow.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HoSort {
     /// The individual sort `$i`.
     I,
     /// The Boolean sort `$o`.
     O,
+    /// The possible-worlds sort `w` of the modal (Kripke) encoding
+    /// (`trans/lower_modal.rs`); a declared `$tType`.
+    W,
     /// `σ > τ`.
     Fn(Box<HoSort>, Box<HoSort>),
 }
 
+/// The name of the declared world sort [`HoSort::W`].
+pub const WORLD_SORT: &str = "w";
+
 impl HoSort {
+    /// Split a curried arrow into its argument sorts and final result sort
+    /// (`a > b > c` -> `([a, b], c)`); a non-arrow sort has no arguments.
+    pub fn uncurry(&self) -> (Vec<HoSort>, HoSort) {
+        let mut args = Vec::new();
+        let mut cur = self;
+        while let HoSort::Fn(a, b) = cur {
+            args.push((**a).clone());
+            cur = b;
+        }
+        (args, cur.clone())
+    }
+
     /// `args₀ > args₁ > … > ret` (right-associated).
     pub fn curry(args: &[HoSort], ret: HoSort) -> HoSort {
         args.iter()
@@ -48,6 +67,7 @@ impl HoSort {
         match self {
             HoSort::I => "$i".to_string(),
             HoSort::O => "$o".to_string(),
+            HoSort::W => WORLD_SORT.to_string(),
             HoSort::Fn(a, b) => {
                 let left = match **a {
                     HoSort::Fn(..) => format!("({})", a.thf()),
@@ -166,6 +186,8 @@ impl ThfExpr {
 #[cfg(feature = "external-prover")]
 #[derive(Debug, Clone, Default)]
 pub struct HoProblem {
+    /// Declared base types (`thf(<t>_tp, type, <t>: $tType).`), in order.
+    types: Vec<String>,
     decls: Vec<ThfConst>,
     decl_names: HashSet<String>,
     axioms: Vec<ThfExpr>,
@@ -176,6 +198,18 @@ pub struct HoProblem {
 impl HoProblem {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Declare a base type (`<name>: $tType`); deduped by name.
+    pub fn declare_type(&mut self, name: &str) {
+        if !self.types.iter().any(|t| t == name) {
+            self.types.push(name.to_string());
+        }
+    }
+
+    /// The declared base types, in declaration order.
+    pub fn types(&self) -> &[String] {
+        &self.types
     }
 
     /// Declare a constant; deduped by name (first declaration wins).

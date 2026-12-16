@@ -331,6 +331,7 @@ impl<L: HasTranslation + Layer> KnowledgeBase<L> {
                 tc.min_lang.map_or(translation_opts.lang, |minimum| {
                     translation_opts.lang.at_least(minimum)
                 }),
+                prover_opts.modal || tc.use_modals,
                 &self.prove_ctx(),
             );
             assemble_tptp_indexed(

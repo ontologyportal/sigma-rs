@@ -267,7 +267,10 @@ const OPTIONS: &[OptionMeta] = &[
     // its own default and silently ran FOF under `--lang tff`.
     OptionMeta { field: "lang", json_paths: &["tptp_lang", "external_prover.tptpLang"], long: "lang", short: None,
         env: None, scope: Scope::Subsystems(TRANSLATORS), kind: Kind::Str,
-        help: "TPTP language variant: 'auto' (default — picks 'tff' if any selected axiom has a numeral, else 'fof'), 'fof', 'tff', or 'cnf'." },
+        help: "TPTP language variant: 'auto' (default -- picks 'tff' if any selected axiom has a numeral, else 'fof'), 'fof', 'tff', 'thf', or 'cnf'." },
+    OptionMeta { field: "modal", json_paths: &["external_prover.modal"], long: "modal", short: None,
+        env: None, scope: Scope::Subsystems(TRANSLATORS), kind: Kind::Bool,
+        help: "Translate modal and higher-order operators (knows, believes, holdsDuring, modalAttribute, ...) with the possible-worlds (Kripke) THF encoding, for Vampire. Implies --lang thf." },
     OptionMeta { field: "real_numbers", json_paths: &["real_numbers"], long: "real-numbers", short: None,
         env: None, scope: Scope::Subsystems(TRANSLATORS), kind: Kind::Bool,
         help: "Cast every TFF numeric to $real (no $int/$rat, no $to_real coercions). Default: on for the E backend under TFF, off otherwise." },

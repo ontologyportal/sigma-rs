@@ -19,7 +19,9 @@ pub(crate) mod formulas;
 pub mod ir;
 pub mod literal;
 pub(crate) mod lower;
+pub(crate) mod lower_modal;
 pub(crate) mod lower_thf;
+pub(crate) mod modal;
 pub mod operator;
 #[cfg(feature = "external-prover")]
 pub(crate) mod poly_expand;
@@ -46,6 +48,7 @@ use crate::semantics::SemanticLayer;
 // pub(crate) use crate::trans::ir::problem;
 use crate::types::SentenceId;
 use caches::formulas_fof::FormulasFof;
+use caches::formulas_modal::FormulasModal;
 use caches::formulas_tff::FormulasTff;
 use caches::formulas_thf::FormulasThf;
 use caches::ho_signatures::HoSignatures;
@@ -103,6 +106,9 @@ pub struct TranslationLayer {
     /// SentenceId to THF lowering (higher-order, bi-sorted) with structured
     /// drop reasons.
     pub(crate) formulas_thf: Cache<FormulasThf>,
+    /// SentenceId to modal (possible-worlds) THF: `formulas_thf` world-indexed
+    /// (`lower_modal.rs`).
+    pub(crate) formulas_modal: Cache<FormulasModal>,
     /// SentenceId to [`CachedFormula`] in TFF mode (`hide_numbers = false`).
     /// Suppressed sentences are absent.  Invalidated on taxonomy and
     /// domain/range changes.
@@ -142,6 +148,7 @@ impl TranslationLayer {
             symbol_sort: Cache::new(cfg, SymbolSort),
             ho_signatures: Cache::new(cfg, HoSignatures),
             formulas_thf: Cache::new(cfg, FormulasThf),
+            formulas_modal: Cache::new(cfg, FormulasModal),
             formulas_tff: Cache::new(cfg, FormulasTff),
             formulas_fof: Cache::new(cfg, FormulasFof),
             predvar_cache: RwLock::new(HashMap::new()),
@@ -178,6 +185,7 @@ impl Layer for TranslationLayer {
             bind(&self.symbol_sort, self),
             bind(&self.ho_signatures, self),
             bind(&self.formulas_thf, self),
+            bind(&self.formulas_modal, self),
             bind(&self.sort_annotations, self),
             bind(&self.formulas_tff, self),
             bind(&self.formulas_fof, self),

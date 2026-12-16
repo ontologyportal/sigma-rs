@@ -70,6 +70,10 @@ pub enum ThfDrop {
     FormulaInTermPosition,
     /// A variable used both as an individual and as a formula in one root.
     MixedVarSort,
+    /// The modal (possible-worlds) variant cannot world-index the sentence:
+    /// a `KappaFn` lambda, a predicate variable, or a variable-headed
+    /// application (`trans/lower_modal.rs`).
+    ModalUnsupported,
 }
 
 /// Cache value for `translation::formulas_thf`.

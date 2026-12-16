@@ -110,9 +110,41 @@ WORDNET_GIT_SUBDIR     = "WordNetMappings"
 # --------------------------------------------------------------------------
 # Higher order predicates
 # --------------------------------------------------------------------------
-HIGHER_EPISTEMIC       = "believes,knows,desires,says,describes,expects"
-HIGHER_DEONTIC         = "confersNorm,confersObligation,confersRight,deprivesNorm,holdsObligation,holdsRight,permits,prohibits,modalAttribute"
+HIGHER_EPISTEMIC       = "believes,knows,desires,says,describes,expects,considers,sees,doubts,disapproves"
+HIGHER_DEONTIC         = "confersNorm,confersObligation,confersRight,deprivesNorm,holdsObligation,holdsRight,permits,prohibits,modalAttribute,Obligation,Permission,Prohibition,Legal,Law,Illegal,Promise"
 HIGHER_TEMPORAL        = "holdsDuring"
+HIGHER_OTHER_MODAL     = "hasPurpose,hasPurposeForAgent,Possibility,Necessity,Likely,Unlikely"
+
+# --------------------------------------------------------------------------
+# Modal (Kripke) THF translation (`trans/lower_modal.rs`, `--modal`)
+# --------------------------------------------------------------------------
+# Every relation in a HIGHER_* list above with one Formula argument slot is a
+# modal operator, and so is each modality of `modalAttribute`, except the
+# MODAL_NON_NORMAL ones: an operator read as a box holds of every tautology,
+# which attitudes such as doubting do not (SUMO's
+# (=> (doubts ?A ?F) (not (believes ?A ?F))) would be inconsistent); those
+# stay ordinary relations over the formula's truth value at the current world.
+MODAL_NON_NORMAL       = "doubts"
+# Each operator gets its own accessibility relation; the lists below give it
+# frame axioms.  An operator in no list gets none (system K).
+MODAL_SYSTEM_T         = "knows,sees,Necessity,Possibility"
+MODAL_SYSTEM_D         = "believes,confersNorm,deprivesNorm"
+MODAL_SYSTEM_D4        = "Obligation,confersObligation,holdsObligation,prohibits"
+MODAL_SYSTEM_B         = ""
+MODAL_SYSTEM_S4        = ""
+MODAL_SYSTEM_S5        = ""
+MODAL_SYSTEM_D45       = ""
+# Modalities defined over another modality's relation, as `NAME:<>BASE`
+# ((modalAttribute F NAME) reads "F holds in SOME world accessible through
+# BASE's relation", the dual of BASE) or `NAME:[]~BASE` ("not F holds in
+# EVERY such world").  This is standard deontic logic for Permission and
+# Prohibition; separate box relations make SUMO's
+# (=> (modalAttribute ?F Prohibition) (not (modalAttribute ?F Permission)))
+# inconsistent (take F a tautology).
+MODAL_DERIVED          = "Possibility:<>Necessity,Permission:<>Obligation,Prohibition:[]~Obligation"
+# Relations and functions that do not vary between worlds (no world
+# argument): taxonomy, arithmetic, calendar and time-point functions.
+MODAL_RIGID_RELATIONS  = "instance,subclass,domain,domainSubclass,range,rangeSubclass,immediateInstance,immediateSubclass,disjoint,partition,exhaustiveDecomposition,disjointDecomposition,successorClass,partialOrderingOn,trichotomizingOn,totalOrderingOn,AfternoonFn,MorningFn,EveningFn,weddingAnniversary,typicallyContainsTemporalPart,typicalTemporalPart,time,cooccur,anniversary,WhenFn,BeginFn,EndFn,PastFn,FutureFn,ImmediatePastFn,ImmediateFutureFn,TimeIntervalFn,YearFn,MonthFn,DayFn,HourFn,MinuteFn,SecondFn,MeasureFn,AbsoluteValueFn,AdditionFn,SubtractionFn,MultiplicationFn,DivisionFn,ExponentiationFn,ReciprocalFn,RemainderFn,RoundFn,FloorFn,CeilingFn,SquareRootFn,LogFn,SineFn,CosineFn,TangentFn,ArcSineFn,ArcCosineFn,arcTangentFn,AverageFn,MaxFn,MinFn,ListFn,ListSumFn,FirstFn,LastFn,greaterThan,lessThan,greaterThanOrEqualTo,lessThanOrEqualTo"
 
 # getrandom 0.3 (pulled in transitively by graphviz-rust's `tempfile` dep, used
 # only by its non-wasm `exec`/`exec_dot` process-spawning path — core's own
