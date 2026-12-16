@@ -16,6 +16,7 @@ mod engine;
 mod github_auth;
 mod native_fs;
 mod project;
+mod project_tests;
 #[cfg(all(desktop, unix))]
 mod shell_env;
 mod site;

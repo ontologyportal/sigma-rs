@@ -26,6 +26,7 @@ import {
   type ProjectInfo,
   type ProjectSettings,
 } from "../services/project";
+import { useTestsStore } from "./tests";
 import { useKBStore } from "./kb";
 import { useProverStore } from "./prover";
 
@@ -57,6 +58,8 @@ export const useProjectStore = defineStore("project", {
       this.git = opened.git;
       this.shas = Object.fromEntries(opened.files.map((f) => [f.name, f.sha]));
       this.active = opened.files.length > 0;
+      if (this.active && opened.tests)
+        await useTestsStore().syncProject(opened.tests);
       return opened;
     },
 
@@ -114,6 +117,7 @@ export const useProjectStore = defineStore("project", {
       if (!this.active) return;
       const status = await projectStatus();
       this.git = status.git;
+      if (status.tests) await useTestsStore().syncProject(status.tests);
       const kb = useKBStore();
       const moved: { name: string; text: string; origin: ProjectOrigin }[] = [];
       for (const [name, sha] of Object.entries(status.files)) {

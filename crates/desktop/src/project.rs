@@ -664,7 +664,10 @@ impl Project {
             native: serde_json::to_value(&manager.native_prover).map_err(|e| e.to_string())?,
         };
         *self.files.lock().expect("project files") = files;
-        Ok(json!({ "info": info, "files": texts, "settings": settings, "git": git }))
+        let tests = crate::project_tests::snapshot(&kb_dir_of(&manager));
+        Ok(
+            json!({ "info": info, "tests": tests, "files": texts, "settings": settings, "git": git }),
+        )
     }
 
     /// Each opened file's current content hash (null when unreadable), and
@@ -675,11 +678,13 @@ impl Project {
             .iter()
             .map(|(name, path)| (name, std::fs::read(path).ok().and_then(|b| blob_sha(&b))))
             .collect();
-        let git = self
+        let manager = self
             .located()
-            .and_then(|(config, _)| Self::manager(&config).ok())
-            .and_then(|m| git_state(&kb_dir_of(&m), &files));
-        Ok(json!({ "files": shas, "git": git }))
+            .and_then(|(config, _)| Self::manager(&config).ok());
+        let dir = manager.as_ref().map(kb_dir_of);
+        let git = dir.as_ref().and_then(|d| git_state(d, &files));
+        let tests = dir.as_deref().and_then(crate::project_tests::snapshot);
+        Ok(json!({ "files": shas, "git": git, "tests": tests }))
     }
 
     fn path_of(&self, name: &str) -> Result<PathBuf, String> {
