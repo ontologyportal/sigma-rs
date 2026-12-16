@@ -260,6 +260,27 @@ pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: boo
 
 // -- Transcript -> ProverResult -------------------------------------------------
 
+/// Whether the proof block of a THF transcript has a `negated_conjecture`
+/// step.  The proof parser reads the first-order dialects only, so a THF
+/// proof's `thf(...)` steps never reach `parsed_steps`; only its
+/// first-order-looking residue (e.g. AVATAR `sat_conversion` steps) does.
+/// Looking at step headers inside the proof block -- not the whole
+/// transcript -- keeps echoed input from counting.
+fn thf_proof_negates_conjecture(transcript: &str) -> bool {
+    let (Some(start), Some(end)) = (
+        transcript.find("SZS output start"),
+        transcript.find("SZS output end"),
+    ) else {
+        return false;
+    };
+    end > start
+        && transcript[start..end].lines().any(|l| {
+            let l = l.trim_start();
+            l.starts_with("thf(")
+                && l.split(',').nth(1).map(str::trim) == Some("negated_conjecture")
+        })
+}
+
 /// Everything a Vampire runner does after capturing the CLI's stdout and
 /// stderr: SZS classification, the Theorem-vs-ContradictoryAxioms
 /// correction, answer-binding extraction, both proof lowerings, and the
@@ -294,6 +315,7 @@ pub fn result_from_transcript(
         && matches!(status, ProverStatus::Proved)
         && has_proof
         && !parsed_steps.iter().any(|s| s.role == "negated_conjecture")
+        && !thf_proof_negates_conjecture(&combined)
     {
         ProverStatus::Inconsistent
     } else {
@@ -471,6 +493,57 @@ mod tests {
 
     fn parsed(raw: &str) -> ProverResult {
         result_from_transcript(raw, "", ProverMode::Prove, std::time::Duration::ZERO)
+    }
+
+    #[test]
+    fn a_thf_proof_using_the_conjecture_stays_a_theorem() {
+        // The THF steps do not parse as first-order TPTP; only the AVATAR
+        // residue does.  The conjecture use must still be seen.
+        let raw = "\
+% SZS status Theorem for input
+% SZS output start Proof for input
+thf(type_def_5, type, w: $tType).
+thf(f1511,conjecture,(
+  (s__attribute @ s__Rex @ s__Hungry @ s__CW)),
+  file(unknown,conjecture)).
+thf(f1512,negated_conjecture,(
+  ~(s__attribute @ s__Rex @ s__Hungry @ s__CW)),
+  inference(negated_conjecture,[status(cth)],[f1511])).
+cnf(f20,plain,(
+  ~spl1_1),
+  inference(sat_conversion,[],[])).
+cnf(f21,plain,(
+  spl1_1),
+  inference(sat_conversion,[],[])).
+cnf(f22,plain,(
+  $false),
+  inference(rat,[],[f20,f21])).
+% SZS output end Proof for input
+";
+        assert_eq!(parsed(raw).status, ProverStatus::Proved);
+    }
+
+    #[test]
+    fn a_thf_proof_without_the_conjecture_is_inconsistent() {
+        let raw = "\
+% SZS status Theorem for input
+% SZS output start Proof for input
+thf(f1,axiom,(
+  s__p),
+  file(unknown,kb_1)).
+cnf(f20,plain,(
+  ~spl1_1),
+  inference(sat_conversion,[],[])).
+cnf(f21,plain,(
+  spl1_1),
+  inference(sat_conversion,[],[])).
+cnf(f22,plain,(
+  $false),
+  inference(rat,[],[f20,f21])).
+% SZS output end Proof for input
+thf(f9,negated_conjecture,(echoed input after the proof)).
+";
+        assert_eq!(parsed(raw).status, ProverStatus::Inconsistent);
     }
 
     #[test]
