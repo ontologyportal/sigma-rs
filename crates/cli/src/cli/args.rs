@@ -348,6 +348,22 @@ pub enum Cmd {
         /// (with `--test`) Write the generated TPTP to FILE instead of stdout.
         #[arg(short = 'k', long, value_name = "FILE")]
         keep: Option<PathBuf>,
+
+        /// Emit the fragment of the KB expressible in OWL 2 DL instead of
+        /// TPTP: taxonomy, domain/range, disjointness, property
+        /// characteristics, binary facts, documentation, and rules that are
+        /// class restrictions.  SYNTAX is `rdfxml` (default) or `functional`
+        /// (OWL 2 Functional-Style Syntax).  Translation counts go to the log.
+        #[cfg(feature = "owl")]
+        #[arg(
+            long,
+            value_name = "SYNTAX",
+            num_args = 0..=1,
+            default_missing_value = "rdfxml",
+            value_parser = ["rdfxml", "functional"],
+            conflicts_with_all = ["formula", "test"]
+        )]
+        owl: Option<String>,
     },
 
     /// Run proof problems with the native prover.  Each PATH is classified

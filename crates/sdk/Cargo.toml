@@ -45,6 +45,9 @@ parallel           = ["sigmakee-rs-core/parallel", "dep:rayon"]
 # `sigmakee_rs_core::lexicon`).  The sidecar's own parsing is wasm-safe
 lexicon            = ["sigmakee-rs-core/lexicon"]
 
+# `Session::to_owl`: the KB's OWL 2 DL fragment as RDF/XML or Functional Syntax.
+owl                = []
+
 # Add remote file processing to the SDK
 http               = ["dep:ureq", "dep:tempfile"]
 git                = ["dep:git2", "dep:tempfile"]

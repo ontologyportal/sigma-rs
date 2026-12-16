@@ -27,6 +27,9 @@ pub mod man;
 pub mod views;
 // Recorded contradictions: audit-findings views and report import.
 pub mod findings;
+// OWL export: `Session::to_owl`.
+#[cfg(feature = "owl")]
+pub mod owl;
 // Proving ops (`ask`/`tell`/`audit`/`test`) currently take `NativeOpts`, so the
 // module is native-prover-specific (the external arm errors as "unwired").
 #[cfg(feature = "native-prover")]

@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::process;
 
 use sigmakee::cli::args_project;
+#[cfg(feature = "owl")]
+use sigmakee::cli::run_translate_owl;
 use sigmakee::cli::{
     maybe_notify_update, run_celt, run_check, run_config, run_config_tui, run_config_write,
     run_flush, run_load, run_load_warm, run_man, run_search, run_translate, run_update,
@@ -742,7 +744,13 @@ fn dispatch_translation(
             test,
             full_kb,
             keep: _,
+            #[cfg(feature = "owl")]
+            owl,
         } => {
+            #[cfg(feature = "owl")]
+            if let Some(syntax) = owl {
+                return run_translate_owl(&session, &syntax);
+            }
             // Translation never runs the prover-feedback autoscaling ladder.
             manager.show_kif = show_kif;
             if full_kb {
