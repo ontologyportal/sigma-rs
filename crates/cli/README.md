@@ -283,7 +283,9 @@ is an argument, and plain THF (`--lang thf`) keeps those axioms but treats
 `knows`, `believes`, `holdsDuring`, `modalAttribute` and the rest as opaque
 operators, so nothing follows from them.  `--modal` (or `(holUseModals true)`
 in a test) instead gives them a possible-worlds semantics, porting SigmaKEE's
-`Modals.java`:
+`Modals.java`.  It is the `modal` cargo feature (on by default in the CLI);
+a build without it has no `--modal` flag and translates a test that asks for
+modals as plain THF, with a warning:
 
 - each modal occurrence at world `W` becomes an accessibility step to a
   fresh world: `(knows A F)` reads "the guard `(s__modalHolds2 @ s__knows__m

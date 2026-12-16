@@ -1168,6 +1168,7 @@ cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
         );
     }
 
+    #[cfg(feature = "modal")]
     /// `kb_with` plus a `knows` signature and one modal axiom.
     fn modal_kb(runner: Arc<Canned>) -> KnowledgeBase<crate::prover::ExternalProverLayer> {
         let mut kb = kb_with(runner);
@@ -1184,6 +1185,7 @@ cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
         kb
     }
 
+    #[cfg(feature = "modal")]
     fn assert_world_indexed(tptp: &str) {
         assert!(tptp.contains("thf(w_tp, type, w: $tType)."), "{tptp}");
         assert!(tptp.contains("s__accreln2: $i > $i > w > w > $o"), "{tptp}");
@@ -1198,6 +1200,7 @@ cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
         );
     }
 
+    #[cfg(feature = "modal")]
     #[test]
     fn modal_mode_hands_the_runner_a_world_indexed_problem() {
         let runner = Arc::new(Canned {
@@ -1214,6 +1217,7 @@ cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
         assert_world_indexed(&runner.seen.lock().unwrap()[0]);
     }
 
+    #[cfg(feature = "modal")]
     #[test]
     fn modal_facts_hold_in_the_actual_world_and_rules_in_every_world() {
         let runner = Arc::new(Canned {
@@ -1250,6 +1254,7 @@ cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
         assert!(rule.contains(": w]"), "a rule holds in every world: {rule}");
     }
 
+    #[cfg(feature = "modal")]
     #[test]
     fn hol_use_modals_turns_the_modal_encoding_on() {
         let runner = Arc::new(Canned {
