@@ -46,6 +46,7 @@ export function isWasmAbort(message: string): boolean {
  *  for, by what they are doing. */
 const LONG_WORK: Partial<Record<Cmd, string>> = {
   prove: "Proving",
+  proveTest: "Proving",
   audit: "Auditing",
   recheckAudit: "Auditing",
   ingest: "Loading the knowledge base",

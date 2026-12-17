@@ -12,6 +12,7 @@ import { useStatus } from "../composables/useStatus";
 import Card from "../components/Card.vue";
 import StatusLine from "../components/StatusLine.vue";
 import ImportDialog from "../components/kb/ImportDialog.vue";
+import PerformanceProfile from "../components/problems/PerformanceProfile.vue";
 import ProblemTable from "../components/problems/ProblemTable.vue";
 import ProverOptions from "../components/ProverOptions.vue";
 import ProverSideStack from "../components/ProverSideStack.vue";
@@ -92,6 +93,7 @@ const summary = computed(() => {
           feed="test"
           @pick="openRun"
         />
+        <PerformanceProfile />
         <ProblemTable @log="(text, error) => tableLog.set(text, error)" />
         <StatusLine
           class="mt-sm"

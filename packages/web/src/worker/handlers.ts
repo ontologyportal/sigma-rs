@@ -211,6 +211,53 @@ function reportContext(
   };
 }
 
+function prove(
+  {
+    assertions,
+    query,
+    config,
+    session: sess,
+    tptp,
+    reportFiles,
+  }: {
+    assertions?: string;
+    query: string;
+    config?: ProverConfig;
+    session?: string;
+    tptp?: boolean;
+    reportFiles?: ReportFile[];
+  },
+  verdictOnly = false,
+): { result: AskResult; reportContext?: ReturnType<typeof reportContext> } {
+  const settings = makeConfig(config);
+  if (verdictOnly) {
+    settings.keepTptp = false;
+    settings.wantProof = false;
+    settings.profile = false;
+  }
+  active().configure(settings);
+  const tag = sess || "user-assertions";
+  active().flushSession(tag);
+  const context = reportContext(reportFiles, config, {
+    command: "prove",
+    assertions,
+    query,
+    session: tag,
+    tptp: !!tptp,
+  });
+  if (assertions && assertions.trim()) {
+    const t = active().tell(assertions, tag, !!tptp);
+    if (!t.ok)
+      throw new Error(
+        "assertion parse errors: " + t.errors.slice(0, 3).join("; "),
+      );
+  }
+  return {
+    result: active().ask(query, { session: tag, tptp: !!tptp }),
+    reportContext: context,
+  };
+}
+
 export const handlers = {
   /** Parse imported inputs and validate configuration without changing the live session. */
   validateProofSetup({
@@ -521,42 +568,16 @@ export const handlers = {
     return { translation: active().translateCelt(text, options, context) };
   },
 
-  prove({
-    assertions,
-    query,
-    config,
-    session: sess,
-    tptp,
-    reportFiles,
-  }: {
-    assertions?: string;
-    query: string;
-    config?: ProverConfig;
-    session?: string;
-    tptp?: boolean;
-    reportFiles?: ReportFile[];
-  }): { result: AskResult; reportContext?: ReturnType<typeof reportContext> } {
-    active().configure(makeConfig(config));
-    const tag = sess || "user-assertions";
-    active().flushSession(tag);
-    const context = reportContext(reportFiles, config, {
-      command: "prove",
-      assertions,
-      query,
-      session: tag,
-      tptp: !!tptp,
-    });
-    if (assertions && assertions.trim()) {
-      const t = active().tell(assertions, tag, !!tptp);
-      if (!t.ok)
-        throw new Error(
-          "assertion parse errors: " + t.errors.slice(0, 3).join("; "),
-        );
-    }
-    return {
-      result: active().ask(query, { session: tag, tptp: !!tptp }),
-      reportContext: context,
-    };
+  prove(args: Parameters<typeof prove>[0]) {
+    return prove(args);
+  },
+
+  /** Batch grading needs no proof graph, prose, or translated input on the page. */
+  proveTest(args: { assertions: string; query: string; config: ProverConfig }) {
+    const {
+      result: { status, proved },
+    } = prove({ ...args, session: "__tq_test__" }, true);
+    return { result: { status, proved } };
   },
 
   audit({

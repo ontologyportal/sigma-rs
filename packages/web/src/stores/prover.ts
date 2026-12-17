@@ -185,9 +185,10 @@ export const useProverStore = defineStore("prover", () => {
   function config(
     name: ProfileName = "ask",
     overrides: ScalarOverrides = {},
+    target: Backend = backend.value,
   ): ProverConfig {
     const wire = toWireConfig(profiles[name], {
-      backend: backend.value,
+      backend: target,
       vampireArgs: vampireArgs.value,
       presets: presets.value,
       overrides,

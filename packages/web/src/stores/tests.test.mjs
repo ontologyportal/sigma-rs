@@ -47,7 +47,7 @@ function fixture({ catalog = [], entries = [], edited = {} } = {}) {
     "../services/sigma": {
       async call(method, args) {
         calls.push(method);
-        if (method === "prove") {
+        if (method === "proveTest") {
           proveArgs.push(args);
           return { result: { status: "Proved", proved: true } };
         }
@@ -66,11 +66,12 @@ function fixture({ catalog = [], entries = [], edited = {} } = {}) {
     "../utils/format": { errMsg: (e) => e.message },
     "./prover": {
       useProverStore: () => ({
+        backend: "native",
         async loadDefaults() {},
-        config: (name, overrides) => {
+        config: (name, overrides, backend) => {
           profiles.push(name);
           configs.push(overrides);
-          return { ...overrides };
+          return { ...overrides, backend };
         },
       }),
     },
@@ -104,6 +105,7 @@ function fixture({ catalog = [], entries = [], edited = {} } = {}) {
   const exports = {};
   vm.runInNewContext(source, {
     exports,
+    performance,
     require: (name) => imports[name],
     localStorage: { getItem: () => null, setItem() {} },
     window: { prompt: () => chosen },
@@ -129,13 +131,13 @@ function fixture({ catalog = [], entries = [], edited = {} } = {}) {
 test("raw save preserves full text, reparses and clears the previous outcome", async () => {
   const f = fixture();
   await f.store.add("a.kif.tq", "old", f.local);
-  f.store.find("a.kif.tq").outcome = { label: "pass", cls: "ok" };
+  f.store.find("a.kif.tq").results.native = { label: "pass", cls: "ok" };
   const raw =
     "; comment\n(time 12)\n(query (instance Rex Dog))\n(answer yes)\n";
   await f.store.saveCurrent(raw, "kif", { name: "a.kif.tq", origin: f.local });
   assert.equal(f.files.get("a.kif.tq"), raw);
   assert.equal(f.store.find("a.kif.tq").parsed.queryKif, raw);
-  assert.equal(f.store.find("a.kif.tq").outcome, null);
+  assert.equal(f.store.find("a.kif.tq").results.native, undefined);
 });
 
 for (const raw of ["", "malformed"])
@@ -235,6 +237,7 @@ test("a test overrides the time limit only when it has a (time) directive", asyn
   const run = (parsed) =>
     f.store.run({
       name: "t.kif.tq",
+      results: {},
       parsed: { queryKif: "(p)", axiomKif: "", ...parsed },
     });
   await run({ timeout: 30, timeGiven: false });
@@ -251,11 +254,16 @@ test("a test passes its minimum language to the prover without leaking it", asyn
   for (const minLang of ["tff", "thf", null])
     await f.store.run({
       name: "t.kif.tq",
+      results: {},
       parsed: { queryKif: "(p)", axiomKif: "", minLang },
     });
   assert.deepEqual(
     JSON.parse(JSON.stringify(f.proveArgs.map((a) => a.config))),
-    [{ minLang: "tff" }, { minLang: "thf" }, {}],
+    [
+      { backend: "native", minLang: "tff" },
+      { backend: "native", minLang: "thf" },
+      { backend: "native" },
+    ],
   );
 });
 
@@ -335,7 +343,7 @@ test("runAll loads the tests it is given, and counts a broken one as run", async
   }));
   const r = await f.store.runAll(undefined, refs);
   assert.equal(r.ran, 2);
-  assert.ok(f.store.find("good.kif.tq").outcome); // proved, then graded
+  assert.ok(f.store.find("good.kif.tq").results.native); // proved, then graded
   assert.equal(f.store.failed[0].name, "bad.p");
 });
 
@@ -368,10 +376,10 @@ test("project tests override GitHub, refresh open queries and recover after dele
   const first = await store.ensure(name);
   assert.equal(first.origin.kind, "project");
   store.setOpen(first);
-  first.outcome = { cls: "ok", label: "passed" };
+  first.results.native = { cls: "ok", label: "passed" };
   await store.syncProject({ [name]: "second" });
   assert.equal(store.find(name).parsed.queryKif, "second");
-  assert.equal(store.find(name).outcome, null);
+  assert.equal(store.find(name).results.native, undefined);
   assert.equal(store.openTest.name, name);
   assert.equal(fetched.length, 0);
   await store.syncProject({});
@@ -381,4 +389,72 @@ test("project tests override GitHub, refresh open queries and recover after dele
   assert.equal(store.failed.length, 1);
   await store.syncProject({ [name]: "fixed" });
   assert.equal((await store.ensure(name)).text, "fixed");
+});
+
+test("per-prover timings survive a single rerun and reset leaves history intact", async () => {
+  const f = fixture();
+  await f.store.add("a.kif.tq", "q", f.local);
+  await f.store.runAll(undefined, undefined, ["native", "vampire", "e"]);
+  const t = f.store.tests[0];
+  assert.deepEqual(
+    f.proveArgs.map((a) => a.config.backend),
+    ["native", "vampire", "e"],
+  );
+  assert.deepEqual(
+    f.history.map((r) => r.backend),
+    ["SUPr", "Vampire", "E"],
+  );
+  for (const result of Object.values(t.results))
+    assert.ok(result.elapsedMs >= 0);
+  const previous = t.results.vampire;
+  await f.store.runAll();
+  assert.equal(t.results.vampire, previous);
+  f.store.resetResults();
+  assert.equal(Object.keys(t.results).length, 0);
+  assert.equal(f.history.length, 4);
+});
+
+test("stop finishes the active proof and skips queued provers and files", async () => {
+  const f = fixture();
+  for (const name of ["a.kif.tq", "b.kif.tq"])
+    await f.store.add(name, "q", f.local);
+  const result = await f.store.runAll(
+    () => f.store.stopAfterCurrent(),
+    undefined,
+    ["native", "e"],
+  );
+  assert.equal(result.stopped, true);
+  assert.equal(result.ran, 1);
+  assert.equal(f.proveArgs.length, 1);
+  assert.equal(f.store.tests[0].results.native.status, "Proved");
+  assert.equal(f.store.stopping, false);
+  assert.equal((await f.store.runAll()).ran, 2);
+});
+
+test("metadata and run requests share one fetch", async () => {
+  const f = fixture({ catalog: [{ path: "a.kif.tq", size: 1 }] });
+  const ref = f.store.available[0];
+  await Promise.all([
+    f.store.ensure(ref.name, ref.origin),
+    f.store.runAll(undefined, [ref]),
+  ]);
+  assert.equal(f.fetched.length, 1);
+  assert.equal(f.store.tests.length, 1);
+});
+
+test("completion fires after the last prover and skips interrupted tests", async () => {
+  const f = fixture();
+  for (const name of ["a.kif.tq", "b.kif.tq"])
+    await f.store.add(name, "q", f.local);
+  const completed = [];
+  await f.store.runAll(
+    ({ name }) => {
+      if (name === "b.kif.tq") f.store.stopAfterCurrent();
+    },
+    undefined,
+    ["native", "e"],
+    ({ name }) => completed.push([name, f.proveArgs.length]),
+  );
+  assert.deepEqual(completed, [["a.kif.tq", 2]]);
+  assert.equal(f.proveArgs.length, 3);
 });

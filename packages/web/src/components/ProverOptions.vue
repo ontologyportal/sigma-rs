@@ -407,11 +407,11 @@ function resetStrategy() {
               >— saturate ground facts before the loop</span
             ></label
           >
-          <label class="check"
+          <label v-if="profile !== 'test'" class="check"
             ><input v-model="p.wantProof" type="checkbox" /> build proofs
             <span class="hint">— the proof, graph and prose</span></label
           >
-          <label class="check"
+          <label v-if="profile !== 'test'" class="check"
             ><input v-model="p.profile" type="checkbox" /> profile
             <span class="hint">— phase timings in the raw output</span></label
           >
