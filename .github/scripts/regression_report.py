@@ -26,6 +26,28 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+BACKENDS = {
+    "native": "SUPr",
+    "subprocess": "Vampire",
+    "embedded": "Vampire WASM",
+    "eprover": "EProver",
+}
+
+
+def case_path(case):
+    """Ignore the pinned revision but retain subdirectories across runs."""
+    path = unquote(urlsplit(case.get("label", "")).path)
+    if "/tests/" in path:
+        path = path.split("/tests/", 1)[1]
+    elif path.startswith("tests/"):
+        path = path[6:]
+    else:
+        return case["name"]
+    return path.removesuffix(".kif.tq")
+
+
 
 HISTORY_LIMIT = 300  # runs kept in history.json
 
@@ -132,14 +154,14 @@ def diff_runs(cur: dict, prev: dict | None):
     """
     if not prev or "backends" not in prev:
         return None
-    prev_backends = {b["backend"]: {c["name"]: c["verdict"] for c in b.get("cases", [])}
+    prev_backends = {b["backend"]: {case_path(c): c["verdict"] for c in b.get("cases", [])}
                      for b in prev["backends"] if b.get("passed") is not None}
     out = {"backends": {}, "tptp": {}}
     for b in cur["backends"]:
         old = prev_backends.get(b["backend"])
         if old is None or not old or b["passed"] is None or not b["cases"]:
             continue
-        new = {c["name"]: c["verdict"] for c in b["cases"]}
+        new = {case_path(c): c["verdict"] for c in b["cases"]}
         out["backends"][b["backend"]] = {
             "flips":   [(n, old[n], v) for n, v in sorted(new.items())
                         if n in old and old[n] != v],
@@ -195,7 +217,7 @@ body { margin: 0; background: var(--bg); color: var(--ink);
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
-main { max-width: 980px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+main { max-width: 1320px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
 h1 { font-size: 1.5rem; margin: 0; }
 h2 { font-size: 1.1rem; margin: 2.2rem 0 .8rem; }
 .banner { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem;
@@ -208,10 +230,9 @@ h2 { font-size: 1.1rem; margin: 2.2rem 0 .8rem; }
   border-radius: 10px; padding: .4rem 1rem; overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: .45rem .7rem; white-space: nowrap; }
-th { color: var(--muted); font-size: .78rem; text-transform: uppercase;
+th { color: var(--muted); font-size: .78rem;
   letter-spacing: .04em; border-bottom: 1px solid var(--line); }
 tr + tr td { border-top: 1px solid var(--line); }
-td.detail { white-space: normal; color: var(--muted); font-size: .86rem; }
 .pill { display: inline-block; padding: .1rem .55rem; border-radius: 999px;
   font-size: .8rem; font-weight: 600; }
 .pill.ok    { color: var(--green); background: var(--green-bg); }
@@ -220,19 +241,32 @@ td.detail { white-space: normal; color: var(--muted); font-size: .86rem; }
 .pill.info  { color: var(--gray);  background: var(--gray-bg); }
 .delta-up   { color: var(--green); }
 .delta-down { color: var(--red); }
-details { margin: .7rem 0; }
-summary { cursor: pointer; padding: .55rem .9rem; background: var(--card);
-  border: 1px solid var(--line); border-radius: 10px; font-weight: 600; }
-details[open] summary { border-radius: 10px 10px 0 0; }
-details .card { border-top: none; border-radius: 0 0 10px 10px; }
-details.proof { margin: 0; }
-details.proof summary { display: inline-block; padding: 0 .4rem; border: none;
-  background: none; color: var(--link); font-weight: 500; font-size: .82rem; }
-details.proof[open] summary { border-radius: 0; }
 pre.kif { margin: .3rem 0 .4rem; padding: .6rem .8rem; background: var(--gray-bg);
   border-radius: 8px; overflow: auto; max-height: 24rem; max-width: 72ch;
   font: .78rem/1.45 var(--mono); }
 code.szs-solved { color: var(--green); font-weight: 700; }
+.matrix { max-height: 70vh; padding: 0; }
+.matrix table { table-layout: fixed; min-width: 1090px; border-collapse: separate; border-spacing: 0; }
+.matrix th { position: sticky; top: 0; background: var(--card); z-index: 2;
+  color: var(--ink); font-size: .94rem; letter-spacing: normal; padding-block: .8rem; }
+.matrix :is(th, td):first-child { position: sticky; left: 0; background: var(--card);
+  border-right: 1px solid var(--line); width: 28%; z-index: 1; }
+.matrix th:first-child { z-index: 3; }
+.matrix td, .matrix th { white-space: normal; overflow-wrap: anywhere; }
+.matrix tbody tr:hover td { background: var(--gray-bg); }
+.matrix small { display: block; font-weight: normal; color: var(--muted); }
+.result, .filters { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.result { font-variant-numeric: tabular-nums; font-size: .84rem; }
+.filters { gap: 1rem; margin-bottom: .8rem; font-size: .9rem; }
+.filters input[type=search], dialog { background: var(--card); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px; padding: .6rem .8rem; }
+.filters input[type=search] { width: min(100%, 22rem); font: inherit; }
+.matrix button { border: none; background: transparent; color: var(--link); cursor: pointer; }
+.matrix button:hover { text-decoration: underline; }
+dialog { width: min(90vw, 64rem); overflow-wrap: anywhere; }
+dialog::backdrop { background: #0008; }
+dialog button { float: right; cursor: pointer; }
+dialog pre.kif { max-width: none; max-height: 70vh; }
 footer { margin-top: 3rem; color: var(--muted); font-size: .82rem; }
 """
 
@@ -293,20 +327,91 @@ def render(data: dict, deltas: dict | None, history: list, run_url: str | None) 
         if stage in ("prepare", "tptp") and outcome != "Complete":
             w(f'<p class="meta">{esc(stage)}: {esc(outcome)}</p>')
 
-    # -- per-backend summary -------------------------------------------
-    w("<h2>SUMO tests</h2>")
-    w('<div class="card"><table>')
-    w("<tr><th>backend</th><th>result</th><th>false verdicts</th></tr>")
-    for s in data["backends"]:
-        res = "—" if s["passed"] is None else f'{s["passed"]} / {s["graded"]} passed'
-        outcome = data.get("outcomes", {}).get(s["backend"])
+    w("<h2>SUMO inference tests</h2>")
+    suites = data["backends"]
+    rows = {}
+    for suite in suites:
+        for case in suite["cases"]:
+            rows.setdefault(case_path(case), {})[suite["backend"]] = case
+
+    w('<div class="filters"><input id="query" type="search" aria-label="Search tests" '
+      'placeholder="Search by test or directory">'
+      '<label><input id="failed" type="checkbox"> Failures only</label>'
+      f'<output id="count">{len(rows)} tests</output></div>')
+    w('<div class="card matrix"><table><thead><tr><th scope="col">Test</th>')
+    for suite in suites:
+        key = suite["backend"]
+        w(f'<th scope="col">{esc(BACKENDS.get(key, key))}')
+        if suite["passed"] is not None:
+            w(f'<small>{suite["passed"]} / {suite["graded"]} passed</small>')
+        if suite["false_verdicts"]:
+            w(f'<small>{pill("FALSE VERDICT")} × {suite["false_verdicts"]}</small>')
+        outcome = data.get("outcomes", {}).get(key)
         if outcome and outcome != "Complete":
-            res = outcome if s["passed"] is None else f"{res} ({outcome})"
-        fv = s["false_verdicts"]
-        fv_cell = pill("FALSE VERDICT") + f" × {fv}" if fv else "0"
-        w(f'<tr><td>{esc(s["backend"])}</td><td>{esc(res)}</td>'
-          f'<td>{fv_cell}</td></tr>')
-    w("</table></div>")
+            w(f'<small>{esc(outcome)}</small>')
+        w('</th>')
+    w('</tr></thead><tbody>')
+    for path, cases in sorted(rows.items()):
+        directory, _, name = path.rpartition("/")
+        url = next(iter(cases.values()))["label"]
+        failed = any(c["verdict"] in ("FAILED", "FALSE VERDICT", "ERROR") for c in cases.values())
+        w(f'<tr data-path="{esc(path)}" data-failed="{int(failed)}"><td>')
+        if directory:
+            w(f'<small>{esc(directory)}</small>')
+        w(f'<a href="{esc(url)}">{esc(name)}</a></td>')
+        for suite in suites:
+            case = cases.get(suite["backend"])
+            if not case:
+                w('<td title="No result recorded">—</td>')
+                continue
+            w(f'<td><div class="result">{pill(case["verdict"])}')
+            if case["secs"] is not None:
+                w(f'<span>{case["secs"]:.2f}s</span>')
+            w('</div>')
+            if case["szs"]:
+                w(szs_code(case["szs"]))
+            if case["proof"] or case["detail"]:
+                label = "Proof" if case["proof"] else "Notes"
+                content = "\n".join([*case["detail"], case["proof"] or ""]).strip()
+                w(f'<button type="button">{label}</button><template>{esc(content)}</template>')
+            w('</td>')
+        w('</tr>')
+    w('</tbody></table></div>')
+    w('<p class="meta">Times show elapsed seconds per test. A dash means no result was recorded. '
+      'The Vampire WASM column reports embedded Vampire, which CI runs through its native C++ API.</p>')
+    if meta.get("eprover_version"):
+        w(f'<p class="meta">EProver starts in FOF and respects each test’s minimum language. '
+          f'<code>{esc(meta["eprover_version"])}</code></p>')
+    w("""<dialog><form method="dialog"><button>Close</button></form>
+    <strong></strong><pre class="kif"></pre></dialog>
+    <script>
+    const table = document.querySelector('.matrix table');
+    const rows = Array.from(table.tBodies[0].rows);
+    const query = document.querySelector('#query');
+    const failed = document.querySelector('#failed');
+    function filterTests() {
+      const term = query.value.trim().toLowerCase();
+      let visible = 0;
+      for (const row of rows) {
+        row.hidden = !row.dataset.path.toLowerCase().includes(term) ||
+          (failed.checked && row.dataset.failed === '0');
+        if (!row.hidden) visible++;
+      }
+      document.querySelector('#count').textContent = visible + ' of ' + rows.length + ' tests';
+    }
+    query.addEventListener('input', filterTests);
+    failed.addEventListener('change', filterTests);
+    table.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const dialog = document.querySelector('dialog');
+      const header = table.tHead.rows[0].cells[button.closest('td').cellIndex];
+      dialog.querySelector('strong').textContent = header.firstChild.textContent + ' · ' +
+        button.closest('tr').dataset.path;
+      dialog.querySelector('pre').textContent = button.nextElementSibling.content.textContent;
+      dialog.showModal();
+    });
+    </script>""")
 
     # -- changes since the previous run ---------------------------------
     w("<h2>Changes since previous run</h2>")
@@ -317,18 +422,18 @@ def render(data: dict, deltas: dict | None, history: list, run_url: str | None) 
         rows = []
         for backend, d in deltas["backends"].items():
             for name, old, new in d["flips"]:
-                rows.append((backend, name, pill(old) + " → " + pill(new)))
+                rows.append((BACKENDS.get(backend, backend), name, pill(old) + " → " + pill(new)))
             if d["added"]:
-                rows.append((backend, f'{len(d["added"])} new test(s)',
+                rows.append((BACKENDS.get(backend, backend), f'{len(d["added"])} new test(s)',
                              esc(", ".join(d["added"][:8])
                                  + ("…" if len(d["added"]) > 8 else ""))))
             if d["removed"]:
-                rows.append((backend, f'{len(d["removed"])} removed test(s)',
+                rows.append((BACKENDS.get(backend, backend), f'{len(d["removed"])} removed test(s)',
                              esc(", ".join(d["removed"][:8])
                                  + ("…" if len(d["removed"]) > 8 else ""))))
         for prover, flips in deltas["tptp"].items():
             for name, old, new in flips:
-                rows.append((f"tptp/{prover}", name,
+                rows.append(("TPTP / SUPr" if prover == "sigma" else "TPTP / Vampire", name,
                              f"<code>{esc(old)}</code> → <code>{esc(new)}</code>"))
         if not rows:
             w(f'<p class="meta">No changes since {esc(prev_date)}.</p>')
@@ -341,30 +446,6 @@ def render(data: dict, deltas: dict | None, history: list, run_url: str | None) 
                   f"<td>{change}</td></tr>")
             w("</table></div>")
 
-    # -- per-backend detail ---------------------------------------------
-    w("<h2>Per-test detail</h2>")
-    for s in data["backends"]:
-        if not s["cases"]:
-            continue
-        res = "" if s["passed"] is None else f' — {s["passed"]} / {s["graded"]}'
-        w(f'<details><summary>{esc(s["backend"])}{esc(res)}</summary>')
-        w('<div class="card"><table>')
-        w("<tr><th>test</th><th>verdict</th><th>time</th><th>SZS</th>"
-          "<th>proof</th><th>notes</th></tr>")
-        for c in s["cases"]:
-            secs = "" if c["secs"] is None else f'{c["secs"]:.2f}s'
-            detail = "; ".join(c["detail"][:2])
-            proof = c.get("proof")
-            proof_cell = (f'<details class="proof"><summary>show</summary>'
-                          f'<pre class="kif">{esc(proof)}</pre></details>'
-                          if proof else "")
-            w(f'<tr><td><a href="{esc(c["label"])}">{esc(c["name"])}</a></td>'
-              f'<td>{pill(c["verdict"])}</td><td>{esc(secs)}</td>'
-              f'<td>{szs_code(c["szs"] or "")}</td>'
-              f'<td>{proof_cell}</td>'
-              f'<td class="detail">{esc(detail)}</td></tr>')
-        w("</table></div></details>")
-
     # -- TPTP smoke ----------------------------------------------------
     if data["tptp"]:
         vampire_ran = any(t.get("vampire_szs") for t in data["tptp"])
@@ -375,11 +456,11 @@ def render(data: dict, deltas: dict | None, history: list, run_url: str | None) 
                         if vampire_ran else
                         ' (vampire wasn\'t on PATH for this run — no comparison column.)')
         w(f'<p class="meta">Problems from <a href="https://tptp.org">tptp.org</a> '
-          f'(fetched by <code>fetch_tptp.py</code>); the <b>sigma</b> column is sigma-rs\'s '
+          f'(fetched by <code>fetch_tptp.py</code>); the <b>SUPr</b> column is sigma-rs\'s '
           f'native prover.{vampire_note}</p>')
         w('<div class="card"><table>')
-        w("<tr><th>problem</th><th>sigma</th>"
-          + ("<th>vampire</th>" if vampire_ran else "") + "</tr>")
+        w("<tr><th>problem</th><th>SUPr</th>"
+          + ("<th>Vampire</th>" if vampire_ran else "") + "</tr>")
         for t in data["tptp"]:
             m = re.match(r"[A-Z]+", t["name"])
             dom = m.group(0) if m else t["name"][:3]
@@ -394,12 +475,12 @@ def render(data: dict, deltas: dict | None, history: list, run_url: str | None) 
     if len(history) > 1:
         w("<h2>History</h2>")
         w('<div class="card"><table>')
-        backends = sorted({b for h in history for b in h.get("backends", {})})
+        backends = list(dict.fromkeys(b for h in history for b in h.get("backends", {})))
         any_vampire_tptp = any(h.get("vampire_tptp") for h in history)
         w("<tr><th>date</th><th>sigma-rs</th><th>ontology</th>"
-          + "".join(f"<th>{esc(b)}</th>" for b in backends)
-          + "<th>tptp (sigma)</th>"
-          + ("<th>tptp (vampire)</th>" if any_vampire_tptp else "")
+          + "".join(f"<th>{esc(BACKENDS.get(b, b))}</th>" for b in backends)
+          + "<th>TPTP (SUPr)</th>"
+          + ("<th>TPTP (Vampire)</th>" if any_vampire_tptp else "")
           + "</tr>")
         for i, h in enumerate(history[:60]):
             cells = []

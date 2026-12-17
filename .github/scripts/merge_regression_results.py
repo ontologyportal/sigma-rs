@@ -5,9 +5,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from regression_report import read_tsv
-
-BACKENDS = ("native", "subprocess", "embedded")
+from regression_report import BACKENDS, read_tsv
 
 
 def read(path: Path) -> str:
@@ -47,9 +45,10 @@ def merge(parts: Path, output: Path) -> None:
             (output / "tptp.tsv").write_text(tptp)
             complete = complete and bool(tptp.strip())
 
-        vampire_version = dict(read_tsv(part / "meta.tsv")).get("vampire_version")
-        if vampire_version:
-            meta["vampire_version"] = vampire_version
+        versions = dict(read_tsv(part / "meta.tsv"))
+        for key in ("vampire_version", "eprover_version"):
+            if versions.get(key):
+                meta[key] = versions[key]
         reported = read(part / "outcome").strip()
         if complete:
             outcomes[name] = "Complete"

@@ -27,10 +27,11 @@
 #   TPTP_BUDGET  per-problem seconds    (default 10)
 #   EXT_BUDGET   external-backend cap   (default 60; native keeps each
 #                test's own `(time N)` directive)
-#   REGRESSION_PART  all (default), prepare, native, subprocess, embedded, or tptp
+#   REGRESSION_PART  all (default), prepare, native, subprocess, embedded, eprover, or tptp
 #   OUT          results directory      (default ./regression-out)
 #   SKIP_BUILD   nonempty = use existing target/release/sumo
 #
+# In all mode, standalone EProver runs when eprover is on PATH.
 # A `vampire` binary on PATH is optional but changes two things: the SUMO
 # pool's `subprocess` backend runs (skipped otherwise), and the TPTP smoke
 # slice gets a second column — raw `vampire --include $TPTP -t N <file>`
@@ -59,7 +60,7 @@ BIN="$REPO/target/release/sumo"
 FAIL=0
 PART="${REGRESSION_PART:-all}"
 case "$PART" in
-  all|prepare|native|subprocess|embedded|tptp) ;;
+  all|prepare|native|subprocess|embedded|eprover|tptp) ;;
   *) printf 'Unknown regression part: %s\n' "$PART" >&2; exit 2 ;;
 esac
 
@@ -178,7 +179,16 @@ if [ "$PART" = subprocess ] || [ "$PART" = tptp ]; then
   meta vampire_version "$(vampire --version 2>&1 | head -1)"
 fi
 
-if [[ "$PART" =~ ^(all|native|subprocess|embedded)$ ]]; then
+if [ "$PART" = eprover ] || [ "$PART" = all ]; then
+  if command -v eprover >/dev/null; then
+    meta eprover_version "$(eprover --version 2>&1 | head -1)"
+  elif [ "$PART" = eprover ]; then
+    bad "eprover binary missing from PATH"
+    exit 1
+  fi
+fi
+
+if [[ "$PART" =~ ^(all|native|subprocess|embedded|eprover)$ ]]; then
 [ -s "$WORK/tests.txt" ] || { bad "missing prepared test list"; exit 1; }
 if [ "$PART" = embedded ]; then
   smoke="$REPO/.github/scripts/embedded-smoke"
@@ -195,6 +205,7 @@ fi
 have_backend() {
   case "$1" in
     subprocess) have_vampire ;;
+    eprover) command -v eprover >/dev/null ;;
     *)          true ;;
   esac
 }
@@ -204,7 +215,7 @@ note "== SUMO tests =="
 printf '%-11s %s\n' backend result
 mapfile -t urls < "$WORK/tests.txt"
 backends=("$PART")
-if [ "$PART" = all ]; then backends=(native subprocess embedded); fi
+if [ "$PART" = all ]; then backends=(native subprocess embedded eprover); fi
 for backend in "${backends[@]}"; do
   if ! have_backend "$backend"; then
     note "$backend: prover binary not on PATH — skipped"
@@ -212,6 +223,9 @@ for backend in "${backends[@]}"; do
   fi
   cap=()
   [ "$backend" != native ] && cap=(--timeout "$EXT_BUDGET")
+  # E rejects overloaded arithmetic in auto-selected TFF. Start at FOF
+  # and let tests with a higher minLang request a richer language.
+  [ "$backend" = eprover ] && cap+=(--lang fof)
   log="$OUT/logs/$backend.log"
   # `--proof kif --want-proof true`: print each solved test's SUO-KIF proof
   # into the log (the native prover only records one when asked); the report

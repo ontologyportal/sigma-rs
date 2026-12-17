@@ -36,6 +36,13 @@ jobs:
           target/release/sumo --ugly --config regression-out/work/config.xml \
             config --edit-dir "$PWD/regression-out/work" >/dev/null
 
+      - name: Build standalone EProver at the repository pin
+        if: inputs.part == 'eprover'
+        run: |
+          bash packages/eprover/build.sh --native "$RUNNER_TEMP/eprover-bin"
+          "$RUNNER_TEMP/eprover-bin/eprover" --version
+          echo "$RUNNER_TEMP/eprover-bin" >> "$GITHUB_PATH"
+
       # A standalone `vampire` binary on PATH — separate from the embedded
       # FFI build above — turns on the SUMO pool's `subprocess` backend and
       # the TPTP smoke slice's raw-vampire comparison column (see

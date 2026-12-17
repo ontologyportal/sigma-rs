@@ -111,6 +111,12 @@ jobs:
     with:
       ext_budget: ${{ inputs.ext_budget || '60' }}
 
+  eprover:
+    needs: prepare
+    uses: ./.github/workflows/regression-eprover.yml
+    with:
+      ext_budget: ${{ inputs.ext_budget || '60' }}
+
   embedded:
     needs: prepare
     uses: ./.github/workflows/regression-embedded.yml
@@ -125,7 +131,7 @@ jobs:
       tptp_budget: ${{ inputs.tptp_budget || '10' }}
 
   publish:
-    needs: [prepare, native, subprocess, embedded, tptp]
+    needs: [prepare, native, subprocess, embedded, eprover, tptp]
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/regression-pages.yml
     with:
