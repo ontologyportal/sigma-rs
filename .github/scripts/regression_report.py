@@ -218,6 +218,12 @@ body { margin: 0; background: var(--bg); color: var(--ink);
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 main { max-width: 1320px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+nav { margin-bottom: 1rem; }
+nav button, nav a { display: inline-block; padding: .45rem .85rem; font: inherit;
+  color: var(--link); background: var(--card); border: 1px solid var(--line);
+  border-radius: 8px; cursor: pointer; }
+nav button:hover { text-decoration: underline; }
+nav [hidden] { display: none; }
 h1 { font-size: 1.5rem; margin: 0; }
 h2 { font-size: 1.1rem; margin: 2.2rem 0 .8rem; }
 .banner { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem;
@@ -304,6 +310,18 @@ def render(data: dict, deltas: dict | None, history: list, run_url: str | None) 
     raw_base = sumo_repo.removesuffix(".git")
 
     w("<main>")
+    w("""<nav aria-label="Report navigation">
+    <button type="button" id="back" hidden>← Back</button>
+    <a id="sigma-home" href="https://sigmakee.dev/">Open SigmaKEE</a>
+    </nav>
+    <script>
+    if (window.history.length > 1) {
+      const back = document.getElementById('back');
+      back.hidden = false;
+      document.getElementById('sigma-home').hidden = true;
+      back.addEventListener('click', () => window.history.back());
+    }
+    </script>""")
     w("<h1>sigma-rs regression</h1>")
     w('<div class="banner">')
     if data["status"] != "GREEN":
