@@ -87,3 +87,25 @@ test("repositories on different GitLab servers retain distinct names and identit
   assert.notEqual(nps.nameFor("a.kif"), other.nameFor("a.kif"));
   assert.match(nps.rawUrl("a.kif"), /^https:\/\/gitlab.nps.edu\//);
 });
+
+test("the default SUMO source loads DateTime once after Merge", () => {
+  const models = {};
+  vm.runInNewContext(
+    ts.transpileModule(
+      readFileSync(new URL("./Constituent.ts", import.meta.url), "utf8"),
+      {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+        },
+      },
+    ).outputText,
+    { exports: models, require: () => exports },
+  );
+  const files = models.Constituent.defaults();
+  const dates = files.filter((file) => file.name === "DateTime.kif");
+  assert.equal(dates.length, 1);
+  assert.ok(dates[0].origin.isDefault);
+  const merge = files.findIndex((file) => file.name === "Merge.kif");
+  assert.ok(merge >= 0 && files.indexOf(dates[0]) > merge);
+});

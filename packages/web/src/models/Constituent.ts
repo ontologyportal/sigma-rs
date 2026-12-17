@@ -98,6 +98,7 @@ export class Constituent {
       new Constituent("Medicine.kif", GitOrigin.default()),
       new Constituent("Merge.kif", GitOrigin.default()),
       new Constituent("Mid-level-ontology.kif", GitOrigin.default()),
+      new Constituent("DateTime.kif", GitOrigin.default()),
       new Constituent("MilitaryDevices.kif", GitOrigin.default()),
       new Constituent("Military.kif", GitOrigin.default()),
       new Constituent("MilitaryPersons.kif", GitOrigin.default()),
