@@ -167,3 +167,87 @@ test("repository display paths hide identity prefixes and preserve selection ide
   await vue.nextTick();
   assert.deepEqual(names(s), [prefix + "domains/nested/Cells.kif"]);
 });
+
+test("directory selection covers collapsed descendants, respects filters and skips locked rows", () => {
+  const s = fixture();
+  const folder = () => s.entries.value.find((e) => e.key === "CASC/");
+  s.selectDirectory(folder().children, true);
+  assert.deepEqual([...s.selected.value], ["CASC/a.p", "CASC/nested/b.p"]);
+  assert.equal(folder().checked, 2);
+  s.search.value = "b.p";
+  s.selectDirectory(folder().children, false);
+  s.search.value = "";
+  assert.equal(folder().checked, 1);
+  s.props.rows[2].locked = true;
+  assert.equal(folder().children.length, 1);
+  s.selectDirectory(folder().children, false);
+  assert.equal(s.selected.value.size, 0);
+});
+
+test("inference categories are visible immediately under repository prefixes", () => {
+  const s = fixture();
+  s.props.directoryRoot = "tests";
+  const paths = [
+    "ontologyportal/sumo/tests/COLREG/D10.kif.tq",
+    "ontologyportal/sumo/tests/DateTime/Ground/calendar.kif.tq",
+    "tests/Arithmetic/NUM1.kif.tq",
+    "ontologyportal/sumo/tests/direct.kif.tq",
+  ];
+  s.props.rows = paths.map((name) => ({ ...s.props.rows[0], key: name, name }));
+  const entries = () => Array.from(s.entries.value, (entry) => entry.name);
+  assert.deepEqual(entries(), [
+    "direct.kif.tq",
+    "Arithmetic",
+    "COLREG",
+    "DateTime",
+  ]);
+  const dates = s.entries.value.find((entry) => entry.key === "DateTime/");
+  s.selectDirectory(dates.children, true);
+  assert.deepEqual([...s.selected.value], [paths[1]]);
+  s.toggleDirectory("DateTime/");
+  assert.ok(entries().includes("Ground"));
+  s.toggleDirectory("DateTime/Ground/");
+  assert.ok(names(s).includes(paths[1]));
+});
+
+test("run queue follows natural table order even for collapsed and filtered tests", () => {
+  const s = fixture();
+  s.props.directoryRoot = "tests";
+  const paths = [
+    "tests/General/TQG10.kif.tq",
+    "tests/General/Extra/a.kif.tq",
+    "ontologyportal/sumo/tests/General/TQG2.kif.tq",
+    "tests/General/TQG1.kif.tq",
+    "tests/Arithmetic/NUM1.kif.tq",
+  ];
+  s.props.rows = paths.map((name, i) => ({
+    ...s.props.rows[0],
+    key: name,
+    name,
+    size: i + 1,
+    loaded: i < 2,
+  }));
+  s.selectDirectory(s.props.rows, true);
+  const queue = () => Array.from(s.selectedRows.value, (row) => row.name);
+  const expected = [paths[4], paths[3], paths[2], paths[0], paths[1]];
+  assert.deepEqual(queue(), expected);
+  for (const key of ["Arithmetic/", "General/", "General/Extra/"])
+    s.toggleDirectory(key);
+  assert.deepEqual(names(s), expected);
+  s.search.value = "TQG2";
+  assert.deepEqual(queue(), expected);
+  s.search.value = "";
+  s.sortKey.value = "size";
+  assert.deepEqual(queue(), names(s));
+  s.props.rows[1].size = 99;
+  s.search.value = "1.kif";
+  assert.deepEqual(names(s), [paths[3], paths[4]]);
+  assert.deepEqual(
+    queue().filter((name) => name.includes("1.kif")),
+    names(s),
+  );
+  s.search.value = "";
+  s.props.rows[2].source = "GitHub";
+  s.sortKey.value = "source";
+  assert.deepEqual(queue(), names(s));
+});
