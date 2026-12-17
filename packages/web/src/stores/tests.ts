@@ -9,7 +9,7 @@
  * lists and runs them, the Ask/Tell tab opens a test into its panes.
  *
  * The library lists every test (`available`), but a test's text is only
- * fetched and parsed when it is needed -- run, opened, or edited (`ensure`);
+ * fetched and parsed when it is needed for display, running, or editing (`ensure`);
  * `tests` holds the ones loaded so far. Boot (`load`) loads only what other
  * views read without asking: local test files (no download) and tests with
  * a tracked edit. A test that cannot be fetched or parsed is kept in
@@ -35,6 +35,15 @@ import { useProverStore } from "./prover";
 import { countForms, useTestHistoryStore } from "./runHistory";
 import { AskResult, ParsedTest } from "sigmakee/sdk";
 
+import type { Backend } from "../utils/proverOptions";
+
+export const backendNames = {
+  native: "SUPr",
+  vampire: "Vampire",
+  e: "E",
+} as const;
+export const testBackends = Object.keys(backendNames) as Backend[];
+
 export interface TestOutcome {
   cls: "ok" | "bad" | "mut";
   label: string;
@@ -47,7 +56,7 @@ export interface TestEntry {
   text: string;
   /** The worker's `TestCaseView`. */
   parsed: ParsedTest;
-  outcome: TestOutcome | null;
+  results: Partial<Record<Backend, TestOutcome & { elapsedMs: number }>>;
 }
 
 /** A test by name and origin (the open test, a save target). */
@@ -97,7 +106,7 @@ const loadedOnce = new Promise<void>((resolve) => {
 /** Grade a prove result against a test's `(answer yes|no)` expectation. */
 export function gradeTest(
   parsed: Pick<ParsedTest, "expectedProof">,
-  result: AskResult,
+  result: Pick<AskResult, "status" | "proved">,
 ): TestOutcome {
   const exp = parsed.expectedProof;
   const conclusiveNo = [
@@ -125,6 +134,7 @@ function recordTestRun(
   name: string,
   parsed: ParsedTest | null,
   status: string,
+  backend: Backend,
 ): void {
   useTestHistoryStore().record({
     lang: testDialect(name),
@@ -134,9 +144,11 @@ function recordTestRun(
     title: name,
     told: countForms(parsed?.axiomKif ?? ""),
     status,
-    backend: useProverStore().backendLabel,
+    backend: backendNames[backend],
   });
 }
+
+const pendingLoads = new Map<string, Promise<TestEntry>>();
 
 export const useTestsStore = defineStore("tests", {
   state: () => ({
@@ -147,6 +159,8 @@ export const useTestsStore = defineStore("tests", {
     failed: [] as FailedTest[],
     /** A `runAll` is in progress. */
     running: false,
+    stopping: false,
+    active: null as { name: string; backend: Backend } | null,
     /** Boot's `load` finished: the library is listed. */
     loaded: false,
     /** The test currently loaded into the Ask/Tell panes, if any. Set by
@@ -227,7 +241,7 @@ export const useTestsStore = defineStore("tests", {
         return { added: false, notices: [`${name}: already loaded`] };
       }
       const { test } = await call(testParseRpc(name), { name, text });
-      this.tests.push({ name, origin, text, parsed: test, outcome: null });
+      this.tests.push({ name, origin, text, parsed: test, results: {} });
       useLibraryStore().ensureEntry(name, origin, text.length);
       const key = testKey(name, origin);
       this.failed = this.failed.filter(
@@ -236,10 +250,28 @@ export const useTestsStore = defineStore("tests", {
       return { added: true, notices: [] };
     },
 
+    /** A visible row and a run may request the same file concurrently. */
+    async ensure(name: string, origin?: Origin): Promise<TestEntry> {
+      const source =
+        origin ??
+        this.find(name)?.origin ??
+        this.available.find((t) => t.name === name)?.origin;
+      const key = source ? testKey(name, source) : name;
+      const pending = pendingLoads.get(key);
+      if (pending) return pending;
+      const load = this.loadEntry(name, origin);
+      pendingLoads.set(key, load);
+      try {
+        return await load;
+      } finally {
+        pendingLoads.delete(key);
+      }
+    },
+
     /** The loaded test `name` (from `origin`, when given), fetching and
      *  parsing it from the library first if needed. Throws when the library
      *  has no such test or it cannot be loaded (recorded in `failed`). */
-    async ensure(name: string, origin?: Origin): Promise<TestEntry> {
+    async loadEntry(name: string, origin?: Origin): Promise<TestEntry> {
       const id = origin && originId(origin);
       const same = (t: { name: string; origin: Origin }) =>
         t.name === name && (!id || originId(t.origin) === id);
@@ -353,7 +385,7 @@ export const useTestsStore = defineStore("tests", {
         );
         remote.text = text;
         remote.parsed = test;
-        remote.outcome = null;
+        remote.results = {};
         if (target === undefined)
           this.setOpen({ name: remote.name, origin: remote.origin });
         return { saved: true, name: remote.name, overwritten: true };
@@ -390,7 +422,7 @@ export const useTestsStore = defineStore("tests", {
       if (existing) {
         existing.text = text;
         existing.parsed = test;
-        existing.outcome = null;
+        existing.results = {};
         if (target === undefined) this.setOpen({ name, origin });
         return { saved: true, name, overwritten: true };
       }
@@ -399,66 +431,92 @@ export const useTestsStore = defineStore("tests", {
       return { saved: r.added, name, overwritten: false, notices: r.notices };
     },
 
-    /** Prove one test with the `test` prover profile (its own `(time N)`
-     *  budget taking precedence) and grade the result into `t.outcome`. */
-    async run(t: TestEntry): Promise<void> {
-      // Axioms-only test: nothing to prove, and `runAll` skips these too.
-      const query = t.parsed.queryKif;
-      if (!query) return;
-      const prover = useProverStore();
-      await prover.loadDefaults();
-      const config = prover.config(
-        "test",
-        t.parsed.timeGiven ? { timeLimitSecs: t.parsed.timeout } : {},
-      );
-      const { result } = await call("prove", {
-        assertions: t.parsed.axiomKif,
-        query,
-        config: {
-          ...config,
-          ...(t.parsed.minLang ? { minLang: t.parsed.minLang } : {}),
-        },
-        session: "__tq_test__",
-      });
-      t.outcome = { ...gradeTest(t.parsed, result), status: result.status };
-      recordTestRun(t.name, t.parsed, result.status);
+    resetResults() {
+      if (this.running) return;
+      for (const test of this.tests) test.results = {};
     },
 
-    /** Run `list` (default: every loaded test) in order, loading each first
-     *  and skipping tests without a query; one that cannot be loaded or
-     *  throws counts as a failure rather than aborting the rest. */
+    stopAfterCurrent() {
+      if (this.running) this.stopping = true;
+    },
+
+    /** Measure the prove request only. Loading the test is outside this timer. */
+    async run(t: TestEntry, backend: Backend = useProverStore().backend) {
+      const query = t.parsed.queryKif;
+      if (!query) return;
+      const parsed = t.parsed;
+      const prover = useProverStore();
+      let start = performance.now();
+      let outcome: TestOutcome;
+      try {
+        await prover.loadDefaults();
+        const config = prover.config(
+          "test",
+          parsed.timeGiven ? { timeLimitSecs: parsed.timeout } : {},
+          backend,
+        );
+        start = performance.now();
+        const { result } = await call("proveTest", {
+          assertions: parsed.axiomKif,
+          query,
+          config: {
+            ...config,
+            ...(parsed.minLang ? { minLang: parsed.minLang } : {}),
+          },
+        });
+        outcome = { ...gradeTest(parsed, result), status: result.status };
+      } catch (err) {
+        outcome = { cls: "bad", label: errMsg(err), status: "Error" };
+      }
+      if (t.parsed === parsed)
+        t.results[backend] = {
+          ...outcome,
+          elapsedMs: performance.now() - start,
+        };
+      recordTestRun(t.name, parsed, outcome.status ?? "Error", backend);
+      return outcome;
+    },
+
+    /** Snapshot the queue. A stop request never interrupts a proof in progress. */
     async runAll(
-      onProgress?: (t: { name: string }) => void,
+      onProgress?: (t: { name: string; backend: Backend }) => void,
       list?: { name: string; origin: Origin }[],
-    ): Promise<{ pass: number; ran: number }> {
+      backends: Backend[] = [useProverStore().backend],
+      onComplete?: (test: { name: string; origin: Origin }) => void,
+    ) {
+      if (this.running) throw new Error("Tests are already running.");
       let pass = 0;
       let ran = 0;
       this.running = true;
       try {
-        for (const ref of [...(list ?? this.tests)]) {
-          onProgress?.(ref);
+        queue: for (const ref of [...(list ?? this.tests)]) {
+          if (this.stopping) break;
           let t: TestEntry;
           try {
             t = await this.ensure(ref.name, ref.origin);
           } catch {
-            recordTestRun(ref.name, null, "Error");
-            ran += 1;
+            recordTestRun(ref.name, null, "Error", backends[0]);
+            ran++;
             continue;
           }
           if (!t.parsed.queryKif) continue;
-          try {
-            await this.run(t);
-          } catch (err) {
-            t.outcome = { cls: "bad", label: errMsg(err).slice(0, 60) };
-            recordTestRun(t.name, t.parsed, "Error");
+          for (const backend of backends) {
+            if (this.stopping) break queue;
+            this.active = { name: t.name, backend };
+            onProgress?.(this.active);
+            const outcome = await this.run(t, backend);
+            this.active = null;
+            ran++;
+            if (outcome?.cls === "ok") pass++;
           }
-          ran += 1;
-          if (t.outcome?.cls === "ok") pass += 1;
+          onComplete?.(ref);
         }
+        return { pass, ran, stopped: this.stopping };
       } finally {
+        this.active = null;
         this.running = false;
+        this.stopping = false;
       }
-      return { pass, ran };
     },
   },
 });

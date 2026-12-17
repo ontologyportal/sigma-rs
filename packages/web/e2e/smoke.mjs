@@ -311,9 +311,20 @@ await step("15-problems", async () => {
   if (!name.endsWith(".kif.tq"))
     throw new Error("first matching row is not a .kif.tq test: " + name);
   await row.locator('input[type="checkbox"]').check();
+  const dimensions = () =>
+    row
+      .locator("td")
+      .evaluateAll((cells) =>
+        cells.map((cell) => [cell.offsetWidth, cell.offsetHeight]),
+      );
+  const beforeRun = await dimensions();
   await page.locator("button.btn", { hasText: "Run selected" }).click();
   await row.locator("td.col-extra .result").waitFor({ timeout: 180_000 });
   await page.waitForSelector("text=/passed\\./", { timeout: 180_000 });
+  if (await row.locator('input[type="checkbox"]').isChecked())
+    throw new Error("Completed inference test stayed selected");
+  if (JSON.stringify(await dimensions()) !== JSON.stringify(beforeRun))
+    throw new Error("Prover result changed the inference table layout");
   // Its name opens it in Ask/Tell.
   await row.locator("a.name").click();
   await page.waitForURL(/\/prover\?test=/, { timeout: 10_000 });
