@@ -35,11 +35,6 @@ export interface FileRow {
   /** Status column text when the row has no pending change. */
   status: string;
   statusKind: "in" | "out" | "locked";
-  /** Optional trailing column text (Inference Tests: the last result). */
-  extra?: string;
-  /** Hover text for `extra`. */
-  extraTip?: string;
-  extraKind?: "ok" | "bad" | "mut" | "";
 }
 
 const props = withDefaults(
@@ -49,8 +44,8 @@ const props = withDefaults(
     loadedWord?: string;
     /** The verb for taking a row "out". */
     unloadedWord?: string;
-    /** Shows the extra column, with this header. */
-    extraHeader?: string;
+    /** Headers for the additional cells slot. */
+    extraHeaders?: string[];
     saving?: boolean;
     /** "loading upstream file list..." or an error, shown after the hint. */
     catalogNote?: string;
@@ -62,13 +57,13 @@ const props = withDefaults(
     selectOnly?: boolean;
     /** Group file paths into expandable directories. */
     directories?: boolean;
-    /** Leading directory omitted from the displayed hierarchy. */
+    /** Show the children of this directory, hiding any repository prefix. */
     directoryRoot?: string;
   }>(),
   {
     loadedWord: "load",
     unloadedWord: "unload",
-    extraHeader: "",
+    extraHeaders: () => [],
     saving: false,
     catalogNote: "",
     catalogError: false,
@@ -121,16 +116,22 @@ function matchesSource(r: FileRow): boolean {
 
 const filePath = (row: FileRow) => row.displayPath ?? row.name;
 
-const visible = computed<FileRow[]>(() => {
-  const needle = search.value.trim().toLowerCase();
-  const list = props.rows.filter((r) => {
-    if (needle && !filePath(r).toLowerCase().includes(needle)) return false;
-    if (statusFilter.value === "in" && !r.loaded) return false;
-    if (statusFilter.value === "out" && r.loaded) return false;
-    return matchesSource(r);
-  });
+const natural = new Intl.Collator(undefined, { numeric: true });
+
+function treePath(row: FileRow) {
+  const path = filePath(row);
+  if (!props.directories || !props.directoryRoot) return path;
+  const prefix = `/${props.directoryRoot}/`;
+  const start = `/${path}`.indexOf(prefix);
+  return start < 0 ? path : path.slice(start + prefix.length - 1);
+}
+
+const sortedRows = computed(() => {
+  const list = [...props.rows];
   const byName = (a: FileRow, b: FileRow) =>
-    filePath(a).localeCompare(filePath(b));
+    props.selectOnly
+      ? natural.compare(treePath(a), treePath(b)) || a.key.localeCompare(b.key)
+      : filePath(a).localeCompare(filePath(b));
   switch (sortKey.value) {
     case "size":
       return list.sort((a, b) => b.size - a.size || byName(a, b));
@@ -145,6 +146,29 @@ const visible = computed<FileRow[]>(() => {
   }
 });
 
+// Collapsing or filtering a folder must not drop already selected tests.
+const runOrder = computed(() => {
+  if (!props.selectOnly) return props.rows;
+  const ordered: FileRow[] = [];
+  walkRows(
+    sortedRows.value,
+    (row) => ordered.push(row),
+    () => true,
+  );
+  return ordered;
+});
+
+const visible = computed<FileRow[]>(() => {
+  const needle = search.value.trim().toLowerCase();
+  const rows = props.selectOnly ? runOrder.value : sortedRows.value;
+  return rows.filter((r) => {
+    if (needle && !filePath(r).toLowerCase().includes(needle)) return false;
+    if (statusFilter.value === "in" && !r.loaded) return false;
+    if (statusFilter.value === "out" && r.loaded) return false;
+    return matchesSource(r);
+  });
+});
+
 type TableEntry =
   | { kind: "file"; key: string; row: FileRow; name: string; depth: number }
   | {
@@ -153,6 +177,8 @@ type TableEntry =
       name: string;
       depth: number;
       open: boolean;
+      children: FileRow[];
+      checked: number;
     };
 
 const expanded = ref(new Set<string>());
@@ -169,26 +195,24 @@ function toggleDirectory(key: string) {
   state.value = next;
 }
 
-const entries = computed<TableEntry[]>(() => {
-  const result: TableEntry[] = [];
+// Both the table and the run queue visit files before subdirectories.
+function walkRows(
+  rows: FileRow[],
+  visitFile: (row: FileRow, name: string, depth: number) => void,
+  visitFolder: (
+    key: string,
+    name: string,
+    children: FileRow[],
+    depth: number,
+  ) => boolean,
+) {
   function append(rows: FileRow[], depth: number, prefix: string) {
     const groups = new Map<string, FileRow[]>();
     for (const row of rows) {
-      const root = props.directoryRoot ? `${props.directoryRoot}/` : "";
-      const displayPath = filePath(row);
-      const path =
-        root && displayPath.startsWith(root)
-          ? displayPath.slice(root.length)
-          : displayPath;
-      const parts = props.directories ? path.split("/") : [displayPath];
+      const path = treePath(row);
+      const parts = props.directories ? path.split("/") : [path];
       if (parts.length <= depth + 1) {
-        result.push({
-          kind: "file",
-          key: `file:${row.key}`,
-          row,
-          name: parts[depth],
-          depth,
-        });
+        visitFile(row, parts[depth], depth);
       } else {
         const name = parts[depth];
         const group = groups.get(name) ?? [];
@@ -198,14 +222,37 @@ const entries = computed<TableEntry[]>(() => {
     }
     for (const [name, children] of groups) {
       const key = `${prefix}${name}/`;
+      if (visitFolder(key, name, children, depth))
+        append(children, depth + 1, key);
+    }
+  }
+  append(rows, 0, "");
+}
+
+const entries = computed<TableEntry[]>(() => {
+  const result: TableEntry[] = [];
+  walkRows(
+    visible.value,
+    (row, name, depth) => {
+      result.push({ kind: "file", key: `file:${row.key}`, row, name, depth });
+    },
+    (key, name, children, depth) => {
       const open = search.value.trim()
         ? !searchClosed.value.has(key)
         : expanded.value.has(key);
-      result.push({ kind: "directory", key, name, depth, open });
-      if (open) append(children, depth + 1, key);
-    }
-  }
-  append(visible.value, 0, "");
+      const selectable = children.filter((r) => !r.locked);
+      result.push({
+        kind: "directory",
+        key,
+        name,
+        depth,
+        open,
+        children: selectable,
+        checked: selectable.filter((r) => selected.value.has(r.key)).length,
+      });
+      return open;
+    },
+  );
   return result;
 });
 const displayedRows = computed(() =>
@@ -242,7 +289,7 @@ watch(
 );
 
 const selectedRows = computed(() =>
-  props.rows.filter((r) => selected.value.has(r.key)),
+  runOrder.value.filter((r) => selected.value.has(r.key)),
 );
 const pendingAdds = computed(() => selectedRows.value.filter((r) => !r.loaded));
 const pendingRemoves = computed(() =>
@@ -264,7 +311,7 @@ const isChecked = (r: FileRow) => baseChecked(r) !== selected.value.has(r.key);
 /** Toggle `row`'s checkbox; with Shift held, set every box in the range from
  *  the last toggled row (in the current visible order) to the same state. */
 function toggle(row: FileRow, e?: MouseEvent) {
-  if (row.locked) return;
+  if (row.locked || (props.selectOnly && props.saving)) return;
   const want = !isChecked(row);
   const next = new Set(selected.value);
   const set = (r: FileRow) => {
@@ -293,14 +340,26 @@ function onRowClick(row: FileRow, e: MouseEvent) {
   toggle(row, e);
 }
 
+/** Includes matching descendants even when the directory is collapsed. */
+function selectDirectory(children: FileRow[], checked: boolean) {
+  const next = new Set(selected.value);
+  for (const row of children) {
+    if (checked) next.add(row.key);
+    else next.delete(row.key);
+  }
+  selected.value = next;
+  lastToggled.value = null;
+}
+
 function clearSelection() {
+  if (props.selectOnly && props.saving) return;
   selected.value = new Set();
   lastToggled.value = null;
 }
 
 /** Table width in columns, for the empty-state row. */
 const columns = computed(
-  () => 4 + (props.selectOnly ? 0 : 1) + (props.extraHeader ? 1 : 0),
+  () => 4 + (props.selectOnly ? 0 : 1) + props.extraHeaders.length,
 );
 
 function save() {
@@ -342,10 +401,13 @@ function save() {
         <option value="source">Source</option>
         <option v-if="!selectOnly" value="status">Status</option>
       </select>
+      <slot name="tools" />
     </div>
 
     <div class="hint mt-sm">
-      <template v-if="selectOnly">Tick rows to select them.</template>
+      <template v-if="selectOnly"
+        >Tick files or folders to select matching tests.</template
+      >
       <template v-else-if="checkedIsLoaded"
         >Tick files to {{ loadedWord }} them and untick {{ loadedWord }}ed ones
         to {{ unloadedWord }} them, then save.</template
@@ -361,7 +423,11 @@ function save() {
     </div>
   </div>
 
-  <div class="table-wrap" @keydown.esc="clearSelection">
+  <div
+    class="table-wrap"
+    :class="{ comparison: selectOnly }"
+    @keydown.esc="clearSelection"
+  >
     <table>
       <thead>
         <tr>
@@ -370,13 +436,32 @@ function save() {
           <th class="col-source">Source</th>
           <th class="num">Size</th>
           <th v-if="!selectOnly">Status</th>
-          <th v-if="extraHeader" class="col-extra">{{ extraHeader }}</th>
+          <th v-for="header in extraHeaders" :key="header">{{ header }}</th>
         </tr>
       </thead>
       <tbody>
         <template v-for="entry in entries" :key="entry.key">
           <tr v-if="entry.kind === 'directory'">
-            <td class="col-check"></td>
+            <td class="col-check">
+              <input
+                v-if="selectOnly"
+                type="checkbox"
+                :aria-label="`Select directory ${entry.key}`"
+                :disabled="!entry.children.length || saving"
+                :checked="
+                  entry.checked > 0 && entry.checked === entry.children.length
+                "
+                :indeterminate="
+                  entry.checked > 0 && entry.checked < entry.children.length
+                "
+                @change="
+                  selectDirectory(
+                    entry.children,
+                    entry.checked !== entry.children.length,
+                  )
+                "
+              />
+            </td>
             <td :colspan="columns - 1">
               <button
                 type="button"
@@ -387,6 +472,9 @@ function save() {
               >
                 <span aria-hidden="true">{{ entry.open ? "▾" : "▸" }}</span>
                 {{ entry.name }}/
+                <span v-if="selectOnly" class="hint"
+                  >{{ entry.checked }}/{{ entry.children.length }}</span
+                >
               </button>
             </td>
           </tr>
@@ -401,7 +489,7 @@ function save() {
                 <input
                   type="checkbox"
                   :checked="isChecked(row)"
-                  :disabled="row.locked"
+                  :disabled="row.locked || (selectOnly && saving)"
                   :aria-label="
                     checkedIsLoaded
                       ? `${capitalize(loadedWord)} ${filePath(row)}`
@@ -436,6 +524,7 @@ function save() {
                 <span v-else class="mono name">{{ entry.name }}</span>
                 <a
                   v-if="selectOnly && row.deletable"
+                  :style="{ visibility: saving ? 'hidden' : undefined }"
                   class="hint delete"
                   title="Delete from the library"
                   @click="emit('delete', row)"
@@ -472,15 +561,7 @@ function save() {
                   >delete</a
                 >
               </td>
-              <td v-if="extraHeader" class="col-extra">
-                <span
-                  v-if="row.extra"
-                  class="result"
-                  :class="row.extraKind || ''"
-                  :title="row.extraTip"
-                  >{{ row.extra }}</span
-                >
-              </td>
+              <slot name="cells" :row="row" />
             </tr>
           </template>
         </template>
@@ -491,7 +572,10 @@ function save() {
     </table>
   </div>
 
-  <div v-if="selectedRows.length" class="action-bar inline between center">
+  <div
+    v-if="selectedRows.length || (selectOnly && saving)"
+    class="action-bar inline between center"
+  >
     <span class="inline tight center">
       <span v-if="!selectOnly" class="pill pending" :title="pendingTip"
         >Unsaved changes</span
@@ -674,24 +758,6 @@ tbody tr.selected {
   border-color: var(--warn);
   color: var(--warn);
 }
-/* The extra column's badge (a test outcome): pass / fail / inconclusive. */
-.result {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 9px;
-  font-weight: 600;
-  white-space: nowrap;
-  background: color-mix(in srgb, var(--muted) 18%, transparent);
-  color: var(--muted);
-}
-.result.ok {
-  background: color-mix(in srgb, var(--ok) 18%, transparent);
-  color: var(--ok);
-}
-.result.bad {
-  background: color-mix(in srgb, var(--bad) 18%, transparent);
-  color: var(--bad);
-}
 .action-bar {
   position: sticky;
   bottom: 0;
@@ -701,6 +767,14 @@ tbody tr.selected {
   background: var(--card);
 }
 /* Phones: the source column is the least useful one, drop it for room. */
+@media (max-width: 760px) {
+  .comparison {
+    overflow-x: auto;
+  }
+  .comparison table {
+    min-width: 650px;
+  }
+}
 @media (max-width: 520px) {
   .col-source {
     display: none;
