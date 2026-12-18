@@ -167,8 +167,9 @@ pub enum Cmd {
     /// After a successful run the database at --db is the canonical store.
     /// Subsequent `ask` and `translate` commands read from the database.
     Validate {
-        /// Formula to validate against the database.  If omitted, validates
-        /// every formula already in the database.
+        /// Formula to validate against the database; `-` reads it from
+        /// stdin.  If omitted, validates every formula already in the
+        /// database.
         formula: Option<String>,
 
         /// Perform parse-only validation -- skip semantic checks entirely.
@@ -195,7 +196,7 @@ pub enum Cmd {
     /// Run a KIF conjecture through Vampire against the knowledge base.
     #[cfg(feature = "ask")]
     Ask {
-        /// KIF conjecture to prove.  May also be supplied via stdin.
+        /// KIF conjecture to prove.  `-` reads it from stdin.
         formula: Option<String>,
 
         /// Assert a KIF formula into the KB before asking (repeatable).
@@ -320,7 +321,7 @@ pub enum Cmd {
     /// With an existing --db: reads CNF from the database and emits TPTP CNF.
     /// Any -f / -d / inline formula is treated as a session assertion.
     Translate {
-        /// Formula to translate.  May also be supplied via stdin.
+        /// Formula to translate.  `-` reads it from stdin.
         formula: Option<String>,
 
         /// Emit numeric literals as-is instead of encoding them as n__N tokens.
