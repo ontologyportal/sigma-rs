@@ -33,8 +33,10 @@ jobs:
       - name: Restore shared inputs
         run: |
           tar -xf "$RUNNER_TEMP/regression-inputs.tar"
-          target/release/sumo --ugly --config regression-out/work/config.xml \
-            config --edit-dir "$PWD/regression-out/work" >/dev/null
+          for dir in "$PWD"/regression-out/work/suites/*; do
+            target/release/sumo --ugly --config "$dir/config.xml" \
+              config --edit-dir "$dir" >/dev/null
+          done
 
       # A standalone `vampire` binary on PATH — separate from the embedded
       # FFI build above — turns on the SUMO pool's `subprocess` backend and
