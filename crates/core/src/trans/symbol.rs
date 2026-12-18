@@ -7,7 +7,7 @@ pub(super) const S: &str = "s__";
 /// symbol is, in fact, a SUMO relation turned into a term
 pub(super) const M: &str = "__m";
 
-fn tptp_name(name: &str) -> String {
+pub(super) fn tptp_name(name: &str) -> String {
     name.replace(['.', '-'], "_")
 }
 
