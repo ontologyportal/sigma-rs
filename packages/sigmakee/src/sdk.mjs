@@ -654,6 +654,12 @@ export class Session {
     return this.#kb.rootSentences();
   }
 
+  /** The source text and position of each root sentence, in the same order
+   *  as {@link rootSentences}. */
+  rootSentenceSources() {
+    return this.#kb.rootSentenceSources();
+  }
+
   /** The kinds of `symbol` as `manpage` lists them, without its reference
    *  scan; empty when the symbol is unknown. */
   symbolKinds(symbol) {
