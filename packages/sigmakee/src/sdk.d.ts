@@ -701,6 +701,17 @@ export type KifTerm =
   | { Op: string }
   | { List: KifTerm[] };
 
+/** Where a root sentence came from (see
+ *  {@link Session.rootSentenceSources}).  `kif` is the sentence as written
+ *  in its first source (row variables and macro sugar intact) on one line,
+ *  or its normalized form when it has no source; `file` is the source path
+ *  as loaded and `line` is 1-based. */
+export interface SentenceSource {
+  kif: string;
+  file: string | null;
+  line: number | null;
+}
+
 /** Summary counts describing the loaded KB, as `Session.kb.stats()` returns
  *  them (the raw binding is wasm-bindgen generated, so it is typed `any`
  *  there). `documented`/`labeled` divide by `symbols` for a coverage
@@ -870,6 +881,9 @@ export class Session {
   };
   /** Every root sentence of every loaded file, once each. */
   rootSentences(): KifTerm[];
+  /** The source text and position of each root sentence, in the same order
+   *  as {@link rootSentences}. */
+  rootSentenceSources(): SentenceSource[];
   /** The kinds of `symbol` as {@link ManPage.kinds} lists them, without the
    *  man page's reference scan; empty when the symbol is unknown. */
   symbolKinds(symbol: string): ManKind[];

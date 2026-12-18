@@ -14,8 +14,9 @@
 // do not rename or add `rename_all` attributes.
 
 use sigmakee_rs_core::{
-    Diagnostic, Element, KnowledgeBase, Literal, ManKind, ManPage, SearchHit, SentenceId, TopLayer,
-    DEFAULT_LANGUAGE, NATURAL_LANGUAGE_CLASS,
+    parse_document, Diagnostic, DiagnosticSource, Element, KnowledgeBase, Literal, ManKind,
+    ManPage, Parser, SearchHit, SentenceForm, SentenceId, TopLayer, DEFAULT_LANGUAGE,
+    NATURAL_LANGUAGE_CLASS,
 };
 
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]
@@ -823,6 +824,35 @@ fn kif_term<L: TopLayer>(kb: &KnowledgeBase<L>, el: &Element) -> KifTermView {
         Element::Literal(Literal::Number(n)) => KifTermView::Num(n.clone()),
         Element::Sub(sid) => kif_term_list(kb, *sid).unwrap_or(KifTermView::List(Vec::new())),
         Element::Op(op) => KifTermView::Op(op.name().to_string()),
+    }
+}
+
+/// Where a root sentence came from (see [`Session::root_sentence_sources`]).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct SentenceSourceView {
+    /// The sentence as written in its first source (row variables and macro
+    /// sugar intact) on one line; its normalized form when it has no source.
+    pub kif: String,
+    /// The source file's path as it was loaded.
+    pub file: Option<String>,
+    /// The 1-based line the sentence starts on.
+    pub line: Option<u32>,
+}
+
+impl SentenceSourceView {
+    fn of<L: TopLayer>(kb: &KnowledgeBase<L>, sid: SentenceId) -> Self {
+        let shown = kb.render_sentence(sid, SentenceForm::Source, false, 0);
+        let kif = parse_document("source", shown, Parser::Kif { options: None })
+            .ast
+            .iter()
+            .find_map(|item| item.as_stmt().map(ToString::to_string))
+            .unwrap_or_else(|| kb.sentence_kif_str(sid));
+        let span = kb.sentence_location(sid);
+        Self {
+            kif,
+            file: span.as_ref().map(|sp| sp.file.to_string()),
+            line: span.as_ref().map(|sp| sp.line),
+        }
     }
 }
 
@@ -1653,6 +1683,25 @@ impl<L: TopLayer> Session<L> {
     /// Every root sentence of every loaded file, once each and in
     /// sentence-id order, as [`KifTermView`] trees.
     pub fn root_sentences_view(&self) -> Vec<KifTermView> {
+        self.root_sids()
+            .into_iter()
+            .filter_map(|sid| kif_term_list(&self.kb, sid))
+            .collect()
+    }
+
+    /// The source text and position of each root sentence, in the same
+    /// order as [`Session::root_sentences_view`].
+    pub fn root_sentence_sources(&self) -> Vec<SentenceSourceView> {
+        self.root_sids()
+            .into_iter()
+            .map(|sid| SentenceSourceView::of(&self.kb, sid))
+            .collect()
+    }
+
+    /// The ids behind [`Session::root_sentences_view`] and
+    /// [`Session::root_sentence_sources`]: every root sentence of every
+    /// loaded file, once each, in sentence-id order.
+    fn root_sids(&self) -> Vec<SentenceId> {
         let kb = &self.kb;
         let mut sids: Vec<SentenceId> = kb
             .iter_files()
@@ -1661,9 +1710,8 @@ impl<L: TopLayer> Session<L> {
             .collect();
         sids.sort_unstable();
         sids.dedup();
-        sids.into_iter()
-            .filter_map(|sid| kif_term_list(kb, sid))
-            .collect()
+        sids.retain(|&sid| kb.sentence(sid).is_some());
+        sids
     }
 
     /// The kinds of `symbol` as [`ManPageDetail::kinds`] lists them, without
@@ -2230,6 +2278,40 @@ mod tests {
     #[test]
     fn root_sentences_of_an_empty_kb() {
         assert!(session_with("").root_sentences_view().is_empty());
+    }
+
+    #[test]
+    fn root_sentence_sources_follow_root_sentences() {
+        let s = session_with(
+            "(subclass Animal Entity)
+
+             (=> (and (instance ?R Predicate) (?R @ROW))
+                 (exists (?X) (inList ?X (ListFn @ROW))))",
+        );
+        let roots = s.root_sentences_view();
+        let sources = s.root_sentence_sources();
+        assert_eq!(sources.len(), roots.len());
+        let rule = roots
+            .iter()
+            .position(|t| matches!(t, KifTermView::List(e) if e[0] == KifTermView::Op("=>".into())))
+            .expect("the rule is a root");
+        assert_eq!(
+            sources[rule],
+            SentenceSourceView {
+                kif: "(=> (and (instance ?R Predicate) (?R @ROW)) \
+                      (exists (?X) (inList ?X (ListFn @ROW))))"
+                    .into(),
+                file: Some("t.kif".into()),
+                line: Some(3),
+            }
+        );
+        let fact = sources.iter().find(|v| v.kif.starts_with("(subclass"));
+        assert_eq!(fact.and_then(|v| v.line), Some(1));
+    }
+
+    #[test]
+    fn root_sentence_sources_of_an_empty_kb() {
+        assert!(session_with("").root_sentence_sources().is_empty());
     }
 
     #[test]

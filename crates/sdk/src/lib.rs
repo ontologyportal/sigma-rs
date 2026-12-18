@@ -119,7 +119,8 @@ pub use session::findings::{
 pub use session::views::{
     man_kind_from_str, DiagnosticView, DocLangView, DocView, DomainView, EdgeView,
     HigherOrderCategoryView, KbStatsView, KifTermView, LangView, ManPageDetail, ManPageRefView,
-    RankComponentView, ScratchValidationView, SearchHitView, SortView, TaxonomyView, TestCaseView,
+    RankComponentView, ScratchValidationView, SearchHitView, SentenceSourceView, SortView,
+    TaxonomyView, TestCaseView,
 };
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]
 pub use session::views::{

@@ -147,6 +147,14 @@ impl Session {
         to_js(&session_guard.root_sentences_view())
     }
 
+    /// The source text and position of each root sentence --
+    /// `{kif, file, line}` -- in the same order as `rootSentences`.
+    #[wasm_bindgen(js_name = rootSentenceSources)]
+    pub fn root_sentence_sources(&self) -> Result<JsValue, JsValue> {
+        let session_guard = self.session.read().expect("kb lock not poisoned");
+        to_js(&session_guard.root_sentence_sources())
+    }
+
     /// The kinds of `symbol` as `manpage` lists them (`class`, `function`,
     /// `predicate`, ...), without the man page's reference scan.
     #[wasm_bindgen(js_name = symbolKinds)]
