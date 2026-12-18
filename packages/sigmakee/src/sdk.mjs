@@ -648,6 +648,23 @@ export class Session {
     return this.#kb.taxonomy(symbol);
   }
 
+  /** Every root sentence of every loaded file, once each, as a
+   *  {@link KifTerm} tree. */
+  rootSentences() {
+    return this.#kb.rootSentences();
+  }
+
+  /** The kinds of `symbol` as `manpage` lists them, without its reference
+   *  scan; empty when the symbol is unknown. */
+  symbolKinds(symbol) {
+    return this.#kb.symbolKinds(symbol);
+  }
+
+  /** `true` when `ancestor` is somewhere in `symbol`'s taxonomy. */
+  hasAncestor(symbol, ancestor) {
+    return this.#kb.hasAncestor(symbol, ancestor);
+  }
+
   /** `NaturalLanguage` instances as `[{symbol, label}]`, for the UI selector. */
   naturalLanguages() {
     return this.#kb.naturalLanguages();

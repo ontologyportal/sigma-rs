@@ -138,6 +138,30 @@ impl Session {
         to_js(&session_guard.taxonomy_view(symbol))
     }
 
+    /// Every root sentence of every loaded file, once each, as a term tree:
+    /// each term is `{Sym}`, `{Var: {name, index, row}}`, `{Str}`, `{Num}`,
+    /// `{Op}` or `{List: [...]}`.
+    #[wasm_bindgen(js_name = rootSentences)]
+    pub fn root_sentences(&self) -> Result<JsValue, JsValue> {
+        let session_guard = self.session.read().expect("kb lock not poisoned");
+        to_js(&session_guard.root_sentences_view())
+    }
+
+    /// The kinds of `symbol` as `manpage` lists them (`class`, `function`,
+    /// `predicate`, ...), without the man page's reference scan.
+    #[wasm_bindgen(js_name = symbolKinds)]
+    pub fn symbol_kinds(&self, symbol: &str) -> Vec<String> {
+        let session_guard = self.session.read().expect("kb lock not poisoned");
+        session_guard.symbol_kinds(symbol)
+    }
+
+    /// `true` when `ancestor` is somewhere in `symbol`'s taxonomy.
+    #[wasm_bindgen(js_name = hasAncestor)]
+    pub fn has_ancestor(&self, symbol: &str, ancestor: &str) -> bool {
+        let session_guard = self.session.read().expect("kb lock not poisoned");
+        session_guard.has_ancestor(symbol, ancestor)
+    }
+
     /// The `(instance ? NaturalLanguage)` symbols with renderable content,
     /// each labeled from its `termFormat` (falling back to the bare symbol
     /// name). Sorted by label; a lone `EnglishLanguage` placeholder when the
