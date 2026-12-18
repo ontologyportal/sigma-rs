@@ -14,14 +14,13 @@
 // do not rename or add `rename_all` attributes.
 
 use sigmakee_rs_core::{
-    Diagnostic, KnowledgeBase, ManKind, ManPage, SearchHit, TopLayer, DEFAULT_LANGUAGE,
-    NATURAL_LANGUAGE_CLASS,
+    Diagnostic, Element, KnowledgeBase, Literal, ManKind, ManPage, SearchHit, SentenceId, TopLayer,
+    DEFAULT_LANGUAGE, NATURAL_LANGUAGE_CLASS,
 };
 
 #[cfg(any(feature = "external-prover", feature = "native-prover"))]
 use sigmakee_rs_core::{
-    AstKif as _, ConvertedStmt, EmitResult, Emitter, KifProofStep, ProverStatus, SentenceId, Span,
-    TptpLang,
+    AstKif as _, ConvertedStmt, EmitResult, Emitter, KifProofStep, ProverStatus, Span, TptpLang,
 };
 
 use super::Session;
@@ -774,6 +773,57 @@ pub struct ManPageDetail {
 pub struct TaxonomyView {
     pub parents: Vec<EdgeView>,
     pub children: Vec<EdgeView>,
+}
+
+// -- Sentence trees ------------------------------------------------------------
+
+/// One term of a root sentence as a plain tree (see
+/// [`Session::root_sentences_view`]): the structure a consumer outside Rust
+/// needs to pattern-match KIF without parsing it again.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub enum KifTermView {
+    /// A ground symbol.
+    Sym(String),
+    /// A variable, named without its `?` (or, when `row`, `@`).  `index` is its
+    /// ordinal among the distinct scoped variables of the root sentence, so
+    /// two occurrences denote the same variable exactly when their indices
+    /// match.
+    Var { name: String, index: u32, row: bool },
+    /// A string literal, surrounding quotes included.
+    Str(String),
+    /// A numeric literal as written.
+    Num(String),
+    /// A logical operator keyword (`and`, `=>`, `exists`, ...).
+    Op(String),
+    /// A parenthesized sentence or quantifier variable list.
+    List(Vec<KifTermView>),
+}
+
+fn kif_term_list<L: TopLayer>(kb: &KnowledgeBase<L>, sid: SentenceId) -> Option<KifTermView> {
+    let s = kb.sentence(sid)?;
+    Some(KifTermView::List(
+        s.elements.iter().map(|e| kif_term(kb, e)).collect(),
+    ))
+}
+
+fn kif_term<L: TopLayer>(kb: &KnowledgeBase<L>, el: &Element) -> KifTermView {
+    match el {
+        Element::Symbol(s) => KifTermView::Sym(s.0.as_str().to_string()),
+        Element::Variable {
+            name,
+            is_row,
+            var_index,
+            ..
+        } => KifTermView::Var {
+            name: name.clone(),
+            index: *var_index,
+            row: *is_row,
+        },
+        Element::Literal(Literal::Str(s)) => KifTermView::Str(s.clone()),
+        Element::Literal(Literal::Number(n)) => KifTermView::Num(n.clone()),
+        Element::Sub(sid) => kif_term_list(kb, *sid).unwrap_or(KifTermView::List(Vec::new())),
+        Element::Op(op) => KifTermView::Op(op.name().to_string()),
+    }
 }
 
 /// One `NaturalLanguage` instance with its display label (the English
@@ -1600,6 +1650,41 @@ impl<L: TopLayer> Session<L> {
         }
     }
 
+    /// Every root sentence of every loaded file, once each and in
+    /// sentence-id order, as [`KifTermView`] trees.
+    pub fn root_sentences_view(&self) -> Vec<KifTermView> {
+        let kb = &self.kb;
+        let mut sids: Vec<SentenceId> = kb
+            .iter_files()
+            .iter()
+            .flat_map(|f| kb.file_roots(f))
+            .collect();
+        sids.sort_unstable();
+        sids.dedup();
+        sids.into_iter()
+            .filter_map(|sid| kif_term_list(kb, sid))
+            .collect()
+    }
+
+    /// The kinds of `symbol` as [`ManPageDetail::kinds`] lists them, without
+    /// building the man page; empty when the symbol is unknown.
+    pub fn symbol_kinds(&self, symbol: &str) -> Vec<String> {
+        self.kb.symbol_id(symbol).map_or_else(Vec::new, |id| {
+            self.kb
+                .kinds_of(id)
+                .into_iter()
+                .map(|k| k.as_str().to_string())
+                .collect()
+        })
+    }
+
+    /// `true` when `ancestor` is somewhere in `symbol`'s taxonomy.
+    pub fn has_ancestor(&self, symbol: &str, ancestor: &str) -> bool {
+        self.kb
+            .symbol_id(symbol)
+            .is_some_and(|id| self.kb.has_ancestor(id, ancestor))
+    }
+
     /// Full-text / symbol search projected to boundary-safe hits.
     ///
     /// `opts.lexicon` is always overridden with this session's own
@@ -2085,6 +2170,85 @@ mod tests {
             reader: Box::new(std::io::Cursor::new(Vec::from(kif))),
         });
         s
+    }
+
+    #[test]
+    fn root_sentences_are_term_trees() {
+        let s = session_with(
+            "(subclass Animal Entity)
+             (documentation Animal EnglishLanguage \"A living &%Object.\")
+             (domain part 1 Object)
+             (=> (instance ?X Animal) (exists (?X) (part ?X ?X)))",
+        );
+        let roots = s.root_sentences_view();
+        let sym = |n: &str| KifTermView::Sym(n.into());
+        let list = |items: Vec<KifTermView>| KifTermView::List(items);
+        assert_eq!(roots.len(), 4);
+        assert!(roots.contains(&list(vec![sym("subclass"), sym("Animal"), sym("Entity")])));
+        assert!(roots.contains(&list(vec![
+            sym("documentation"),
+            sym("Animal"),
+            sym("EnglishLanguage"),
+            KifTermView::Str("\"A living &%Object.\"".into()),
+        ])));
+        assert!(roots.contains(&list(vec![
+            sym("domain"),
+            sym("part"),
+            KifTermView::Num("1".into()),
+            sym("Object"),
+        ])));
+
+        let rule = roots
+            .iter()
+            .find(|t| matches!(t, KifTermView::List(e) if e[0] == KifTermView::Op("=>".into())))
+            .expect("the rule is a root");
+        let KifTermView::List(rule) = rule else {
+            unreachable!()
+        };
+        let var = |t: &KifTermView| match t {
+            KifTermView::Var { name, index, row } => {
+                assert_eq!((name.as_str(), *row), ("X", false));
+                *index
+            }
+            other => panic!("not a variable: {other:?}"),
+        };
+        let KifTermView::List(ante) = &rule[1] else {
+            panic!("antecedent is not a list")
+        };
+        let KifTermView::List(cons) = &rule[2] else {
+            panic!("consequent is not a list")
+        };
+        assert_eq!(cons[0], KifTermView::Op("exists".into()));
+        let KifTermView::List(body) = &cons[2] else {
+            panic!("exists body is not a list")
+        };
+        // The quantifier rebinds ?X, so the two scopes get distinct indices.
+        assert_ne!(var(&ante[1]), var(&body[1]));
+        assert_eq!(var(&body[1]), var(&body[2]));
+    }
+
+    #[test]
+    fn root_sentences_of_an_empty_kb() {
+        assert!(session_with("").root_sentences_view().is_empty());
+    }
+
+    #[test]
+    fn symbol_kinds_and_ancestors() {
+        let s = session_with(
+            "(subclass Relation Entity)
+             (subclass BinaryRelation Relation)
+             (subclass Predicate Relation)
+             (subclass BinaryPredicate BinaryRelation)
+             (subclass BinaryPredicate Predicate)
+             (instance part BinaryPredicate)
+             (subclass Animal Entity)",
+        );
+        assert_eq!(s.symbol_kinds("Animal"), vec!["class"]);
+        assert!(s.symbol_kinds("part").contains(&"predicate".to_string()));
+        assert!(s.symbol_kinds("NoSuchTerm").is_empty());
+        assert!(s.has_ancestor("part", "BinaryRelation"));
+        assert!(!s.has_ancestor("Animal", "Relation"));
+        assert!(!s.has_ancestor("NoSuchTerm", "Entity"));
     }
 
     #[cfg(any(feature = "external-prover", feature = "native-prover"))]

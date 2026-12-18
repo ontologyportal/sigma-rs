@@ -689,6 +689,18 @@ export interface ManPage {
   references: ManPageRef[];
 }
 
+/** One term of a root sentence (see {@link Session.rootSentences}).  A
+ *  variable is named without its `?` (or, when `row`, `@`); two occurrences
+ *  are the same variable exactly when their `index` matches.  `Str` keeps
+ *  the literal's surrounding quotes. */
+export type KifTerm =
+  | { Sym: string }
+  | { Var: { name: string; index: number; row: boolean } }
+  | { Str: string }
+  | { Num: string }
+  | { Op: string }
+  | { List: KifTerm[] };
+
 /** Summary counts describing the loaded KB, as `Session.kb.stats()` returns
  *  them (the raw binding is wasm-bindgen generated, so it is typed `any`
  *  there). `documented`/`labeled` divide by `symbols` for a coverage
@@ -856,6 +868,13 @@ export class Session {
     parents: Array<{ relation: string; parent: string }>;
     children: Array<{ relation: string; parent: string }>;
   };
+  /** Every root sentence of every loaded file, once each. */
+  rootSentences(): KifTerm[];
+  /** The kinds of `symbol` as {@link ManPage.kinds} lists them, without the
+   *  man page's reference scan; empty when the symbol is unknown. */
+  symbolKinds(symbol: string): ManKind[];
+  /** `true` when `ancestor` is somewhere in `symbol`'s taxonomy. */
+  hasAncestor(symbol: string, ancestor: string): boolean;
   /** `NaturalLanguage` instances as `{symbol, label}`, for the UI selector. */
   naturalLanguages(): Array<{ symbol: string; label: string }>;
   /** Natural-language paraphrase of a single KIF formula in `language`.

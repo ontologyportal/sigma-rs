@@ -158,7 +158,7 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
     /// Taxonomic categories a symbol belongs to, most-specific first with
     /// redundant labels suppressed (a predicate also passes `is_relation`, so
     /// only `Predicate` is reported).
-    pub(crate) fn kinds_of(&self, sym: SymbolId) -> Vec<ManKind> {
+    pub fn kinds_of(&self, sym: SymbolId) -> Vec<ManKind> {
         let mut kinds = Vec::new();
         if self.is_class(sym) {
             kinds.push(ManKind::Class);
