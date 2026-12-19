@@ -262,13 +262,13 @@ pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: boo
 /// Whether a Vampire transcript is the input error Vampire 5.1 and later
 /// give for `--output_axiom_names`, an option they dropped because they
 /// always keep input names in proofs.
-#[cfg(feature = "external-prover")]
+#[cfg(all(feature = "external-prover", feature = "ask"))]
 pub(crate) fn rejects_axiom_names_flag(transcript: &str) -> bool {
     transcript.contains("output_axiom_names is not a valid option")
 }
 
 /// `args` without `--output_axiom_names` and its value.
-#[cfg(feature = "external-prover")]
+#[cfg(all(feature = "external-prover", feature = "ask"))]
 pub(crate) fn without_axiom_names_flag(args: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut args = args.into_iter();
@@ -566,10 +566,9 @@ fof(f2,axiom,(
 
 #[cfg(all(test, feature = "external-prover"))]
 mod args_tests {
-    use super::{
-        rejects_axiom_names_flag, vampire_cli_args, vampire_cli_args_with_portfolio,
-        without_axiom_names_flag,
-    };
+    #[cfg(feature = "ask")]
+    use super::{rejects_axiom_names_flag, without_axiom_names_flag};
+    use super::{vampire_cli_args, vampire_cli_args_with_portfolio};
 
     #[test]
     fn portfolio_args_select_casc_schedule() {
@@ -644,6 +643,7 @@ mod args_tests {
     }
 
     #[test]
+    #[cfg(feature = "ask")]
     fn axiom_names_flag_rejection_detected() {
         assert!(rejects_axiom_names_flag(
             "User error: output_axiom_names is not a valid option\n"
@@ -655,6 +655,7 @@ mod args_tests {
     }
 
     #[test]
+    #[cfg(feature = "ask")]
     fn axiom_names_flag_removed_with_its_value() {
         let args = without_axiom_names_flag(vampire_cli_args_with_portfolio("60", true));
         assert!(!args.iter().any(|a| a == "--output_axiom_names"));
@@ -668,6 +669,7 @@ mod args_tests {
     }
 
     #[test]
+    #[cfg(feature = "ask")]
     fn axiom_names_flag_removal_keeps_other_args() {
         let args: Vec<String> = ["-t", "5"].iter().map(|s| s.to_string()).collect();
         assert_eq!(without_axiom_names_flag(args.clone()), args);
