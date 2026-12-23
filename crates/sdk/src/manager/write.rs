@@ -87,6 +87,9 @@ fn write_preferences(w: &mut W, m: &KBManager) {
     if let Some(rn) = m.real_numbers {
         pref(w, REAL_NUMBERS, yn(rn));
     }
+    if m.thf_arith {
+        pref(w, THF_ARITH, yn(true));
+    }
     pref(w, SHOW_KIF, yn(m.show_kif));
     pref(w, SUMOKBNAME, &m.sumokbname);
     pref(w, SYSTEMS_DIR, &m.systems_dir.display().to_string());

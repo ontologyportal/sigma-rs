@@ -83,6 +83,9 @@ impl<'a> LowerCx<'a> {
             HoSort::I => SysSort::default_sort(),
             HoSort::O => SysSort::bool_sort(),
             HoSort::W => SysSort::new(crate::trans::ir::WORLD_SORT),
+            HoSort::Int => SysSort::int(),
+            HoSort::Rat => SysSort::rational(),
+            HoSort::Real => SysSort::real(),
             HoSort::Fn(a, b) => {
                 let fa = self.sort(a);
                 let fb = self.sort(b);
@@ -96,6 +99,12 @@ impl<'a> LowerCx<'a> {
     fn constant(&mut self, name: &str) -> Result<SysTerm, String> {
         if let Some(f) = self.consts.get(name) {
             return Ok(f.with(()));
+        }
+        if name.starts_with('$') || name.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+            return Err(format!(
+                "THF arithmetic (`{name}`) needs a Vampire with THF arithmetic: \
+                 use the subprocess backend"
+            ));
         }
         let sort = self
             .decl_sorts

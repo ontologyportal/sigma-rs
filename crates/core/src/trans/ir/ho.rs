@@ -12,7 +12,8 @@
 // 1-to-1 — each variant emits exactly one THF construct, and the emitter is
 // a plain structural fold with no rewriting.  Typing discipline is the
 // phase-1 bi-sorted scheme: `$i`, `$o`, and arrows over them (SUMO's class
-// taxonomy stays as `instance` guards, exactly like the FOF encoding).
+// taxonomy stays as `instance` guards, exactly like the FOF encoding), plus
+// `$int` / `$rat` / `$real` when THF arithmetic is on.
 
 #[cfg(feature = "external-prover")]
 #[cfg(feature = "external-prover")]
@@ -33,6 +34,12 @@ pub enum HoSort {
     /// The possible-worlds sort `w` of the modal (Kripke) encoding
     /// (`trans/lower_modal.rs`); a declared `$tType`.
     W,
+    /// `$int` (THF arithmetic, `TranslationLayer::set_thf_arith`).
+    Int,
+    /// `$rat` (THF arithmetic).
+    Rat,
+    /// `$real` (THF arithmetic).
+    Real,
     /// `σ > τ`.
     Fn(Box<HoSort>, Box<HoSort>),
 }
@@ -70,6 +77,9 @@ impl HoSort {
             HoSort::I => "$i".to_string(),
             HoSort::O => "$o".to_string(),
             HoSort::W => WORLD_SORT.to_string(),
+            HoSort::Int => "$int".to_string(),
+            HoSort::Rat => "$rat".to_string(),
+            HoSort::Real => "$real".to_string(),
             HoSort::Fn(a, b) => {
                 let left = match **a {
                     HoSort::Fn(..) => format!("({})", a.thf()),
@@ -77,6 +87,19 @@ impl HoSort {
                 };
                 format!("{} > {}", left, b.thf())
             }
+        }
+    }
+}
+
+impl From<crate::trans::Sort> for HoSort {
+    /// The THF sort of a first-order (TFF) sort: `Individual` is `$i`.
+    fn from(s: crate::trans::Sort) -> Self {
+        use crate::trans::Sort;
+        match s {
+            Sort::Individual => HoSort::I,
+            Sort::Integer => HoSort::Int,
+            Sort::Rational => HoSort::Rat,
+            Sort::Real => HoSort::Real,
         }
     }
 }
@@ -221,6 +244,19 @@ impl HoProblem {
         }
     }
 
+    /// Whether every constant in `decls` is either new to the problem or
+    /// already declared at the same sort.  A formula failing this is
+    /// ill-typed in the problem (one constant cannot have two sorts).
+    pub fn declares_consistently(&self, decls: &[ThfConst]) -> bool {
+        decls.iter().all(|d| {
+            !self.decl_names.contains(&d.name)
+                || self
+                    .decls
+                    .iter()
+                    .any(|e| e.name == d.name && e.sort == d.sort)
+        })
+    }
+
     pub fn with_axiom(&mut self, e: ThfExpr) {
         self.axioms.push(e);
     }
@@ -291,6 +327,22 @@ mod tests {
         assert_eq!(lam.thf(), "(^ [X1: $i] : (s__p @ X1))");
         let q = ThfExpr::Exists(2, HoSort::O, Box::new(ThfExpr::Var(2)));
         assert_eq!(q.thf(), "(? [X2: $o] : X2)");
+    }
+
+    #[test]
+    fn conflicting_declarations_are_detected() {
+        let mut p = HoProblem::new();
+        let c = |sort| ThfConst {
+            name: "s__p".into(),
+            sort,
+        };
+        p.declare(c(HoSort::curry(&[HoSort::I], HoSort::O)));
+        assert!(p.declares_consistently(&[c(HoSort::curry(&[HoSort::I], HoSort::O))]));
+        assert!(!p.declares_consistently(&[c(HoSort::curry(&[HoSort::I, HoSort::I], HoSort::O))]));
+        assert!(p.declares_consistently(&[ThfConst {
+            name: "s__q".into(),
+            sort: HoSort::Int,
+        }]));
     }
 
     #[test]

@@ -358,6 +358,9 @@ fn main_worker() {
         if manager.real_numbers == Some(true) {
             kb.set_reals_only(true);
         }
+        if manager.thf_arith {
+            kb.set_thf_arith(true);
+        }
         dispatch_translation(
             Session::from_kb(kb, session_name),
             manager,
@@ -437,6 +440,9 @@ fn main_worker() {
                 });
                 if reals_only {
                     session.kb().set_reals_only(true);
+                }
+                if manager.thf_arith {
+                    session.kb().set_thf_arith(true);
                 }
                 if matches!(cli.command, Cmd::Load { .. }) {
                     ingest_constituents(

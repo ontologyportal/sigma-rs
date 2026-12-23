@@ -208,7 +208,7 @@ Prove a KIF conjecture using Vampire.
 
 ```
 sumo ask [FORMULA] [-t KIF]... [--timeout SECS] [--session KEY] [--backend NAME]
-         [--lang fof|tff|thf] [--modal] [-k FILE] [--proof FORMAT] [--profile]
+         [--lang fof|tff|thf] [--modal] [--thf-arith BOOL] [-k FILE] [--proof FORMAT] [--profile]
 ```
 
 | Flag | Default | Description |
@@ -220,6 +220,7 @@ sumo ask [FORMULA] [-t KIF]... [--timeout SECS] [--session KEY] [--backend NAME]
 | `--backend NAME` | `subprocess` | Prover backend: `subprocess` (external `vampire` binary) or `embedded` (in-process, requires the `integrated-prover` build feature) |
 | `--lang fof\|tff\|thf` | `fof` | TPTP language variant |
 | `--modal` | off | Possible-worlds (Kripke) THF for modal operators; implies `--lang thf`. See [Modal translation](#modal-possible-worlds-translation) |
+| `--thf-arith BOOL` | `false` | THF arithmetic: numbers and numeric positions typed `$int`/`$rat`/`$real` in THF and modal problems. Needs a prover with THF arithmetic. See [THF arithmetic](#thf-arithmetic) |
 | `-k` / `--keep FILE` | — | Write the generated TPTP to `FILE` instead of piping it directly to Vampire (for debugging) |
 | `--proof FORMAT` | — | Print proof steps when Vampire finds one. `FORMAT` is `tptp`, `kif`, or a SUMO language tag (e.g. `EnglishLanguage`) — see below |
 | `--profile` | — | Print a timing breakdown of the major pipeline phases |
@@ -259,7 +260,7 @@ any `-f` / `-d` / inline `FORMULA` is treated as a session assertion.
 Run KIF test files (`*.kif.tq` format).
 
 ```
-sumo test PATH... [-k FILE] [--backend NAME] [--vampire-portfolio] [--lang fof|tff|thf] [--modal]
+sumo test PATH... [-k FILE] [--backend NAME] [--vampire-portfolio] [--lang fof|tff|thf] [--modal] [--thf-arith BOOL]
           [--timeout SECS] [--profile] [-f FILE]... [-d DIR]... [--db DIR]
 ```
 
@@ -272,9 +273,35 @@ Test files are KIF-like but may contain special directives: `(note "…")`, `(ti
 | `--backend NAME` | `subprocess` | Prover backend: `subprocess` or `embedded` |
 | `--lang fof\|tff\|thf` | `fof` | TPTP language variant; a test's `(minLang thf)` raises it |
 | `--modal` | off | Possible-worlds (Kripke) THF for modal operators; implies `--lang thf`. A test's `(holUseModals true)` turns it on for that test |
+| `--thf-arith BOOL` | `false` | THF arithmetic for every THF and modal problem of the run (see [THF arithmetic](#thf-arithmetic)) |
 | `--timeout SECS` | — | Override the per-test timeout, superseding any `(time N)` directive inside the test file |
 | `--vampire-portfolio` | off | Use Vampire's CASC portfolio with the `subprocess` backend (`--mode portfolio --schedule casc`). Portfolio strategies may reapply SInE selection. |
 | `--profile` | — | Print a timing breakdown of the major pipeline phases |
+
+### THF arithmetic
+
+Plain THF hides numbers as opaque `$i` constants (`n__2025`), as FOF does,
+because most higher-order provers have no THF arithmetic.  `--thf-arith true`
+(config.xml `thfArith`) types THF and modal problems the way TFF types
+first-order ones, using the same sort inference:
+
+- numbers are `$int` / `$rat` / `$real` numerals, and a variable gets the
+  numeric sort its formula classifies it at (instance guards, domain
+  positions, defining equalities);
+- a relation or function used with numeric arguments is a sort-suffixed
+  variant, as in TFF: `(YearFn 2025)` is `(s__YearFn__1InFn @ 2025)` with
+  `s__YearFn__1InFn : $int > $i`, so time points stay `$i` and `holdsDuring`
+  is unchanged;
+- `AdditionFn`, `lessThan` and the other SUMO arithmetic symbols with
+  all-numeric arguments are the interpreted THF symbols (`$sum`, `$less`,
+  ...), and a narrower argument is widened with `$to_real` / `$to_rat`;
+- an equality between a numeric and a non-numeric term cannot be typed, and
+  its sentence is left out (logged at debug level).
+
+In the modal translation the interpreted symbols are rigid, like the
+calendar functions: `(knows A (lessThan 3 4))` holds without any premise
+about A.  The setting applies to the whole run; it needs a prover with THF
+arithmetic (the `embedded` backend reports the problem as unsupported).
 
 ### Modal (possible-worlds) translation
 
@@ -293,7 +320,8 @@ modals as plain THF, with a warning:
   `(s__accreln2 @ s__knows__m @ A @ W @ V)`"; `(modalAttribute F M)` uses
   `s__accreln1 @ M`, and `(confersNorm A N F)` uses `s__accreln3`;
 - every other relation and function gets the world as a last argument,
-  except rigid ones (taxonomy, arithmetic, calendar functions);
+  except rigid ones (taxonomy, arithmetic, calendar functions, and with
+  `--thf-arith` the interpreted TPTP symbols such as `$sum` and `$less`);
 - KB axioms and a test's rules (sentences with free variables) hold in
   every world; a test's facts (ground or existential sentences) hold at the
   actual world `s__CW`, where the conjecture is evaluated;

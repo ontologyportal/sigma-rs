@@ -110,6 +110,11 @@ pub struct KBManager {
     /// (ON for the E backend under TFF — works around E 3.2.5's
     /// `$to_real`-in-equality type-checker bug — OFF otherwise).
     pub real_numbers: Option<bool>,
+    /// THF arithmetic: the THF translation emits `$int` / `$rat` / `$real`
+    /// numerals, numeric argument sorts and the interpreted arithmetic
+    /// symbols instead of opaque `n__42 : $i` constants.  Needs a prover with
+    /// THF arithmetic.
+    pub thf_arith: bool,
     /// The path to the vampire binary
     pub vampire: PathBuf,
     /// Whether to automatically load and enable WordNet synonym expansion
@@ -167,6 +172,7 @@ impl Default for KBManager {
             tptp: false,
             tptp_lang: "auto".into(),
             real_numbers: None,
+            thf_arith: false,
             vampire: PathBuf::new(),
             load_lexicons: true,
             lexicon: LexiconConfig::default(),
@@ -570,6 +576,9 @@ impl KBManager {
         }
         if let Some(v) = get(REAL_NUMBERS) {
             m.real_numbers = Some(parse_bool(v));
+        }
+        if let Some(v) = get(THF_ARITH) {
+            m.thf_arith = parse_bool(v);
         }
         if let Some(v) = get(SHOW_KIF) {
             m.show_kif = parse_bool(v);
@@ -1146,6 +1155,7 @@ pub(crate) mod pref_keys {
     pub const SHOW_KIF: &str = "showKif";
     pub const SUMOKBNAME: &str = "sumokbname";
     pub const SYSTEMS_DIR: &str = "systemsDir";
+    pub const THF_ARITH: &str = "thfArith";
     pub const THOROUGHNESS: &str = "thoroughness";
     pub const TPTP: &str = "TPTP";
     pub const TPTP_LANG: &str = "tptpLang";
@@ -1180,6 +1190,7 @@ pub(crate) mod pref_keys {
         SHOW_KIF,
         SUMOKBNAME,
         SYSTEMS_DIR,
+        THF_ARITH,
         THOROUGHNESS,
         TPTP,
         TPTP_LANG,
@@ -1744,6 +1755,16 @@ mod tests {
             m.real_numbers = value;
             let reparsed = KBManager::parse_config_xml_lenient(&m.to_config_xml()).unwrap();
             assert_eq!(reparsed.real_numbers, value, "real_numbers = {value:?}");
+        }
+    }
+
+    #[test]
+    fn thf_arith_round_trips() {
+        for value in [true, false] {
+            let mut m = KBManager::parse_config_xml_lenient(SAMPLE).unwrap();
+            m.thf_arith = value;
+            let reparsed = KBManager::parse_config_xml_lenient(&m.to_config_xml()).unwrap();
+            assert_eq!(reparsed.thf_arith, value, "thf_arith = {value}");
         }
     }
 

@@ -91,6 +91,8 @@ use crate::trans::ir::HoProblem;
 #[cfg(feature = "external-prover")]
 use crate::trans::ir::WORLD_SORT;
 use crate::trans::ir::{HoSort, ThfConst, ThfExpr};
+#[cfg(feature = "external-prover")]
+use crate::trans::lower_thf::hypotheses_first;
 use crate::trans::lower_thf::{ThfCached, ThfDrop, ThfEntry};
 use crate::trans::modal::{
     access_atom, accessibility, base_constant, guard_atom, holds_guard, neighborhood_atom,
@@ -610,13 +612,31 @@ impl TranslationLayer {
         problem.declare_type(WORLD_SORT);
         let mut sid_map: Vec<SentenceId> = Vec::new();
         let mut dropped = 0usize;
-        for &sid in &sids {
+        // The conjecture's declarations, then the hypotheses', take precedence:
+        // an axiom declaring one of their constants at another sort is dropped.
+        let conj = self
+            .lower_conjecture_thf(conjecture, query_scope)
+            .map(|cf| modalize(&cf, World::Conjecture));
+        if let Some(Ok(m)) = &conj {
+            for d in &m.decls {
+                problem.declare(d.clone());
+            }
+        }
+        for &sid in &hypotheses_first(&sids, seed_sids) {
             let entry = if hypotheses.contains(&sid) && self.root_vars(sid).1.is_empty() {
                 self.lower_fact_modal(sid)
             } else {
                 self.formula_modal(sid)
             };
             match entry {
+                ThfEntry::Formula(cf) if !problem.declares_consistently(&cf.decls) => {
+                    dropped += 1;
+                    crate::log!(
+                        Debug,
+                        "sigmakee_rs_core::trans",
+                        format!("modal thf: dropped sid {sid}: conflicting declaration")
+                    );
+                }
                 ThfEntry::Formula(cf) => {
                     for d in cf.decls {
                         problem.declare(d);
@@ -645,8 +665,8 @@ impl TranslationLayer {
             );
         }
 
-        if let Some(cf) = self.lower_conjecture_thf(conjecture, query_scope) {
-            match modalize(&cf, World::Conjecture) {
+        if let Some(m) = conj {
+            match m {
                 Ok(m) => {
                     for d in m.decls {
                         problem.declare(d);
@@ -747,6 +767,29 @@ mod tests {
 
     fn count(text: &str, pat: &str) -> usize {
         text.matches(pat).count()
+    }
+
+    #[test]
+    fn arithmetic_is_rigid() {
+        let t = make_trans("(holdsDuring (YearFn 2025) (knows John (lessThan 3 4)))");
+        t.set_thf_arith(true);
+        let c = modal_of(&t, "John");
+        let text = c.expr.thf();
+        // The comparison means the same in every world: no world argument,
+        // so knowing it needs no epistemic premise.
+        assert!(text.contains("($less @ 3 @ 4)"), "{text}");
+        assert!(!text.contains("($less @ 3 @ 4 @"), "{text}");
+        assert!(
+            text.contains("s__accreln2 @ s__holdsDuring__m @ (s__YearFn__1InFn @ 2025)"),
+            "{text}"
+        );
+        let sorts: HashMap<_, _> = c
+            .decls
+            .iter()
+            .map(|d| (d.name.as_str(), d.sort.thf()))
+            .collect();
+        assert_eq!(sorts["s__YearFn__1InFn"], "$int > $i");
+        assert!(!sorts.contains_key("$less"), "{sorts:?}");
     }
 
     #[test]
