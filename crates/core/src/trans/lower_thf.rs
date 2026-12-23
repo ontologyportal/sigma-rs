@@ -257,9 +257,11 @@ impl TranslationLayer {
                     // Variables sitting directly in connective/body positions
                     // are formulas.  (Quantifier var-lists are element 1 of
                     // ForAll/Exists and contain Variables at `$i`-binder
-                    // positions — skip them.)
+                    // positions - skip them.  The arguments of `equal` are
+                    // terms.)
                     let body_args: &[Element] = match op {
                         OpKind::ForAll | OpKind::Exists => &sentence.elements[2..],
+                        OpKind::Equal => &[],
                         _ => &sentence.elements[1..],
                     };
                     for el in body_args {

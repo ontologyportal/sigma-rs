@@ -1161,6 +1161,48 @@ cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
         );
     }
 
+    /// The arguments of `equal` are terms: a variable equated with a term
+    /// stays `$i`, so a rule that also uses it as an individual is kept.
+    #[test]
+    fn thf_keeps_rules_that_equate_a_variable_with_a_term() {
+        for consequent in [
+            "(equal ?NUM (CountFn ?ORG))",
+            "(equal (CountFn ?ORG) ?NUM)",
+            "(exists (?M) (equal ?NUM (CountFn ?M)))",
+        ] {
+            let runner = Arc::new(Canned {
+                transcript: "% SZS status GaveUp for input\n",
+                seen: Mutex::new(Vec::new()),
+            });
+            let mut kb = kb_with(runner.clone());
+            let r = kb.reload_kif(
+                &format!(
+                    "(subclass UnaryFunction Function)\n(instance CountFn UnaryFunction)\n\
+                     (subclass BinaryPredicate Predicate)\n(subclass Predicate Relation)\n\
+                     (instance memberCount BinaryPredicate)\n\
+                     (=> (memberCount ?ORG ?NUM) {consequent})\n(memberCount Pack Twelve)\n"
+                ),
+                &std::path::PathBuf::from("count.kif"),
+                "count.kif",
+            );
+            assert!(r.ok, "load failed: {:?}", r.diagnostics);
+            kb.make_session_axiomatic("count.kif").expect("promote");
+            let opts = ExternalOpts {
+                mode: crate::TptpLang::Thf,
+                ..ExternalOpts::default()
+            };
+            kb.ask(query("(equal Twelve (CountFn Pack))"), &opts);
+            let seen = runner.seen.lock().unwrap();
+            let tptp = &seen[0];
+            assert!(
+                tptp.lines().any(|l| l.contains("(s__memberCount @ X")
+                    && l.contains("s__CountFn @ X")
+                    && l.contains(" = ")),
+                "{consequent}: the rule was dropped from the THF problem:\n{tptp}"
+            );
+        }
+    }
+
     /// A runner that consumes the structured problem, recording which
     /// representation the driver handed it.
     struct Structured(Mutex<Vec<&'static str>>);
