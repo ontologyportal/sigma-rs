@@ -1203,6 +1203,44 @@ cnf(model,axiom,s__instance(s__Rex,s__Dog)).\n\
         }
     }
 
+    /// A KappaFn body that captures a formula variable lifts to a `kdef_N`
+    /// predicate whose argument for that variable is `$o`, not `$i`.
+    #[test]
+    fn thf_kappa_lifting_types_captured_formula_variables() {
+        let runner = Arc::new(Canned {
+            transcript: "% SZS status GaveUp for input\n",
+            seen: Mutex::new(Vec::new()),
+        });
+        let mut kb = kb_with(runner.clone());
+        let r = kb.reload_kif(
+            "(=> (equal (KappaFn ?V ?F) ?X) (instance ?X Entity))\n",
+            &std::path::PathBuf::from("kappa.kif"),
+            "kappa.kif",
+        );
+        assert!(r.ok, "load failed: {:?}", r.diagnostics);
+        kb.make_session_axiomatic("kappa.kif").expect("promote");
+        let opts = ExternalOpts {
+            mode: crate::TptpLang::Thf,
+            ..ExternalOpts::default()
+        };
+        kb.ask(query("(instance Rex Entity)"), &opts);
+        let seen = runner.seen.lock().unwrap();
+        let tptp = &seen[0];
+        let decl = tptp
+            .lines()
+            .find(|l| l.contains(", type, kdef_"))
+            .unwrap_or_else(|| panic!("no lifted KappaFn predicate:\n{tptp}"));
+        assert!(
+            decl.contains("$o > $i > $o"),
+            "the captured formula variable must be typed $o: {decl}"
+        );
+        assert!(
+            tptp.lines()
+                .any(|l| l.contains("kdef_") && l.contains("<=>") && l.contains(": $o")),
+            "the definition must quantify the captured variable at $o:\n{tptp}"
+        );
+    }
+
     /// A runner that consumes the structured problem, recording which
     /// representation the driver handed it.
     struct Structured(Mutex<Vec<&'static str>>);
