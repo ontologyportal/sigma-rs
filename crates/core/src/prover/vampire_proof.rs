@@ -251,6 +251,11 @@ pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: boo
         // and alpha-renaming).
         "--output_axiom_names".into(),
         "on".into(),
+        // Report the conjecture's witnesses on a `% SZS answers Tuple` line,
+        // the source of `ProverResult::bindings`.  Inert for ground
+        // conjectures and conjecture-free (consistency) runs.
+        "--question_answering".into(),
+        "plain".into(),
     ];
     if portfolio {
         args.extend(["--schedule".into(), "casc".into()]);
@@ -323,7 +328,7 @@ pub fn result_from_transcript(
     let bindings = if matches!(mode, ProverMode::Prove) && status_word == Some("Theorem") {
         let mut proc = TptpProofProcessor::new();
         proc.load_proof(&parsed_steps);
-        proc.extract_answers()
+        proc.extract_answers_from_transcript(&combined)
     } else {
         Vec::new()
     };
@@ -627,5 +632,19 @@ mod args_tests {
             .position(|a| a == "--output_axiom_names")
             .expect("--output_axiom_names flag must be present");
         assert_eq!(args[idx + 1], "on");
+    }
+
+    #[test]
+    fn args_enable_plain_question_answering() {
+        for args in [
+            vampire_cli_args("60"),
+            vampire_cli_args_with_portfolio("60", true),
+        ] {
+            assert!(
+                args.windows(2)
+                    .any(|a| a == ["--question_answering", "plain"]),
+                "answer bindings come from the SZS answers line: {args:?}"
+            );
+        }
     }
 }
