@@ -280,19 +280,13 @@ impl TestCase {
                 }
             }
             "category" => self.categories.extend(m.args.iter().map(directive_text)),
-            "answer" if let Some(AstNode::Symbol { name, .. }) = m.args.first() => {
-                match name.to_lowercase().as_str() {
+            "answer" if let Some(first) = m.args.first() => {
+                match directive_text(first).to_lowercase().as_str() {
                     "yes" => self.expected_proof = Some(true),
                     "no" => self.expected_proof = Some(false),
                     _ => {
                         self.expected_proof = Some(true);
-                        let mut answers = vec![name.clone()];
-                        for el in &m.args[1..] {
-                            if let AstNode::Symbol { name, .. } = el {
-                                answers.push(name.clone());
-                            }
-                        }
-                        self.expected_answer = Some(answers);
+                        self.expected_answer = Some(m.args.iter().map(directive_text).collect());
                     }
                 }
             }
@@ -526,6 +520,31 @@ mod tests {
         let q = tc.query.expect("query");
         assert!(matches!(q.role(), Some(Role::Conjecture)));
         assert_eq!(q.formula().to_string(), "(instance x B)");
+    }
+
+    #[test]
+    fn answer_values_keep_symbols_and_numbers() {
+        let cases = [
+            (
+                "(answer JohnsCarry JohnsFlower)",
+                vec!["JohnsCarry", "JohnsFlower"],
+            ),
+            ("(answer 1550)", vec!["1550"]),
+            ("(answer 0.0453515)", vec!["0.0453515"]),
+        ];
+        for (directive, expected) in cases {
+            let tc =
+                parse_test_content(&format!("{directive} (query (p ?X))"), "T.kif.tq").unwrap();
+            assert_eq!(tc.expected_proof, Some(true), "{directive}");
+            assert_eq!(
+                tc.expected_answer,
+                Some(expected.into_iter().map(String::from).collect()),
+                "{directive}"
+            );
+        }
+        let tc = parse_test_content("(answer no) (query (p a))", "T.kif.tq").unwrap();
+        assert_eq!(tc.expected_proof, Some(false));
+        assert_eq!(tc.expected_answer, None);
     }
 
     // Role-aware partition (the TPTP path): `hypothesis` → support, `axiom`

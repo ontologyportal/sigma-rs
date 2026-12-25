@@ -95,7 +95,7 @@ pub fn result_from_transcript(
     let bindings = if matches!(mode, ProverMode::Prove) && combined.contains("SZS status Theorem") {
         let mut proc = TptpProofProcessor::new();
         proc.load_proof(&proof_steps);
-        proc.extract_answers()
+        proc.extract_answers_from_transcript(&combined)
     } else {
         Vec::new()
     };

@@ -12,7 +12,7 @@ pub(crate) use arith::fold_arithmetic;
 pub(crate) use caf::{
     flatten_connectives, normalize_ast, push_negation_inward, split_top_level_and,
 };
-pub(crate) use literals::decode_tptp_literals;
+pub(crate) use literals::{decode_encoded_literal, decode_tptp_literals};
 pub(crate) use quantifiers::collapse_quantifiers;
 pub(crate) use quantifiers::strip_top_level_forall;
 pub(crate) use row_vars::expand_row_vars;

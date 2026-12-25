@@ -19,7 +19,9 @@ use std::collections::{HashMap, HashSet};
 use once_cell::sync::Lazy;
 use regex::Regex;
 
+use crate::parse::macros::decode_encoded_literal;
 use crate::prover::result::Binding;
+use crate::{AstNode, Span};
 
 // -- SUO-KIF-aware regexes (prover-agnostic) ----------------------------------
 
@@ -30,6 +32,11 @@ static RE_POS_HOLDS: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?:^|[^~])s__holds\(([^()]+)\)").unwrap());
 static RE_VAR: Lazy<Regex> = Lazy::new(|| Regex::new(r"^X\d+$").unwrap());
 static RE_VAR_CAP: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b(X\d+)\b").unwrap());
+/// Vampire's question-answering result line, capturing the tuple between
+/// `Tuple [` and `|_]`: `[a,b]` for a definite answer, `([a]|[b])` for a
+/// disjunctive one.
+static RE_SZS_ANSWERS: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?m)^% SZS answers Tuple \[(.*)\|_\] for ").unwrap());
 static RE_CONST: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b(s__[A-Za-z0-9_]+)\b").unwrap());
 
 // -- Parsed proof step ---------------------------------------------------------
@@ -199,6 +206,48 @@ impl TptpProofProcessor {
         // Silence the unused-field lint when binding extraction takes an early
         // return path; `conjecture_id` documents intent and is cheap to keep.
         let _ = &self.conjecture_id;
+    }
+
+    /// Bindings for the conjecture's variables, taken from the prover's `% SZS
+    /// answers Tuple` line in `transcript` when it gives one definite answer,
+    /// else from the proof graph by [`Self::extract_answers`].
+    pub(crate) fn extract_answers_from_transcript(&self, transcript: &str) -> Vec<Binding> {
+        match Self::szs_answer_tuple(transcript) {
+            Some(values) => {
+                let vars = self.negated_conjecture_variables();
+                values
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, value)| Binding {
+                        variable: vars
+                            .get(i)
+                            .map_or_else(|| format!("?Var{i}"), |v| v.replace('X', "?Var")),
+                        value: Self::unmangle_sumo(&value),
+                    })
+                    .collect()
+            }
+            None => self.extract_answers(),
+        }
+    }
+
+    /// The values of a definite `% SZS answers Tuple [[v1,v2]|_]` line.
+    /// `None` when there is no such line or the answer is disjunctive.
+    fn szs_answer_tuple(transcript: &str) -> Option<Vec<String>> {
+        let tuple = RE_SZS_ANSWERS.captures(transcript)?.get(1)?.as_str().trim();
+        let inner = tuple.strip_prefix('[')?.strip_suffix(']')?;
+        let values: Vec<String> = Self::split_top_level(inner)
+            .into_iter()
+            .map(|v| Self::unwrap_skolem(&v))
+            .collect();
+        (!values.is_empty()).then_some(values)
+    }
+
+    fn negated_conjecture_variables(&self) -> Vec<String> {
+        self.negated_conjecture_id
+            .as_ref()
+            .and_then(|id| self.nodes.get(id))
+            .map(|n| self.extract_variables_ordered(&n.formula))
+            .unwrap_or_default()
     }
 
     pub(crate) fn extract_answers(&self) -> Vec<Binding> {
@@ -490,6 +539,11 @@ impl TptpProofProcessor {
     }
 
     pub(crate) fn unmangle_sumo(term: &str) -> String {
+        if let Some(AstNode::Number { value, .. }) =
+            decode_encoded_literal(term, &Span::synthetic())
+        {
+            return value;
+        }
         let mut clean = term.to_string();
         if clean.starts_with("s__") {
             clean = clean[3..].to_string();
@@ -498,5 +552,50 @@ impl TptpProofProcessor {
             clean = clean[..clean.len() - 3].to_string();
         }
         clean
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TptpProofProcessor;
+
+    fn values(transcript: &str) -> Vec<(String, String)> {
+        TptpProofProcessor::new()
+            .extract_answers_from_transcript(transcript)
+            .into_iter()
+            .map(|b| (b.variable, b.value))
+            .collect()
+    }
+
+    #[test]
+    fn szs_answer_tuple_gives_unmangled_bindings_in_order() {
+        let t = "% SZS status Theorem for q\n\
+                 % SZS answers Tuple [[s__Brown,1550,n__neg_2_5]|_] for q\n";
+        assert_eq!(
+            values(t),
+            vec![
+                ("?Var0".to_string(), "Brown".to_string()),
+                ("?Var1".to_string(), "1550".to_string()),
+                ("?Var2".to_string(), "-2.5".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn szs_answer_tuple_keeps_nested_function_terms_whole() {
+        let t = "% SZS answers Tuple [[s__f(s__a,s__b),s__c]|_] for q\n";
+        assert_eq!(
+            values(t),
+            vec![
+                ("?Var0".to_string(), "f(s__a,s__b)".to_string()),
+                ("?Var1".to_string(), "c".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn disjunctive_or_missing_szs_answers_give_no_tuple() {
+        assert!(values("% SZS answers Tuple [([s__b]|[s__a])|_] for q\n").is_empty());
+        assert!(values("% SZS status Theorem for q\n").is_empty());
     }
 }

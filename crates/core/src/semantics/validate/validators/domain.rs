@@ -5,11 +5,11 @@ use thiserror::Error;
 
 use crate::semantics::consts::{CLASS_SYMBOL, FORMULA_SYMBOL, ROOT_SYMBOL};
 use crate::semantics::errors::semantic_error;
-use crate::semantics::types::RelationDomain;
+use crate::semantics::types::{RelationDomain, TaxRelation};
 use crate::semantics::validate::cx::Cx;
 use crate::semantics::validate::traits::SentenceValidator;
 use crate::types::RelationRange;
-use crate::{Element, SentenceId};
+use crate::{Element, SentenceId, SymbolId};
 
 /// Argument-domain mismatch. Raised by the `domain` validator and by the
 /// declaration-parsing caches.
@@ -96,7 +96,7 @@ fn arg_satisfies_domain(cx: &Cx<'_>, arg: &Element, dom: &RelationDomain) -> boo
                     if sym_name == *ROOT_SYMBOL.name() {
                         return true;
                     }
-                    if cx.is_class(sym_id) {
+                    if denotes_class(cx, sym_id) {
                         let class_id = CLASS_SYMBOL.id();
                         if class_id == *dom_id || cx.has_ancestor(class_id, *dom_id) {
                             return true;
@@ -108,9 +108,9 @@ fn arg_satisfies_domain(cx: &Cx<'_>, arg: &Element, dom: &RelationDomain) -> boo
                     if *dom_id == ROOT_SYMBOL.id() {
                         true
                     } else if *dom_id == CLASS_SYMBOL.id() {
-                        cx.is_class(sym_id)
+                        denotes_class(cx, sym_id)
                     } else {
-                        cx.is_class(sym_id) && cx.has_ancestor(sym_id, *dom_id)
+                        denotes_class(cx, sym_id) && cx.has_ancestor(sym_id, *dom_id)
                     }
                 }
                 RelationDomain::Unknown => true,
@@ -157,6 +157,19 @@ fn arg_satisfies_domain(cx: &Cx<'_>, arg: &Element, dom: &RelationDomain) -> boo
         Element::Variable { .. } | Element::Literal(_) => true,
         _ => false,
     }
+}
+
+/// Whether `sym` can stand for a class in an argument position: it is a class
+/// by [`Cx::is_class`], or it has a `subclass` parent of its own.  The second
+/// case covers symbols that are both a class and an instance of a non-`Class`
+/// `SetOrClass`, such as `(subclass Human Hominid)` with
+/// `(instance Human BiologicalSpecies)`.
+fn denotes_class(cx: &Cx<'_>, sym: SymbolId) -> bool {
+    cx.is_class(sym)
+        || cx
+            .parents(sym)
+            .iter()
+            .any(|(_, rel)| *rel == TaxRelation::Subclass)
 }
 
 #[cfg(test)]
@@ -485,6 +498,60 @@ mod test {
             codes_in(&layer, function_headed).contains(&"E006"),
             "a function-headed sentence denotes an object, not a formula, and \
              must not satisfy `(domain FooFn 1 Formula)`"
+        );
+    }
+
+    const SPECIES_FIXTURE: &str = "
+        (subclass SetOrClass Entity)
+        (subclass Class SetOrClass)
+        (subclass BiologicalSpecies SetOrClass)
+        (subclass Physical Entity)
+        (subclass Animal Physical)
+        (subclass Hominid Animal)
+        (subclass Human Hominid)
+        (instance Human BiologicalSpecies)
+        (instance Rex Animal)
+        (instance targets BinaryPredicate)
+        (domainSubclass targets 1 Physical)
+        (domain targets 2 Class)
+        (instance speciesOf BinaryPredicate)
+        (domain speciesOf 1 BiologicalSpecies)
+        (domain speciesOf 2 Entity)
+        (targets Human Human)
+        (targets Rex Rex)
+        (speciesOf Human Rex)
+    ";
+
+    /// A class that is also an instance of a `SetOrClass` other than `Class`
+    /// (`Human`, an instance of `BiologicalSpecies`) satisfies `domainSubclass`
+    /// and `Class` domains through its own `subclass` edges, and still
+    /// satisfies a domain naming the class it is an instance of.
+    #[test]
+    fn class_that_is_also_a_species_instance_satisfies_class_domains() {
+        let layer = kif_layer(SPECIES_FIXTURE);
+        let human = root_by_head_with(&layer, "targets", "Human");
+        assert!(
+            !codes_in(&layer, human).contains(&"E006"),
+            "Human is a subclass of Physical and must satisfy \
+             `(domainSubclass targets 1 Physical)` and `(domain targets 2 Class)`"
+        );
+        let species = root_by_head_with(&layer, "speciesOf", "Human");
+        assert!(
+            !codes_in(&layer, species).contains(&"E006"),
+            "Human is an instance of BiologicalSpecies and must satisfy \
+             `(domain speciesOf 1 BiologicalSpecies)`"
+        );
+    }
+
+    /// A plain instance has no `subclass` edge and still fails `domainSubclass`.
+    #[test]
+    fn plain_instance_does_not_satisfy_domain_subclass() {
+        let layer = kif_layer(SPECIES_FIXTURE);
+        let rex = root_by_head_with(&layer, "targets", "Rex");
+        assert!(
+            codes_in(&layer, rex).contains(&"E006"),
+            "Rex is an instance, not a subclass, of Animal and must not satisfy \
+             `(domainSubclass targets 1 Physical)`"
         );
     }
 }
