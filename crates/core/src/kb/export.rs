@@ -684,6 +684,26 @@ mod test_case_tests {
     }
 
     #[test]
+    fn a_universal_query_from_a_tq_file_stays_universal() {
+        let kb = kb();
+        let tc = crate::parse_test_content(
+            "(instance Fido Dog)\n\
+             (query (forall (?X) (=> (instance ?X Dog) (instance ?X Animal))))",
+            "case.kif.tq",
+        )
+        .expect("parses");
+        let tptp = kb
+            .tc_to_tptp(tc, &TptpOptions::default(), &ExternalOpts::default())
+            .expect("translates");
+        let line = tptp
+            .lines()
+            .find(|l| l.contains(", conjecture,"))
+            .expect("a conjecture");
+        assert!(line.contains("![X"), "{line}");
+        assert!(!line.contains("?[X"), "{line}");
+    }
+
+    #[test]
     fn a_free_conjecture_variable_stays_existential() {
         let kb = kb();
         let line = conjecture_line(&kb, "(instance ?X Animal)");

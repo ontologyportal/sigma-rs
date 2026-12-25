@@ -122,9 +122,26 @@ pub fn strip_top_level_forall(node: &mut AstNode) {
 /// a one-conjunct `(and ...)`, which the axiom ingest path's
 /// `split_top_level_and` unwraps after the strip.  For conjectures already
 /// normalized by `expand_node_conjecture` that are stored through that path,
-/// where the universal quantifier is load-bearing.
+/// where the universal quantifier is load-bearing.  A `.kif.tq` query arrives
+/// as an [`AstNode::Annotated`] conjecture; its formula is shielded in place.
 #[cfg(feature = "external-prover")]
 pub(crate) fn shield_top_level_forall(node: AstNode) -> AstNode {
+    if let AstNode::Annotated {
+        role,
+        name,
+        source,
+        formula,
+        span,
+    } = node
+    {
+        return AstNode::Annotated {
+            role,
+            name,
+            source,
+            formula: Box::new(shield_top_level_forall(*formula)),
+            span,
+        };
+    }
     let is_forall = matches!(
         &node,
         AstNode::List { elements, .. }
