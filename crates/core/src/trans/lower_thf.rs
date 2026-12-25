@@ -257,9 +257,11 @@ impl TranslationLayer {
                     // Variables sitting directly in connective/body positions
                     // are formulas.  (Quantifier var-lists are element 1 of
                     // ForAll/Exists and contain Variables at `$i`-binder
-                    // positions — skip them.)
+                    // positions - skip them.  The arguments of `equal` are
+                    // terms.)
                     let body_args: &[Element] = match op {
                         OpKind::ForAll | OpKind::Exists => &sentence.elements[2..],
+                        OpKind::Equal => &[],
                         _ => &sentence.elements[1..],
                     };
                     for el in body_args {
@@ -624,8 +626,11 @@ impl TranslationLayer {
             // `sid` is content-addressed, so the lifted name is stable across
             // cache refills.
             let kdef = format!("kdef_{sid}");
-            let arity = captured.len() + 1;
-            decls.ensure(&kdef, HoSort::curry(&vec![HoSort::I; arity], HoSort::O));
+            let captured_sort = |id: &SymbolId| ctx.vars.get(id).cloned().unwrap_or(HoSort::I);
+            let mut arg_sorts: Vec<HoSort> =
+                captured.iter().map(|(id, _)| captured_sort(id)).collect();
+            arg_sorts.push(HoSort::I);
+            decls.ensure(&kdef, HoSort::curry(&arg_sorts, HoSort::O));
             decls.ensure(
                 &head.tptp_sym_name(),
                 HoSort::Fn(
@@ -641,8 +646,8 @@ impl TranslationLayer {
             let lhs = ThfExpr::apply(ThfExpr::Const(kdef.clone()), def_args);
             let mut def = ThfExpr::Iff(Box::new(lhs), Box::new(body));
             def = ThfExpr::Forall(binder_idx, HoSort::I, Box::new(def));
-            for &(_, idx) in captured.iter().rev() {
-                def = ThfExpr::Forall(idx, HoSort::I, Box::new(def));
+            for (id, idx) in captured.iter().rev() {
+                def = ThfExpr::Forall(*idx, captured_sort(id), Box::new(def));
             }
             decls.defs.push(def);
 
