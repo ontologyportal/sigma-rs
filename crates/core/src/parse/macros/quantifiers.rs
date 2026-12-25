@@ -118,6 +118,34 @@ pub fn strip_top_level_forall(node: &mut AstNode) {
     }
 }
 
+/// Shield a leading `(forall ...)` from [`strip_top_level_forall`]: wrap it in
+/// a one-conjunct `(and ...)`, which the axiom ingest path's
+/// `split_top_level_and` unwraps after the strip.  For conjectures already
+/// normalized by `expand_node_conjecture` that are stored through that path,
+/// where the universal quantifier is load-bearing.
+#[cfg(feature = "external-prover")]
+pub(crate) fn shield_top_level_forall(node: AstNode) -> AstNode {
+    let is_forall = matches!(
+        &node,
+        AstNode::List { elements, .. }
+            if matches!(elements.first(), Some(AstNode::Operator { op: OpKind::ForAll, .. }))
+    );
+    if !is_forall {
+        return node;
+    }
+    let span = node.span().clone();
+    AstNode::List {
+        elements: vec![
+            AstNode::Operator {
+                op: OpKind::And,
+                span: span.clone(),
+            },
+            node,
+        ],
+        span,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

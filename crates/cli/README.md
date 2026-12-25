@@ -217,7 +217,7 @@ sumo ask [FORMULA] [-t KIF]... [--timeout SECS] [--session KEY] [--backend NAME]
 | `-t` / `--tell KIF` | — | Assert a KIF formula into the KB before asking (repeatable). Committed under `--session` |
 | `--timeout SECS` | `30` | Vampire proof-search timeout |
 | `--session KEY` | `default` | Session key for `--tell` assertions and TPTP hypothesis filtering |
-| `--backend NAME` | `subprocess` | Prover backend: `subprocess` (external `vampire` binary) or `embedded` (in-process, requires the `integrated-prover` build feature) |
+| `--backend NAME` | `subprocess` | Prover backend: `subprocess` (external `vampire` binary), `embedded` (in-process, requires the `integrated-prover` build feature) or `tha` (THA-Vampire, see [THF arithmetic](#thf-arithmetic)) |
 | `--lang fof\|tff\|thf` | `fof` | TPTP language variant |
 | `--modal` | off | Possible-worlds (Kripke) THF for modal operators; implies `--lang thf`. See [Modal translation](#modal-possible-worlds-translation) |
 | `--thf-arith BOOL` | `false` | THF arithmetic: numbers and numeric positions typed `$int`/`$rat`/`$real` in THF and modal problems. Needs a prover with THF arithmetic. See [THF arithmetic](#thf-arithmetic) |
@@ -270,7 +270,7 @@ Test files are KIF-like but may contain special directives: `(note "…")`, `(ti
 |---|---|---|
 | `PATH` | — | Path to a `.kif.tq` file or a directory containing them. Multiple paths accepted; shell globs are expanded |
 | `-k` / `--keep FILE` | — | Write generated TPTP to `FILE` (for debugging) |
-| `--backend NAME` | `subprocess` | Prover backend: `subprocess` or `embedded` |
+| `--backend NAME` | `subprocess` | Prover backend: `subprocess`, `embedded` or `tha` |
 | `--lang fof\|tff\|thf` | `fof` | TPTP language variant; a test's `(minLang thf)` raises it |
 | `--modal` | off | Possible-worlds (Kripke) THF for modal operators; implies `--lang thf`. A test's `(holUseModals true)` turns it on for that test |
 | `--thf-arith BOOL` | `false` | THF arithmetic for every THF and modal problem of the run (see [THF arithmetic](#thf-arithmetic)) |
@@ -302,6 +302,25 @@ In the modal translation the interpreted symbols are rigid, like the
 calendar functions: `(knows A (lessThan 3 4))` holds without any premise
 about A.  The setting applies to the whole run; it needs a prover with THF
 arithmetic (the `embedded` backend reports the problem as unsupported).
+
+Predicate and function variables are THF variables of arrow sort: in
+`(?P ?N)` the variable `?P` is a predicate over the sorts of its arguments
+(`$int > $o` when `?N` is an integer), and in `(AssignmentFn ?F ?X)` the
+variable `?F` is a function whose result takes the sort of what the
+application is equated or compared with.  `(equal ?P lessThan)` names a
+relation as a value (`$less` for an all-numeric comparison).  In the modal
+translation a predicate variable takes a world, like any non-rigid relation,
+and a function variable is rigid.  A variable used both as an individual and
+applied, as in `(capability ?C ?ROLE ?D)` with `(?ROLE ?X ?D)`, still drops
+its sentence.  A test whose conjecture cannot be translated reports an input
+error instead of running without one.
+
+`--backend tha` runs THA-Vampire, a Vampire build with THF arithmetic.  It
+defaults to `--lang thf --thf-arith true` (either can still be given
+explicitly) and always uses Vampire's portfolio, which holds its THF
+arithmetic schedule.  The binary is `--tha-vampire PATH` (env
+`SIGMA_THA_VAMPIRE`, config.xml `thaVampireExec`), else `vampire-tha`
+looked up like `vampire`.
 
 ### Modal (possible-worlds) translation
 

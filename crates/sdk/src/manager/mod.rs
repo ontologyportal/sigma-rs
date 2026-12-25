@@ -44,7 +44,8 @@ pub struct KBManager {
     /// Whether to enable auto caching
     pub cache: bool,
     /// The default prover backend to use when none is given on the
-    /// command line: `native`, `subprocess`, `e`/`eprover`, or `embedded`.
+    /// command line: `native`, `subprocess`, `e`/`eprover`, `embedded`, or
+    /// `tha` (THA-Vampire, see [`tha_vampire`](Self::tha_vampire)).
     pub default_backend: String,
     /// Disable SInE axiom preselection — feed the prover the entire KB
     /// (the config home of the CLI `--full-kb` flag).
@@ -117,6 +118,10 @@ pub struct KBManager {
     pub thf_arith: bool,
     /// The path to the vampire binary
     pub vampire: PathBuf,
+    /// The path to THA-Vampire, the Vampire build with THF arithmetic that
+    /// the `tha` backend runs (default: `vampire-tha`, looked up like
+    /// [`vampire`](Self::vampire))
+    pub tha_vampire: PathBuf,
     /// Whether to automatically load and enable WordNet synonym expansion
     /// (`SearchOpts::lexicon`) in a session constructed from this manager.
     /// `true` by default
@@ -174,6 +179,7 @@ impl Default for KBManager {
             real_numbers: None,
             thf_arith: false,
             vampire: PathBuf::new(),
+            tha_vampire: PathBuf::new(),
             load_lexicons: true,
             lexicon: LexiconConfig::default(),
             kbs: Vec::new(),
@@ -437,6 +443,26 @@ impl KBManager {
         })
     }
 
+    /// Resolve the configured THA-Vampire binary to an existing path, or `Err`.
+    /// See [`resolve_executable`] for the resolution order.
+    pub fn resolve_tha_vampire(&self) -> SdkResult<PathBuf> {
+        resolve_executable(&self.tha_vampire, THA_VAMPIRE_NAME, &self.systems_dir).ok_or_else(
+            || {
+                SdkError::Config(missing_binary_msg(
+                    THA_VAMPIRE_NAME,
+                    &self.tha_vampire,
+                    &self.systems_dir,
+                ))
+            },
+        )
+    }
+
+    /// Whether the configured backend is THA-Vampire (`tha`), which defaults
+    /// to THF with THF arithmetic and runs Vampire's portfolio.
+    pub fn is_tha_backend(&self) -> bool {
+        is_tha_backend(&self.default_backend)
+    }
+
     /// Resolve the configured E (`eprover`) binary to an existing path, or `Err`.
     /// See [`resolve_executable`] for the resolution order.
     pub fn resolve_eprover(&self) -> SdkResult<PathBuf> {
@@ -550,6 +576,9 @@ impl KBManager {
         }
         if let Some(v) = get(LEO_EXECUTABLE) {
             m.leo_executable = PathBuf::from(v);
+        }
+        if let Some(v) = get(THA_VAMPIRE) {
+            m.tha_vampire = PathBuf::from(v);
         }
         if let Some(v) = get(LIMIT) {
             if let Ok(n) = v.parse() {
@@ -1155,6 +1184,7 @@ pub(crate) mod pref_keys {
     pub const SHOW_KIF: &str = "showKif";
     pub const SUMOKBNAME: &str = "sumokbname";
     pub const SYSTEMS_DIR: &str = "systemsDir";
+    pub const THA_VAMPIRE: &str = "thaVampireExec";
     pub const THF_ARITH: &str = "thfArith";
     pub const THOROUGHNESS: &str = "thoroughness";
     pub const TPTP: &str = "TPTP";
@@ -1190,6 +1220,7 @@ pub(crate) mod pref_keys {
         SHOW_KIF,
         SUMOKBNAME,
         SYSTEMS_DIR,
+        THA_VAMPIRE,
         THF_ARITH,
         THOROUGHNESS,
         TPTP,
@@ -1446,6 +1477,14 @@ fn parse_bool(v: &str) -> bool {
 ///   `systems_dir` is set), then search each `$PATH` entry.
 ///
 /// Returns the first existing candidate, or `None` if nothing resolves.
+/// The executable name THA-Vampire is looked up by when no path is configured.
+pub const THA_VAMPIRE_NAME: &str = "vampire-tha";
+
+/// Whether `backend` names THA-Vampire (`tha` or `tha-vampire`).
+pub fn is_tha_backend(backend: &str) -> bool {
+    matches!(backend, "tha" | "tha-vampire")
+}
+
 fn resolve_executable(
     configured: &Path,
     default_name: &str,

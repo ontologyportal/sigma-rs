@@ -210,7 +210,10 @@ pub(crate) fn prover_category(o: &OptionMeta) -> Option<ProverCategory> {
     if o.json_paths
         .iter()
         .any(|p| p.starts_with("external_prover"))
-        || matches!(o.field, "vampire" | "eprover" | "leo" | "backend")
+        || matches!(
+            o.field,
+            "vampire" | "tha_vampire" | "eprover" | "leo" | "backend"
+        )
     {
         return Some(ProverCategory::External);
     }

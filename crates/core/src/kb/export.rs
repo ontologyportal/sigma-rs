@@ -303,7 +303,11 @@ impl<L: HasTranslation + Layer> KnowledgeBase<L> {
         let query_key = trans.semantic.syntactic.unique_source_key("query");
         let mut query_sids = Vec::new();
         if let Some(query) = tc.query {
-            let (mut normalized, _) = Conjecture::normalize(vec![query]);
+            let (normalized, _) = Conjecture::normalize(vec![query]);
+            let mut normalized: Vec<_> = normalized
+                .into_iter()
+                .map(crate::parse::macros::shield_top_level_forall)
+                .collect();
             for ast in &mut normalized {
                 ast.attribute_to(&query_key);
             }
@@ -652,6 +656,38 @@ mod test_case_tests {
             )
             .expect("translates");
         assert!(!next.contains("s__Fido"), "an earlier case leaked:\n{next}");
+    }
+
+    fn conjecture_line(kb: &KnowledgeBase, query: &str) -> String {
+        let tptp = kb
+            .tc_to_tptp(
+                case("(instance Fido Dog)", query),
+                &TptpOptions::default(),
+                &ExternalOpts::default(),
+            )
+            .expect("translates");
+        tptp.lines()
+            .find(|l| l.contains(", conjecture,"))
+            .expect("a conjecture")
+            .to_string()
+    }
+
+    #[test]
+    fn a_universal_conjecture_stays_universal() {
+        let kb = kb();
+        let line = conjecture_line(
+            &kb,
+            "(forall (?X) (=> (instance ?X Dog) (instance ?X Animal)))",
+        );
+        assert!(line.contains("![X"), "{line}");
+        assert!(!line.contains("?[X"), "{line}");
+    }
+
+    #[test]
+    fn a_free_conjecture_variable_stays_existential() {
+        let kb = kb();
+        let line = conjecture_line(&kb, "(instance ?X Animal)");
+        assert!(line.contains("?[X"), "{line}");
     }
 
     #[test]

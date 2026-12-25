@@ -34,6 +34,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::semantics::consts::ASSIGNMENT_FN;
 use crate::semantics::types::Scope;
 use crate::trans::builtins::{numeric_constant_value, SumoArith};
 use crate::trans::caches::ho_signatures::{HoSignature, KAPPA_FN};
@@ -134,7 +135,33 @@ struct ThfCtx<'a> {
 fn binder_sort(vars: &HashMap<SymbolId, HoSort>, nums: &VarSorts, id: SymbolId) -> HoSort {
     match vars.get(&id) {
         Some(HoSort::O) => HoSort::O,
+        Some(s @ HoSort::Fn(..)) => s.clone(),
         _ => nums.get(&id).map_or(HoSort::I, |s| HoSort::from(*s)),
+    }
+}
+
+/// The first-order sort of a THF sort, if it has one.
+fn ho_to_sort(s: &HoSort) -> Option<Sort> {
+    match s {
+        HoSort::I => Some(Sort::Individual),
+        HoSort::Int => Some(Sort::Integer),
+        HoSort::Rat => Some(Sort::Rational),
+        HoSort::Real => Some(Sort::Real),
+        _ => None,
+    }
+}
+
+/// Is `sentence` `(AssignmentFn ?F args...)` with a (non-row) variable `?F`?
+fn assignment_var(sentence: &Sentence) -> Option<SymbolId> {
+    match &sentence.elements[..] {
+        [Element::Symbol(head), Element::Variable {
+            id, is_row: false, ..
+        }, ..]
+            if head.id() == ASSIGNMENT_FN.id() =>
+        {
+            Some(*id)
+        }
+        _ => None,
     }
 }
 
@@ -206,12 +233,20 @@ impl TranslationLayer {
             let sentence = self.semantic.syntactic.sentence(sid)?;
             let (remap, vids) = vars.register(&self.semantic.syntactic, sid);
 
-            let var_sorts = self.thf_var_sorts(sid, s);
+            let mut var_sorts = self.thf_var_sorts(sid, s);
             let nums = if arith {
                 self.classified_var_sorts(sid, s, &vids)
             } else {
                 VarSorts::new()
             };
+            if let Err(reason) = self.thf_head_var_sorts(sid, s, &nums, arith, &mut var_sorts) {
+                crate::log!(
+                    Debug,
+                    "sigmakee_rs_core::trans",
+                    format!("thf: conjecture sid {sid} dropped: {reason:?}")
+                );
+                return None;
+            }
             let ctx = ThfCtx {
                 scope: s,
                 vars: &var_sorts,
@@ -236,8 +271,8 @@ impl TranslationLayer {
                 var_sorts_all
                     .entry(k)
                     .and_modify(|e| {
-                        if v == HoSort::O {
-                            *e = HoSort::O;
+                        if v == HoSort::O || matches!(v, HoSort::Fn(..)) {
+                            *e = v.clone();
                         }
                     })
                     .or_insert(v);
@@ -282,7 +317,7 @@ impl TranslationLayer {
             .sentence(sid)
             .ok_or(ThfDrop::MissingSentence)?;
 
-        let var_sorts = self.thf_var_sorts(sid, scope);
+        let mut var_sorts = self.thf_var_sorts(sid, scope);
         let (all, free) = self.root_vars(sid);
         let arith = self.thf_arith();
         let nums = if arith {
@@ -290,6 +325,7 @@ impl TranslationLayer {
         } else {
             VarSorts::new()
         };
+        self.thf_head_var_sorts(sid, scope, &nums, arith, &mut var_sorts)?;
         let mut decls = ThfDecls::default();
         let ctx = ThfCtx {
             scope,
@@ -395,6 +431,137 @@ impl TranslationLayer {
         out
     }
 
+    /// Arrow sorts of the root's higher-order variables, added to `vars`: a
+    /// variable heading a sentence, `(?P a b)`, is a predicate over its
+    /// arguments' sorts; the function variable of `(AssignmentFn ?F a)` maps
+    /// them to the numeric sort its context gives the application (an
+    /// equation or an arithmetic relation; under THF arithmetic), else `$i`.
+    /// Argument sorts are inferred as in TFF.  Two uses at different sorts
+    /// are [`ThfDrop::MixedVarSort`].
+    fn thf_head_var_sorts(
+        &self,
+        sid: SentenceId,
+        scope: Scope,
+        nums: &VarSorts,
+        arith: bool,
+        vars: &mut HashMap<SymbolId, HoSort>,
+    ) -> Result<(), ThfDrop> {
+        let syn = &self.semantic.syntactic;
+        let mut sentences = Vec::new();
+        let mut stack = vec![sid];
+        let mut seen: HashSet<SentenceId> = HashSet::new();
+        while let Some(s) = stack.pop() {
+            if !seen.insert(s) {
+                continue;
+            }
+            let Some(sentence) = syn.sentence(s) else {
+                continue;
+            };
+            for el in sentence.elements.iter() {
+                if let Element::Sub(sub) = el {
+                    stack.push(*sub);
+                }
+            }
+            sentences.push((s, sentence));
+        }
+        // A quantifier's variable list `(?F ?X)` is not an application.
+        let var_lists: HashSet<SentenceId> = sentences
+            .iter()
+            .filter_map(|(_, sentence)| match &sentence.elements[..] {
+                [Element::Op(OpKind::ForAll | OpKind::Exists), Element::Sub(vl), ..] => Some(*vl),
+                _ => None,
+            })
+            .collect();
+        sentences.retain(|(s, _)| !var_lists.contains(s));
+
+        let arg_sort = |el: &Element| -> HoSort {
+            if let Element::Variable { id, .. } = el {
+                if vars.get(id) == Some(&HoSort::O) {
+                    return HoSort::O;
+                }
+            }
+            if arith {
+                self.infer_term_sort(el, scope, nums)
+                    .map_or(HoSort::I, HoSort::from)
+            } else {
+                HoSort::I
+            }
+        };
+        // Function-variable applications, by sid, with their variable.
+        let mut fn_apps: HashMap<SentenceId, SymbolId> = HashMap::new();
+        let mut found: Vec<(SymbolId, Vec<HoSort>, Option<HoSort>)> = Vec::new();
+        for (s, sentence) in &sentences {
+            match sentence.elements.first() {
+                Some(Element::Variable {
+                    id, is_row: false, ..
+                }) => {
+                    let args = sentence.elements[1..].iter().map(arg_sort).collect();
+                    found.push((*id, args, Some(HoSort::O)));
+                }
+                _ => {
+                    if let Some(id) = assignment_var(sentence) {
+                        let args = sentence.elements[2..].iter().map(arg_sort).collect();
+                        fn_apps.insert(*s, id);
+                        found.push((id, args, None));
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            return Ok(());
+        }
+
+        // A function variable's result: the sort of what its application is
+        // equated or compared with.
+        let mut results: HashMap<SymbolId, HoSort> = HashMap::new();
+        if arith {
+            let app_var = |el: &Element| match el {
+                Element::Sub(sub) => fn_apps.get(sub).copied(),
+                _ => None,
+            };
+            for (_, sentence) in &sentences {
+                let args = &sentence.elements[1..];
+                let relates = match sentence.elements.first() {
+                    Some(Element::Op(OpKind::Equal)) => true,
+                    Some(Element::Symbol(head)) => {
+                        SumoArith::from_sumo_name(&head.name()).is_some()
+                    }
+                    _ => false,
+                };
+                if !relates {
+                    continue;
+                }
+                for (i, el) in args.iter().enumerate() {
+                    let Some(var) = app_var(el) else { continue };
+                    let other = args
+                        .iter()
+                        .enumerate()
+                        .filter(|&(j, o)| j != i && app_var(o).is_none())
+                        .find_map(|(_, o)| {
+                            self.infer_term_sort(o, scope, nums)
+                                .filter(|&s| s != Sort::Individual)
+                        });
+                    if let Some(sort) = other {
+                        results.entry(var).or_insert(HoSort::from(sort));
+                    }
+                }
+            }
+        }
+
+        for (id, args, ret) in found {
+            let ret = ret.unwrap_or_else(|| results.get(&id).cloned().unwrap_or(HoSort::I));
+            let sort = HoSort::curry(&args, ret);
+            match vars.get(&id) {
+                None => {
+                    vars.insert(id, sort);
+                }
+                Some(prev) if *prev == sort => {}
+                Some(_) => return Err(ThfDrop::MixedVarSort),
+            }
+        }
+        Ok(())
+    }
+
     /// [`rel_name`](Self::rel_name), plus an arity suffix when `call_arity`
     /// differs from the declared signature's (a row-variable instance of a
     /// schema at another arity): one constant cannot have two arrow sorts.
@@ -441,6 +608,7 @@ impl TranslationLayer {
         match sentence.elements.first().ok_or(ThfDrop::UnsupportedHead)? {
             Element::Op(op) => self.thf_operator(op.clone(), sentence, ctx, decls),
             Element::Symbol(_) => self.thf_atom(sentence, ctx, decls),
+            Element::Variable { .. } => self.thf_var_app(&sentence.elements, ctx, decls),
             _ => Err(ThfDrop::UnsupportedHead),
         }
     }
@@ -502,6 +670,18 @@ impl TranslationLayer {
             OpKind::Equal => {
                 let a_el = args.first().ok_or(ThfDrop::UnsupportedHead)?;
                 let b_el = args.get(1).ok_or(ThfDrop::UnsupportedHead)?;
+                let arrow = |el: &Element| match el {
+                    Element::Variable { id, .. } => match ctx.vars.get(id) {
+                        Some(s @ HoSort::Fn(..)) => Some(s.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(sort) = arrow(a_el).or_else(|| arrow(b_el)) {
+                    let a = self.thf_value_at(a_el, &sort, ctx, decls)?;
+                    let b = self.thf_value_at(b_el, &sort, ctx, decls)?;
+                    return Ok(ThfExpr::Eq(Box::new(a), Box::new(b)));
+                }
                 let is_o = |el: &Element| match el {
                     Element::Variable { id, .. } => ctx.vars.get(id) == Some(&HoSort::O),
                     _ => self.is_formula_valued(el, ctx.scope),
@@ -526,12 +706,7 @@ impl TranslationLayer {
                 // Each side at the other's sort, so the narrower one widens.
                 // A term the inference cannot sort (an application of a
                 // symbol not declared a function in this scope) lowers at `$i`.
-                let sort = |el| {
-                    Some(
-                        self.infer_term_sort(el, ctx.scope, ctx.nums)
-                            .unwrap_or(Sort::Individual),
-                    )
-                };
+                let sort = |el| Some(self.thf_infer_sort(el, ctx).unwrap_or(Sort::Individual));
                 let (sa, sb) = (sort(a_el), sort(b_el));
                 if (sa == Some(Sort::Individual)) != (sb == Some(Sort::Individual)) {
                     return Err(ThfDrop::NumericSortClash);
@@ -702,7 +877,7 @@ impl TranslationLayer {
                 if is_formula(i) {
                     None
                 } else {
-                    self.infer_term_sort(e, ctx.scope, ctx.nums)
+                    self.thf_infer_sort(e, ctx)
                 }
             })
             .collect();
@@ -774,11 +949,111 @@ impl TranslationLayer {
         decls: &mut ThfDecls,
     ) -> Result<ThfExpr, ThfDrop> {
         let actual = if ctx.arith {
-            self.infer_term_sort(el, ctx.scope, ctx.nums)
+            self.thf_infer_sort(el, ctx)
         } else {
             None
         };
         self.thf_term_at(el, actual, actual, ctx, decls)
+    }
+
+    /// [`infer_term_sort`](Self::infer_term_sort), knowing the result sort of
+    /// a function-variable application `(AssignmentFn ?F ...)`.
+    fn thf_infer_sort(&self, el: &Element, ctx: &ThfCtx<'_>) -> Option<Sort> {
+        if let Element::Sub(sid) = el {
+            if let Some(sentence) = self.semantic.syntactic.sentence(*sid) {
+                if let Some(id) = assignment_var(&sentence) {
+                    if let Some(HoSort::Fn(..)) = ctx.vars.get(&id) {
+                        let (_, ret) = ctx.vars[&id].uncurry();
+                        return ho_to_sort(&ret);
+                    }
+                }
+            }
+        }
+        self.infer_term_sort(el, ctx.scope, ctx.nums)
+    }
+
+    /// The application of a higher-order variable to `elements[1..]`
+    /// (`elements[0]` is the variable): `(?P a b)` as `P @ a @ b`, each
+    /// argument at the sort the variable's arrow gives it.
+    fn thf_var_app(
+        &self,
+        elements: &[Element],
+        ctx: &ThfCtx<'_>,
+        decls: &mut ThfDecls,
+    ) -> Result<ThfExpr, ThfDrop> {
+        let var = elements.first().ok_or(ThfDrop::UnsupportedHead)?;
+        let Element::Variable { id, is_row, .. } = var else {
+            return Err(ThfDrop::UnsupportedHead);
+        };
+        if *is_row {
+            return Err(ThfDrop::RowVariable);
+        }
+        let Some(sort @ HoSort::Fn(..)) = ctx.vars.get(id) else {
+            return Err(ThfDrop::MixedVarSort);
+        };
+        let (arg_sorts, _) = sort.uncurry();
+        let args = &elements[1..];
+        if arg_sorts.len() != args.len() {
+            return Err(ThfDrop::MixedVarSort);
+        }
+        let mut lowered = Vec::with_capacity(args.len());
+        for (el, s) in args.iter().zip(&arg_sorts) {
+            lowered.push(if *s == HoSort::O {
+                self.thf_child_formula(el, ctx, decls)?
+            } else if ctx.arith {
+                let expected = ho_to_sort(s);
+                let actual = self.thf_infer_sort(el, ctx);
+                self.thf_term_at(el, expected, actual, ctx, decls)?
+            } else {
+                self.thf_term(el, ctx, decls)?
+            });
+        }
+        Ok(ThfExpr::apply(
+            ThfExpr::Var(self.thf_var_index(var)?),
+            lowered,
+        ))
+    }
+
+    /// One side of an equation with a higher-order variable of `sort`: the
+    /// variable itself, or a relation named as a value (`(equal ?P lessThan)`):
+    /// an all-numeric SUMO comparison as its interpreted symbol (`$less`),
+    /// any other relation at its arrow sort, which must be `sort`.
+    fn thf_value_at(
+        &self,
+        el: &Element,
+        sort: &HoSort,
+        ctx: &ThfCtx<'_>,
+        decls: &mut ThfDecls,
+    ) -> Result<ThfExpr, ThfDrop> {
+        match el {
+            Element::Variable { id, .. } if ctx.vars.get(id) == Some(sort) => {
+                Ok(ThfExpr::Var(self.thf_var_index(el)?))
+            }
+            Element::Symbol(sym) if self.semantic.is_relation_scoped(sym.id(), ctx.scope) => {
+                let (args, ret) = sort.uncurry();
+                if ctx.arith && ret == HoSort::O {
+                    if let Some(a) = SumoArith::from_sumo_name(&sym.name()) {
+                        let numeric: Vec<Sort> = args.iter().filter_map(ho_to_sort).collect();
+                        let unified = (numeric.len() == args.len())
+                            .then(|| unified_numeric(&numeric))
+                            .flatten();
+                        if let Some(p) = unified.and_then(|s| a.to_ir_pred(s)) {
+                            return Ok(ThfExpr::Const(p.name().to_string()));
+                        }
+                    }
+                }
+                let sig = self
+                    .ho_signature_scoped(sym.id(), ctx.scope)
+                    .ok_or(ThfDrop::MixedVarSort)?;
+                if sig.arrow_sort(args.len()) != *sort {
+                    return Err(ThfDrop::MixedVarSort);
+                }
+                let name = self.thf_rel_name(sym, args.len(), &sig);
+                decls.ensure(&name, sort.clone());
+                Ok(ThfExpr::Const(name))
+            }
+            _ => Err(ThfDrop::MixedVarSort),
+        }
     }
 
     /// A term at `expected` sort (THF arithmetic; `actual` is its inferred
@@ -839,8 +1114,9 @@ impl TranslationLayer {
                 if *is_row {
                     return Err(ThfDrop::RowVariable);
                 }
-                if ctx.vars.get(id) == Some(&HoSort::O) {
-                    // Used as a formula elsewhere but as an individual here.
+                if matches!(ctx.vars.get(id), Some(HoSort::O | HoSort::Fn(..))) {
+                    // Used as a formula, or applied, elsewhere but as an
+                    // individual here.
                     return Err(ThfDrop::MixedVarSort);
                 }
                 Ok(ThfExpr::Var(self.thf_var_index(el)?))
@@ -911,6 +1187,11 @@ impl TranslationLayer {
             Some(Element::Symbol(sym)) => sym,
             _ => return Err(ThfDrop::UnsupportedHead),
         };
+        if let Some(id) = assignment_var(&sentence) {
+            if let Some(HoSort::Fn(..)) = ctx.vars.get(&id) {
+                return self.thf_var_app(&sentence.elements[1..], ctx, decls);
+            }
+        }
 
         // (KappaFn ?V body) -> LAMBDA-LIFTED: a fresh defined predicate
         // `kdef_<sid>` closed over the body's captured variables,
@@ -947,8 +1228,14 @@ impl TranslationLayer {
             // `sid` is content-addressed, so the lifted name is stable across
             // cache refills.
             let kdef = format!("kdef_{sid}");
-            let arity = captured.len() + 1;
-            decls.ensure(&kdef, HoSort::curry(&vec![HoSort::I; arity], HoSort::O));
+            // A captured formula variable (`(KappaFn ?X ?FORMULA)`) is `$o`.
+            let captured_sorts: Vec<HoSort> = captured
+                .iter()
+                .map(|&(id, _)| binder_sort(ctx.vars, ctx.nums, id))
+                .collect();
+            let mut kdef_args = captured_sorts.clone();
+            kdef_args.push(HoSort::I);
+            decls.ensure(&kdef, HoSort::curry(&kdef_args, HoSort::O));
             decls.ensure(
                 &head.tptp_sym_name(),
                 HoSort::Fn(
@@ -964,8 +1251,8 @@ impl TranslationLayer {
             let lhs = ThfExpr::apply(ThfExpr::Const(kdef.clone()), def_args);
             let mut def = ThfExpr::Iff(Box::new(lhs), Box::new(body));
             def = ThfExpr::Forall(binder_idx, HoSort::I, Box::new(def));
-            for &(_, idx) in captured.iter().rev() {
-                def = ThfExpr::Forall(idx, HoSort::I, Box::new(def));
+            for (&(_, idx), sort) in captured.iter().zip(captured_sorts).rev() {
+                def = ThfExpr::Forall(idx, sort, Box::new(def));
             }
             decls.defs.push(def);
 
@@ -1318,6 +1605,27 @@ mod tests {
     }
 
     #[test]
+    fn a_kappa_over_a_formula_variable_types_it_as_a_formula() {
+        let t = make_trans(
+            "(instance KappaFn BinaryFunction) (domain KappaFn 2 Formula) (range KappaFn Entity) \
+             (=> (equal (KappaFn ?X ?F) ?C) (instance ?C Entity))",
+            false,
+        );
+        let c = thf_containing(&t, "(s__KappaFn @");
+        let kdef = c
+            .decls
+            .iter()
+            .find(|d| d.name.starts_with("kdef_"))
+            .expect("a lifted kappa definition");
+        assert_eq!(kdef.sort.thf(), "$o > $i > $o");
+        let def = c.defs.first().expect("its definition axiom").thf();
+        assert!(
+            def.contains(": $o]"),
+            "captured formula variable not $o: {def}"
+        );
+    }
+
+    #[test]
     fn equated_variables_are_individuals() {
         let t = make_trans(
             "(=> (attends ?P ?E) (exists (?Q) (and (equal ?Q ?P) (attends ?Q ?E))))",
@@ -1349,6 +1657,50 @@ mod tests {
             })
             .count();
         assert_eq!(mismatched, 1);
+    }
+
+    #[test]
+    fn a_predicate_variable_is_applied_at_its_arrow_sort() {
+        let t = make_trans("(=> (attends ?A ?E) (?R ?A ?E))", false);
+        let text = thf_containing(&t, "(s__attends @").expr.thf();
+        assert!(text.contains(": $i > $i > $o]"), "{text}");
+        assert!(text.contains("(X2 @ X0 @ X1)"), "{text}");
+    }
+
+    #[test]
+    fn a_function_variable_takes_its_sort_from_arithmetic() {
+        let t = make_trans(
+            "(instance AssignmentFn Function)
+             (=> (attends ?A ?E) (lessThan 3 (AssignmentFn ?F 2)))",
+            true,
+        );
+        let text = thf_containing(&t, "(s__attends @").expr.thf();
+        assert!(text.contains(": $int > $int]"), "{text}");
+        assert!(text.contains("($less @ 3 @ (X2 @ 2))"), "{text}");
+    }
+
+    #[test]
+    fn a_predicate_variable_can_equal_an_interpreted_comparison() {
+        let t = make_trans(
+            "(=> (attends ?A ?E) (=> (equal ?P lessThan) (?P 1 2)))",
+            true,
+        );
+        let text = thf_containing(&t, "(s__attends @").expr.thf();
+        assert!(text.contains("(X2 = $less)"), "{text}");
+        assert!(text.contains(": $int > $int > $o]"), "{text}");
+    }
+
+    #[test]
+    fn a_variable_applied_and_used_as_an_individual_is_dropped() {
+        let t = make_trans("(=> (attends ?R ?E) (?R ?E))", false);
+        let dropped = t
+            .semantic
+            .syntactic
+            .root_sids()
+            .into_iter()
+            .filter(|&sid| t.lower_root_thf(sid) == ThfEntry::Dropped(ThfDrop::MixedVarSort))
+            .count();
+        assert_eq!(dropped, 1);
     }
 
     #[test]

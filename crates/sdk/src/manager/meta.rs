@@ -260,7 +260,7 @@ const OPTIONS: &[OptionMeta] = &[
     // -- Backend / language defaults -----------------------------------------
     OptionMeta { field: "backend", json_paths: &["default_backend"], long: "backend", short: None,
         env: Some("SIGMA_BACKEND"), scope: Scope::Subsystems(PROVERS), kind: Kind::Str,
-        help: "Prover backend: 'native' (in-process saturation), 'subprocess' (forks `vampire` on PATH), 'e'/'eprover', or 'embedded' (requires the integrated-prover build)." },
+        help: "Prover backend: 'native' (in-process saturation), 'subprocess' (forks `vampire` on PATH), 'e'/'eprover', 'embedded' (requires the integrated-prover build), or 'tha' (THA-Vampire: THF with THF arithmetic, Vampire's portfolio)." },
     // `--lang` fans out like `--timeout`: the root field drives translation /
     // export, `external_prover.tptpLang` drives the subprocess/embedded prover
     // mode (`ExternalOpts.mode`) — patching only the root left the prover on
@@ -322,6 +322,9 @@ const OPTIONS: &[OptionMeta] = &[
     OptionMeta { field: "eprover", json_paths: &["eprover"], long: "eprover", short: None,
         env: Some("SIGMA_EPROVER"), scope: Scope::Subsystems(PROVERS), kind: Kind::Path,
         help: "Path to the E prover executable." },
+    OptionMeta { field: "tha_vampire", json_paths: &["tha_vampire"], long: "tha-vampire", short: None,
+        env: Some("SIGMA_THA_VAMPIRE"), scope: Scope::Subsystems(PROVERS), kind: Kind::Path,
+        help: "Path to THA-Vampire, the Vampire build with THF arithmetic run by the 'tha' backend (default: 'vampire-tha' on PATH)." },
     OptionMeta { field: "leo", json_paths: &["leo_executable"], long: "leo", short: None,
         env: None, scope: Scope::Subsystems(PROVERS), kind: Kind::Path,
         help: "Path to the LEO higher-order ATP." },
