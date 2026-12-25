@@ -117,6 +117,8 @@ export class Constituent {
       new Constituent("Transportation.kif", GitOrigin.default()),
       new Constituent("TransportDetail.kif", GitOrigin.default()),
       new Constituent("Trees.kif", GitOrigin.default()),
+      new Constituent("USNavyEquipment.kif", GitOrigin.default()),
+      new Constituent("USNavyWeapons.kif", GitOrigin.default()),
       new Constituent("UXExperimentalTerms.kif", GitOrigin.default()),
       new Constituent("VirusProteinAndCellPart.kif", GitOrigin.default()),
       new Constituent("Weather.kif", GitOrigin.default()),
