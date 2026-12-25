@@ -248,7 +248,8 @@ pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: boo
         // `file('/dev/stdin', kb_42)`, letting the proof-display
         // path map each axiom-role step back to its source sid and
         // from there to a source location (survives CNF transforms
-        // and alpha-renaming).
+        // and alpha-renaming).  Vampire 5.1 always keeps the names and
+        // rejects the option; see `rejects_axiom_names_flag`.
         "--output_axiom_names".into(),
         "on".into(),
     ];
@@ -256,6 +257,29 @@ pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: boo
         args.extend(["--schedule".into(), "casc".into()]);
     }
     args
+}
+
+/// Whether a Vampire transcript is the input error Vampire 5.1 and later
+/// give for `--output_axiom_names`, an option they dropped because they
+/// always keep input names in proofs.
+#[cfg(all(feature = "external-prover", feature = "ask"))]
+pub(crate) fn rejects_axiom_names_flag(transcript: &str) -> bool {
+    transcript.contains("output_axiom_names is not a valid option")
+}
+
+/// `args` without `--output_axiom_names` and its value.
+#[cfg(all(feature = "external-prover", feature = "ask"))]
+pub(crate) fn without_axiom_names_flag(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--output_axiom_names" {
+            args.next();
+        } else {
+            out.push(arg);
+        }
+    }
+    out
 }
 
 // -- Transcript -> ProverResult -------------------------------------------------
@@ -542,6 +566,8 @@ fof(f2,axiom,(
 
 #[cfg(all(test, feature = "external-prover"))]
 mod args_tests {
+    #[cfg(feature = "ask")]
+    use super::{rejects_axiom_names_flag, without_axiom_names_flag};
     use super::{vampire_cli_args, vampire_cli_args_with_portfolio};
 
     #[test]
@@ -614,6 +640,40 @@ mod args_tests {
             .position(|a| a == "--input_syntax")
             .expect("--input_syntax flag must be present");
         assert_eq!(args[is_idx + 1], "tptp");
+    }
+
+    #[test]
+    #[cfg(feature = "ask")]
+    fn axiom_names_flag_rejection_detected() {
+        assert!(rejects_axiom_names_flag(
+            "User error: output_axiom_names is not a valid option\n"
+        ));
+        assert!(!rejects_axiom_names_flag(
+            "% SZS status Theorem for stdin\n"
+        ));
+        assert!(!rejects_axiom_names_flag(""));
+    }
+
+    #[test]
+    #[cfg(feature = "ask")]
+    fn axiom_names_flag_removed_with_its_value() {
+        let args = without_axiom_names_flag(vampire_cli_args_with_portfolio("60", true));
+        assert!(!args.iter().any(|a| a == "--output_axiom_names"));
+        let mut expected = vampire_cli_args_with_portfolio("60", true);
+        let idx = expected
+            .iter()
+            .position(|a| a == "--output_axiom_names")
+            .expect("--output_axiom_names flag must be present");
+        expected.drain(idx..idx + 2);
+        assert_eq!(args, expected);
+    }
+
+    #[test]
+    #[cfg(feature = "ask")]
+    fn axiom_names_flag_removal_keeps_other_args() {
+        let args: Vec<String> = ["-t", "5"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(without_axiom_names_flag(args.clone()), args);
+        assert!(without_axiom_names_flag(Vec::new()).is_empty());
     }
 
     #[test]
