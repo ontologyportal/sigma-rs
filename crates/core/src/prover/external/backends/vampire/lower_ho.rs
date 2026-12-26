@@ -39,15 +39,142 @@ pub(crate) fn lower_ho_problem(p: &HoProblem, opts: Options) -> Result<SysProble
         var_sorts: HashMap::new(),
     };
 
+    // Every formula is type-checked before any of it reaches Vampire: its
+    // term sharing throws a C++ exception on an ill-typed application, and
+    // an exception crossing the FFI boundary aborts the whole process.  An
+    // ill-typed axiom is dropped; an ill-typed conjecture fails the problem.
     for ax in p.axioms() {
+        match check_formula(&cx.decl_sorts, ax) {
+            Ok(()) => {}
+            Err(Reject::IllTyped(_)) => continue,
+            Err(Reject::Fatal(msg)) => return Err(msg),
+        }
         let f = cx.formula(ax)?;
         out.with_axiom(f);
     }
     if let Some(c) = p.conjecture_ref() {
+        match check_formula(&cx.decl_sorts, c) {
+            Ok(()) => {}
+            Err(Reject::IllTyped(why)) => return Err(format!("ill-typed conjecture: {why}")),
+            Err(Reject::Fatal(msg)) => return Err(msg),
+        }
         let f = cx.formula(c)?;
         out.conjecture(f);
     }
     Ok(out)
+}
+
+/// Why a formula cannot be handed to Vampire.
+#[derive(Debug, PartialEq)]
+enum Reject {
+    /// The formula is ill-typed; only it is affected.
+    IllTyped(String),
+    /// The problem as a whole cannot be lowered (e.g. it needs arithmetic).
+    Fatal(String),
+}
+
+/// Type-check `e` in formula position, as Vampire's sort inference would.
+fn check_formula(decls: &HashMap<&str, &HoSort>, e: &ThfExpr) -> Result<(), Reject> {
+    let mut vars = HashMap::new();
+    expect_o(decls, &mut vars, e)
+}
+
+fn expect_o(
+    decls: &HashMap<&str, &HoSort>,
+    vars: &mut HashMap<u32, HoSort>,
+    e: &ThfExpr,
+) -> Result<(), Reject> {
+    match sort_of(decls, vars, e)? {
+        HoSort::O => Ok(()),
+        s => Err(Reject::IllTyped(format!(
+            "`{}` is {}, not $o",
+            e.thf(),
+            s.thf()
+        ))),
+    }
+}
+
+/// The sort of `e`: a constant's declared sort, a variable's binder sort,
+/// the result sort of an application whose argument matches the head's
+/// argument sort, and `$o` for every connective, quantifier and equality.
+fn sort_of(
+    decls: &HashMap<&str, &HoSort>,
+    vars: &mut HashMap<u32, HoSort>,
+    e: &ThfExpr,
+) -> Result<HoSort, Reject> {
+    match e {
+        ThfExpr::True | ThfExpr::False => Ok(HoSort::O),
+        ThfExpr::Const(name) => {
+            if name.starts_with('$') || name.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+                return Err(Reject::Fatal(format!(
+                    "THF arithmetic (`{name}`) needs a Vampire with THF arithmetic: \
+                     use the subprocess backend"
+                )));
+            }
+            decls
+                .get(name.as_str())
+                .map(|s| (*s).clone())
+                .ok_or_else(|| Reject::Fatal(format!("undeclared THF constant `{name}`")))
+        }
+        ThfExpr::Var(i) => vars
+            .get(i)
+            .cloned()
+            .ok_or_else(|| Reject::IllTyped(format!("unbound variable X{i}"))),
+        ThfExpr::App(f, a) => {
+            let head = sort_of(decls, vars, f)?;
+            let arg = sort_of(decls, vars, a)?;
+            match head {
+                HoSort::Fn(from, to) if *from == arg => Ok(*to),
+                HoSort::Fn(from, _) => Err(Reject::IllTyped(format!(
+                    "`{}` takes {}, but `{}` is {}",
+                    f.thf(),
+                    from.thf(),
+                    a.thf(),
+                    arg.thf()
+                ))),
+                other => Err(Reject::IllTyped(format!(
+                    "`{}` is {}, not a function",
+                    f.thf(),
+                    other.thf()
+                ))),
+            }
+        }
+        ThfExpr::Not(a) => expect_o(decls, vars, a).map(|()| HoSort::O),
+        ThfExpr::And(es) | ThfExpr::Or(es) => {
+            for x in es {
+                expect_o(decls, vars, x)?;
+            }
+            Ok(HoSort::O)
+        }
+        ThfExpr::Imp(a, b) | ThfExpr::Iff(a, b) => {
+            expect_o(decls, vars, a)?;
+            expect_o(decls, vars, b).map(|()| HoSort::O)
+        }
+        ThfExpr::Eq(a, b) => {
+            let sa = sort_of(decls, vars, a)?;
+            let sb = sort_of(decls, vars, b)?;
+            if sa != sb {
+                return Err(Reject::IllTyped(format!(
+                    "`{}` is {} but `{}` is {}",
+                    a.thf(),
+                    sa.thf(),
+                    b.thf(),
+                    sb.thf()
+                )));
+            }
+            Ok(HoSort::O)
+        }
+        ThfExpr::Forall(v, sort, body) | ThfExpr::Exists(v, sort, body) => {
+            let saved = vars.insert(*v, sort.clone());
+            let r = expect_o(decls, vars, body);
+            restore_var(vars, *v, saved);
+            r.map(|()| HoSort::O)
+        }
+        ThfExpr::Lam(..) => Err(Reject::Fatal(
+            "lambda reached the native HOL lowering (KappaFn is lambda-lifted upstream)"
+                .to_string(),
+        )),
+    }
 }
 
 fn restore_var(map: &mut HashMap<u32, HoSort>, v: u32, saved: Option<HoSort>) {
@@ -148,9 +275,15 @@ impl<'a> LowerCx<'a> {
             },
             ThfExpr::Imp(a, b) => self.formula(a)?.imp(self.formula(b)?),
             ThfExpr::Iff(a, b) => self.formula(a)?.iff(self.formula(b)?),
-            // THF equalities from our lowering are between `$i` terms.
+            // An equality at the sort of its sides (checked equal by
+            // `check_formula`): `$i` mostly, but `$o` and arrows occur.
             ThfExpr::Eq(a, b) => {
-                SysFormula::new_eq_typed(self.term(a)?, self.term(b)?, SysSort::default_sort())
+                let mut vars = self.var_sorts.clone();
+                let sort = match sort_of(&self.decl_sorts, &mut vars, a) {
+                    Ok(s) => self.sort(&s),
+                    Err(Reject::IllTyped(m) | Reject::Fatal(m)) => return Err(m),
+                };
+                SysFormula::new_eq_typed(self.term(a)?, self.term(b)?, sort)
             }
             ThfExpr::Forall(v, sort, body) => {
                 let s = self.sort(sort);
@@ -216,5 +349,106 @@ impl<'a> LowerCx<'a> {
                 f.as_bool_term()
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trans::ir::ThfConst;
+
+    fn c(name: &str) -> ThfExpr {
+        ThfExpr::Const(name.to_string())
+    }
+
+    fn app(f: ThfExpr, a: ThfExpr) -> ThfExpr {
+        ThfExpr::App(Box::new(f), Box::new(a))
+    }
+
+    fn arrow(a: HoSort, b: HoSort) -> HoSort {
+        HoSort::Fn(Box::new(a), Box::new(b))
+    }
+
+    /// `p : $i > $o`, `a : $i`, `q : $o`.
+    fn problem() -> HoProblem {
+        let mut p = HoProblem::new();
+        for (name, sort) in [
+            ("p", arrow(HoSort::I, HoSort::O)),
+            ("a", HoSort::I),
+            ("q", HoSort::O),
+        ] {
+            p.declare(ThfConst {
+                name: name.to_string(),
+                sort,
+            });
+        }
+        p
+    }
+
+    fn check(p: &HoProblem, e: &ThfExpr) -> Result<(), Reject> {
+        let decls = p
+            .decls()
+            .iter()
+            .map(|d| (d.name.as_str(), &d.sort))
+            .collect();
+        check_formula(&decls, e)
+    }
+
+    #[test]
+    fn a_well_typed_application_passes() {
+        let p = problem();
+        assert_eq!(check(&p, &app(c("p"), c("a"))), Ok(()));
+        let x = ThfExpr::Forall(0, HoSort::I, Box::new(app(c("p"), ThfExpr::Var(0))));
+        assert_eq!(check(&p, &x), Ok(()));
+    }
+
+    #[test]
+    fn an_argument_of_the_wrong_sort_is_ill_typed() {
+        let p = problem();
+        assert!(matches!(
+            check(&p, &app(c("p"), c("q"))),
+            Err(Reject::IllTyped(_))
+        ));
+        let x = ThfExpr::Forall(0, HoSort::O, Box::new(app(c("p"), ThfExpr::Var(0))));
+        assert!(matches!(check(&p, &x), Err(Reject::IllTyped(_))));
+    }
+
+    #[test]
+    fn applying_a_non_function_or_equating_mixed_sorts_is_ill_typed() {
+        let p = problem();
+        assert!(matches!(
+            check(&p, &app(c("a"), c("a"))),
+            Err(Reject::IllTyped(_))
+        ));
+        let eq = ThfExpr::Eq(Box::new(c("a")), Box::new(c("q")));
+        assert!(matches!(check(&p, &eq), Err(Reject::IllTyped(_))));
+        // A `$i` term in formula position.
+        assert!(matches!(check(&p, &c("a")), Err(Reject::IllTyped(_))));
+    }
+
+    #[test]
+    fn an_ill_typed_axiom_is_dropped_instead_of_aborting_the_process() {
+        // `p @ q` makes Vampire's term sharing throw a C++ exception; across
+        // the FFI that aborted sumo ("Rust cannot catch foreign exceptions").
+        let mut p = problem();
+        p.with_axiom(app(c("p"), c("q")));
+        p.with_axiom(app(c("p"), c("a")));
+        p.conjecture(app(c("p"), c("a")));
+        assert!(lower_ho_problem(&p, Options::new()).is_ok());
+
+        let mut bad = problem();
+        bad.conjecture(app(c("p"), c("q")));
+        let err = lower_ho_problem(&bad, Options::new())
+            .err()
+            .expect("rejected");
+        assert!(err.starts_with("ill-typed conjecture"), "{err}");
+    }
+
+    #[test]
+    fn an_equality_between_booleans_lowers() {
+        let mut p = problem();
+        p.with_axiom(ThfExpr::Eq(Box::new(c("q")), Box::new(c("q"))));
+        p.conjecture(app(c("p"), c("a")));
+        assert!(lower_ho_problem(&p, Options::new()).is_ok());
     }
 }
