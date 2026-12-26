@@ -262,6 +262,14 @@ pub(crate) fn vampire_cli_args_with_portfolio(
     }
     if portfolio {
         args.extend(["--schedule".into(), "casc".into()]);
+        // Vampire gives each portfolio strategy a fresh random seed per run
+        // unless told otherwise, so the same problem can prove on one run
+        // and time out on the next.  Fixed seeds make a verdict
+        // reproducible.
+        args.extend([
+            "--randomize_seed_for_portfolio_workers".into(),
+            "off".into(),
+        ]);
     }
     args
 }
@@ -632,6 +640,18 @@ mod args_tests {
         assert!(args.windows(2).any(|a| a == ["--schedule", "casc"]));
         assert!(args.windows(2).any(|a| a == ["-t", "42"]));
         assert!(args.windows(2).any(|a| a == ["-p", "tptp"]));
+    }
+
+    #[test]
+    fn portfolio_args_fix_the_worker_seeds() {
+        let args = vampire_cli_args_with_portfolio("42", true, false);
+        assert!(args
+            .windows(2)
+            .any(|a| a == ["--randomize_seed_for_portfolio_workers", "off"]));
+        let single = vampire_cli_args_with_portfolio("42", false, false);
+        assert!(!single
+            .iter()
+            .any(|a| a == "--randomize_seed_for_portfolio_workers"));
     }
 
     #[test]
