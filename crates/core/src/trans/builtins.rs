@@ -103,7 +103,7 @@ impl From<TPTPConstant> for IrF {
 /// | `FloorFn`          | `$floor` (+ optional `$to_int`)   |
 /// | `CeilingFn`        | `$ceiling`                        |
 /// | `RoundFn`          | `$round`                          |
-/// | `RemainderFn`      | `$remainder_t`                    |
+/// | `RemainderFn`      | `$remainder_f`                    |
 ///
 /// The `sort` argument selects the right `Interp` family (Int / Rat / Real).
 /// When sort is `Individual` (unknown), the Real family is used as the
@@ -200,8 +200,10 @@ impl SumoArith {
     /// `DivisionFn` with `Integer` sort emits `$quotient_e` (Euclidean
     /// integer division); all other sorts emit `$quotient`.
     ///
-    /// `RemainderFn` always uses the integer interpretation (`$remainder_t`)
-    /// regardless of sort — TPTP defines remainder only over integers.
+    /// `RemainderFn` always uses the integer interpretation regardless of
+    /// sort: TPTP defines remainder only over integers.  It is the floor
+    /// remainder `$remainder_f`: SUMO gives the result the sign of the divisor
+    /// and defines it by `N1 = (FloorFn (DivisionFn N1 N2)) * N2 + R`.
     ///
     /// Returns `None` if called on a comparison predicate variant.
     pub(crate) fn to_ir_fn(&self, sort: KifSort) -> Option<IrFn> {
@@ -232,7 +234,7 @@ impl SumoArith {
             (Self::RoundFn, KifSort::Rational) => Interp::RatRound,
             (Self::RoundFn, _) => Interp::RealRound,
 
-            (Self::RemainderFn, _) => Interp::IntRemainderT,
+            (Self::RemainderFn, _) => Interp::IntRemainderF,
 
             _ => return None, // comparison predicate variant
         };
@@ -303,5 +305,19 @@ mod numeric_const_tests {
         assert_eq!(numeric_constant_value("Dog"), None);
         assert_eq!(numeric_constant_value("Human"), None);
         assert_eq!(numeric_constant_value(""), None);
+    }
+}
+
+#[cfg(test)]
+mod sumo_arith_tests {
+    use super::*;
+
+    #[test]
+    fn remainder_is_the_floor_remainder_at_every_sort() {
+        let rem = SumoArith::from_sumo_name("RemainderFn").expect("RemainderFn is arithmetic");
+        for sort in [KifSort::Integer, KifSort::Rational, KifSort::Individual] {
+            let f = rem.to_ir_fn(sort).expect("RemainderFn is a function");
+            assert_eq!(f.name(), "$remainder_f");
+        }
     }
 }

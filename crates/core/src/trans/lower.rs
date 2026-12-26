@@ -236,12 +236,7 @@ impl TranslationLayer {
             let (remap, vids) = vars.register(&self.semantic.syntactic, sid);
 
             let var_sorts: VarSorts = if typed {
-                self.semantic
-                    .classify_formula_scoped(sid, s)
-                    .into_iter()
-                    .filter(|(k, _)| vids.contains_key(k))
-                    .map(|(k, sc)| (k, self.class_inference_to_sort(&sc.class)))
-                    .collect()
+                self.classified_var_sorts(sid, s, &vids)
             } else {
                 VarSorts::new()
             };
@@ -359,12 +354,7 @@ impl TranslationLayer {
         // Variable sorts come from the formula ITSELF (instance guards, domain
         // positions, defining literal equalities), resolved once per root.
         let mut var_sorts: VarSorts = if typed {
-            self.semantic
-                .classify_formula_scoped(sid, scope)
-                .into_iter()
-                .filter(|(k, _)| all.contains_key(k))
-                .map(|(k, sc)| (k, self.class_inference_to_sort(&sc.class)))
-                .collect()
+            self.classified_var_sorts(sid, scope, &all)
         } else {
             VarSorts::new()
         };
@@ -971,7 +961,7 @@ impl TranslationLayer {
 /// The TFF sort-suffix for a relation/function variant: each non-Individual
 /// position contributes `<pos><code>` (`In`/`Ra`/`Re`), with the return at
 /// position 0 for functions.  All-Individual signatures get the empty suffix.
-fn tff_sort_suffix(args: &[Sort], ret: Option<Sort>) -> String {
+pub(in crate::trans) fn tff_sort_suffix(args: &[Sort], ret: Option<Sort>) -> String {
     let any_typed =
         args.iter().any(|s| *s != Sort::Individual) || ret.is_some_and(|r| r != Sort::Individual);
     if !any_typed {

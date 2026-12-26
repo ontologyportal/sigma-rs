@@ -46,6 +46,14 @@ impl ProblemIr {
             ProblemIr::Ho(p) => p.axioms().len(),
         }
     }
+
+    /// Whether the problem has a conjecture, whichever representation.
+    pub fn has_conjecture(&self) -> bool {
+        match self {
+            ProblemIr::Fo(p) => p.conjecture_ref().is_some(),
+            ProblemIr::Ho(p) => p.conjecture_ref().is_some(),
+        }
+    }
 }
 pub use symbol::{Function, Interp, Predicate, Sort};
 pub use term::{Term, VarId};
@@ -69,4 +77,18 @@ pub use tptp_parse::{ParseError as TptpParseError, TptpParser};
 #[cfg(feature = "external-prover")]
 pub fn parse_tptp(input: &str) -> Result<Problem, TptpParseError> {
     TptpParser::parse(input)
+}
+
+#[cfg(all(test, feature = "external-prover"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_conjecture_reports_either_representation() {
+        let mut ho = HoProblem::new();
+        assert!(!ProblemIr::Ho(Box::new(ho.clone())).has_conjecture());
+        ho.conjecture(ThfExpr::Const("s__q".into()));
+        assert!(ProblemIr::Ho(Box::new(ho)).has_conjecture());
+        assert!(!ProblemIr::Fo(Box::new(Problem::default())).has_conjecture());
+    }
 }

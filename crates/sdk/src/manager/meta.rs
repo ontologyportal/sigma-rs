@@ -260,7 +260,7 @@ const OPTIONS: &[OptionMeta] = &[
     // -- Backend / language defaults -----------------------------------------
     OptionMeta { field: "backend", json_paths: &["default_backend"], long: "backend", short: None,
         env: Some("SIGMA_BACKEND"), scope: Scope::Subsystems(PROVERS), kind: Kind::Str,
-        help: "Prover backend: 'native' (in-process saturation), 'subprocess' (forks `vampire` on PATH), 'e'/'eprover', or 'embedded' (requires the integrated-prover build)." },
+        help: "Prover backend: 'native' (in-process saturation), 'subprocess' (forks `vampire` on PATH), 'e'/'eprover', 'embedded' (requires the integrated-prover build), or 'tha' (THA-Vampire: THF with THF arithmetic, Vampire's portfolio)." },
     // `--lang` fans out like `--timeout`: the root field drives translation /
     // export, `external_prover.tptpLang` drives the subprocess/embedded prover
     // mode (`ExternalOpts.mode`) — patching only the root left the prover on
@@ -272,6 +272,9 @@ const OPTIONS: &[OptionMeta] = &[
     OptionMeta { field: "modal", json_paths: &["external_prover.modal"], long: "modal", short: None,
         env: None, scope: Scope::Subsystems(TRANSLATORS), kind: Kind::Bool,
         help: "Translate modal and higher-order operators (knows, believes, holdsDuring, modalAttribute, ...) with the possible-worlds (Kripke) THF encoding, for Vampire. Implies --lang thf." },
+    OptionMeta { field: "thf_arith", json_paths: &["thf_arith"], long: "thf-arith", short: None,
+        env: None, scope: Scope::Subsystems(TRANSLATORS), kind: Kind::Bool,
+        help: "THF arithmetic: emit $int/$rat/$real numerals, numeric argument sorts and $sum/$less/... in THF (and --modal) problems instead of opaque n__ constants. Needs a prover with THF arithmetic." },
     OptionMeta { field: "real_numbers", json_paths: &["real_numbers"], long: "real-numbers", short: None,
         env: None, scope: Scope::Subsystems(TRANSLATORS), kind: Kind::Bool,
         help: "Cast every TFF numeric to $real (no $int/$rat, no $to_real coercions). Default: on for the E backend under TFF, off otherwise." },
@@ -319,6 +322,9 @@ const OPTIONS: &[OptionMeta] = &[
     OptionMeta { field: "eprover", json_paths: &["eprover"], long: "eprover", short: None,
         env: Some("SIGMA_EPROVER"), scope: Scope::Subsystems(PROVERS), kind: Kind::Path,
         help: "Path to the E prover executable." },
+    OptionMeta { field: "tha_vampire", json_paths: &["tha_vampire"], long: "tha-vampire", short: None,
+        env: Some("SIGMA_THA_VAMPIRE"), scope: Scope::Subsystems(PROVERS), kind: Kind::Path,
+        help: "Path to THA-Vampire, the Vampire build with THF arithmetic run by the 'tha' backend (default: 'vampire-tha' on PATH)." },
     OptionMeta { field: "leo", json_paths: &["leo_executable"], long: "leo", short: None,
         env: None, scope: Scope::Subsystems(PROVERS), kind: Kind::Path,
         help: "Path to the LEO higher-order ATP." },

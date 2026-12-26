@@ -39,6 +39,23 @@ use crate::{Element, Literal, SymbolId};
 pub(in crate::trans) type VarSorts = HashMap<SymbolId, Sort>;
 
 impl TranslationLayer {
+    /// The numeric sorts of `sid`'s variables that occur in `keep`: the
+    /// per-root formula classification (instance guards, domain positions,
+    /// defining literal equalities) collapsed to TFF sorts.
+    pub(in crate::trans) fn classified_var_sorts(
+        &self,
+        sid: crate::SentenceId,
+        scope: Scope,
+        keep: &HashMap<SymbolId, u32>,
+    ) -> VarSorts {
+        self.semantic
+            .classify_formula_scoped(sid, scope)
+            .into_iter()
+            .filter(|(k, _)| keep.contains_key(k))
+            .map(|(k, sc)| (k, self.class_inference_to_sort(&sc.class)))
+            .collect()
+    }
+
     /// The declared return sort of a relation/function (Individual default).
     /// `Polymorphic` annotations are not consumed yet (variant selection is
     /// call-site), so they fall back to Individual.  `Base` reads the memoised

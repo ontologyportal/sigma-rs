@@ -567,6 +567,9 @@ fn try_extract_edge_from(
     let to = match classify_arg(sentence.elements.get(1)) {
         EdgeArg::Id(id) => id,
         EdgeArg::Skip => return None,
+        // A number or string is an individual, so `(instance 5 Number)` is
+        // well formed; it just has no symbol to hang an edge on.
+        EdgeArg::Bad if rel == TaxRelation::Instance => return None,
         EdgeArg::Bad => {
             return Some(Err(Box::new(DomainMismatch {
                 sid,
@@ -776,6 +779,34 @@ mod term_parent_tests {
 
     fn tracked(kb: &KnowledgeBase<TranslationLayer>) -> usize {
         kb.layer.semantic.tax_edges.side().term_parents.len()
+    }
+
+    #[test]
+    fn a_literal_instance_is_no_domain_mismatch_but_a_literal_subclass_is() {
+        let mut kb = KnowledgeBase::<TranslationLayer>::new();
+        reload(&mut kb, "tax.kif", TAXONOMY);
+        let mismatches = |kb: &mut KnowledgeBase<TranslationLayer>, file: &str, text: &str| {
+            let source = SourceFile::kif(PathBuf::from(file), text.to_string());
+            let r = kb.load_and_promote(source, file);
+            r.diagnostics
+                .iter()
+                .filter(|d| d.code == "domain-mismatch")
+                .count()
+        };
+        assert_eq!(
+            mismatches(
+                &mut kb,
+                "num.kif",
+                "(instance 5 Entity)\n(instance \"a\" Entity)"
+            ),
+            0,
+            "a number or a string is an individual"
+        );
+        assert_eq!(
+            mismatches(&mut kb, "bad.kif", "(subclass 5 Entity)"),
+            1,
+            "a number is not a class"
+        );
     }
 
     #[test]

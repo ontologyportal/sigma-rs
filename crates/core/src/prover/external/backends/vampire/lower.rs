@@ -125,6 +125,9 @@ fn lower_interp(i: ir::Interp) -> SysInterp {
         ir::Interp::RealQuotient => SysInterp::RealQuotient,
         ir::Interp::IntQuotientE => SysInterp::IntQuotientE,
         ir::Interp::IntRemainderT => SysInterp::IntRemainderT,
+        // vampire-rs binds no `$remainder_f`; the two agree for a non-negative
+        // dividend and a positive divisor.
+        ir::Interp::IntRemainderF => SysInterp::IntRemainderT,
         ir::Interp::IntFloor => SysInterp::IntFloor,
         ir::Interp::IntCeiling => SysInterp::IntCeiling,
         ir::Interp::IntTruncate => SysInterp::IntTruncate,
