@@ -11,6 +11,8 @@
 //     `proof_steps_to_kif`);
 //   * `tstp`  — TSTP transcript parsing + SUO-KIF binding extraction, consumed
 //     by the subprocess backends (previously `prover::tptp_proof`).
+//   * `thf`   — THF proof steps rewritten as first-order TFF where they are
+//     first-order, so a THF refutation gets a SUO-KIF proof view;
 //   * `graphviz` — `render_graphviz`, proof → Graphviz DOT digraph.
 //
 // Everything is re-exported flat at `crate::prover::proof::*`, so the module
@@ -25,6 +27,9 @@ mod model;
 // by `prover::vampire_proof`, which the browser bridge shares.
 #[cfg(feature = "external-prover")]
 pub(crate) mod tstp;
+// THF proof steps, read back into the first-order form `tstp` consumes.
+#[cfg(feature = "external-prover")]
+pub(crate) mod thf;
 
 pub use model::{IrProofStep, KifProofStep};
 // Only `tstp::proof_steps_to_ir` (ask-only: needs `IrProofStep`) consumes
