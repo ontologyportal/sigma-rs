@@ -77,6 +77,9 @@ fn write_preferences(w: &mut W, m: &KBManager) {
     pref(w, KB_DIR, &m.kb_dir.display().to_string());
     pref(w, LANGUAGE, &m.language);
     pref(w, LEO_EXECUTABLE, &m.leo_executable.display().to_string());
+    if !m.tha_vampire.as_os_str().is_empty() {
+        pref(w, THA_VAMPIRE, &m.tha_vampire.display().to_string());
+    }
     pref(w, LIMIT, &m.limit.to_string());
     pref(w, LOAD_LEXICONS, yn(m.load_lexicons));
     pref(w, LOG_DIR, &m.log_dir.display().to_string());
@@ -86,6 +89,9 @@ fn write_preferences(w: &mut W, m: &KBManager) {
     pref(w, PROSE, yn(m.prose));
     if let Some(rn) = m.real_numbers {
         pref(w, REAL_NUMBERS, yn(rn));
+    }
+    if m.thf_arith {
+        pref(w, THF_ARITH, yn(true));
     }
     pref(w, SHOW_KIF, yn(m.show_kif));
     pref(w, SUMOKBNAME, &m.sumokbname);

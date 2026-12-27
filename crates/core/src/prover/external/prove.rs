@@ -2,7 +2,7 @@
 //
 // Proving driver for external provers
 
-use super::super::ProverResult;
+use super::super::{ProverResult, ProverStatus};
 use super::backends::{ProverMode, ProverOpts, ProverRunner};
 use super::{Conjecture, ExternalOpts, ExternalProverLayer};
 
@@ -29,6 +29,16 @@ impl<T: crate::trans::HasTranslation + 'static> ExternalProverLayer<T> {
             opts.modal,
             ctx,
         );
+        // A query whose conjecture did not lower would run as a bare
+        // consistency check of the axioms: report it instead.
+        if !query_sids.is_empty() && !built.problem.has_conjecture() {
+            let result = ProverResult {
+                status: ProverStatus::InputError,
+                raw_output: format!("the conjecture could not be translated to {:?}", opts.mode),
+                ..Default::default()
+            };
+            return (result, built.raw_selected);
+        }
         let prover_opts = ProverOpts {
             timeout_secs: slice as u64,
             mode: ProverMode::Prove,

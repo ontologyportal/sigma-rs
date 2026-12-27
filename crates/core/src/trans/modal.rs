@@ -206,9 +206,11 @@ impl ModalVocab {
         self.operators.contains(base_constant(name))
     }
 
-    /// Whether `name` takes no world argument.
+    /// Whether `name` takes no world argument: a configured rigid relation,
+    /// or an interpreted TPTP symbol (`$sum`, `$less`, `$to_real`, ...),
+    /// whose meaning is the same in every world.
     pub(crate) fn is_rigid(&self, name: &str) -> bool {
-        self.rigid.contains(base_constant(name))
+        name.starts_with('$') || self.rigid.contains(base_constant(name))
     }
 
     /// The modal system of an operator or modality constant (default K).
@@ -234,12 +236,42 @@ impl ModalVocab {
     }
 }
 
-/// `s__partition__7` -> `s__partition`: strips a variable-arity suffix.
+/// `s__partition__7` -> `s__partition`, `s__YearFn__1InFn` -> `s__YearFn`:
+/// strips a THF-arithmetic sort suffix (`tff_sort_suffix`), then a
+/// variable-arity suffix.
 pub(crate) fn base_constant(name: &str) -> &str {
+    let name = match name.rsplit_once("__") {
+        Some((base, suffix)) if is_sort_suffix(suffix) => base,
+        _ => name,
+    };
     match name.rsplit_once("__") {
         Some((base, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => base,
         _ => name,
     }
+}
+
+/// `1InFn`, `0Re2InPred`: one or more `<position><In|Ra|Re>` codes and a
+/// `Fn` / `Pred` tail.
+fn is_sort_suffix(s: &str) -> bool {
+    let Some(mut rest) = s.strip_suffix("Fn").or_else(|| s.strip_suffix("Pred")) else {
+        return false;
+    };
+    let mut codes = 0;
+    while !rest.is_empty() {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return false;
+        }
+        let Some(after) = ["In", "Ra", "Re"]
+            .iter()
+            .find_map(|c| rest[digits..].strip_prefix(c))
+        else {
+            return false;
+        };
+        rest = after;
+        codes += 1;
+    }
+    codes > 0
 }
 
 /// The individual that names a modal operator inside an accessibility
@@ -437,6 +469,24 @@ mod tests {
         assert_eq!(base_constant("s__partition__7"), "s__partition");
         assert_eq!(base_constant("s__knows"), "s__knows");
         assert_eq!(base_constant("s__knows__m"), "s__knows__m");
+    }
+
+    #[test]
+    fn base_constant_strips_sort_suffixes() {
+        assert_eq!(base_constant("s__YearFn__1InFn"), "s__YearFn");
+        assert_eq!(base_constant("s__p__0Re2InPred"), "s__p");
+        assert_eq!(base_constant("s__partition__3__1InPred"), "s__partition");
+        assert_eq!(base_constant("s__Fn__Pred"), "s__Fn__Pred");
+        assert_eq!(base_constant("s__x__InFn"), "s__x__InFn");
+    }
+
+    #[test]
+    fn interpreted_symbols_are_rigid() {
+        let v = ModalVocab::get();
+        assert!(v.is_rigid("$sum"));
+        assert!(v.is_rigid("$less"));
+        assert!(v.is_rigid("s__YearFn__1InFn"));
+        assert!(!v.is_rigid("s__knows"));
     }
 
     #[test]

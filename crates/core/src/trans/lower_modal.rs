@@ -91,6 +91,8 @@ use crate::trans::ir::HoProblem;
 #[cfg(feature = "external-prover")]
 use crate::trans::ir::WORLD_SORT;
 use crate::trans::ir::{HoSort, ThfConst, ThfExpr};
+#[cfg(feature = "external-prover")]
+use crate::trans::lower_thf::hypotheses_first;
 use crate::trans::lower_thf::{ThfCached, ThfDrop, ThfEntry};
 use crate::trans::modal::{
     access_atom, accessibility, base_constant, guard_atom, holds_guard, neighborhood_atom,
@@ -241,6 +243,21 @@ impl<'a> Modalizer<'a> {
             }
             ThfExpr::App(..) => {
                 let (head, args) = spine(e);
+                if let ThfExpr::Var(v) = head {
+                    // A higher-order variable: a predicate variable's atom
+                    // takes the world, a function variable's term does not.
+                    let Some(sort @ HoSort::Fn(..)) = self.binders.get(v).cloned() else {
+                        return Err(ThfDrop::ModalUnsupported);
+                    };
+                    let mut out = Vec::with_capacity(args.len() + 1);
+                    for a in args {
+                        out.push(self.walk_at(Polarity::Both, a, w)?);
+                    }
+                    if sort.uncurry().1 == HoSort::O {
+                        out.push(w.clone());
+                    }
+                    return Ok(ThfExpr::apply(head.clone(), out));
+                }
                 let ThfExpr::Const(h) = head else {
                     return Err(ThfDrop::ModalUnsupported);
                 };
@@ -267,6 +284,19 @@ impl<'a> Modalizer<'a> {
                 Box::new(self.walk_at(Polarity::Both, a, w)?),
                 Box::new(self.walk_at(Polarity::Both, b, w)?),
             ),
+            ThfExpr::Eq(a, b)
+                if [a, b].iter().any(|x| match &***x {
+                    ThfExpr::Var(v) => self
+                        .binders
+                        .get(v)
+                        .is_some_and(|s| matches!(s, HoSort::Fn(..)) && s.uncurry().1 == HoSort::O),
+                    _ => false,
+                }) =>
+            {
+                // A world-indexed predicate variable equated with a rigid
+                // relation value cannot be typed.
+                return Err(ThfDrop::ModalUnsupported);
+            }
             ThfExpr::Eq(a, b) => ThfExpr::Eq(
                 Box::new(self.walk_at(Polarity::Both, a, w)?),
                 Box::new(self.walk_at(Polarity::Both, b, w)?),
@@ -467,12 +497,22 @@ impl<'a> Modalizer<'a> {
 }
 
 /// The modal sort of a quantified variable: a formula variable becomes a
-/// proposition, `w > $o`.  Predicate variables (`$i > $o`, from `KappaFn`)
-/// are not supported.
+/// proposition, `w > $o`; a predicate variable takes a world like any
+/// non-rigid relation (`$int > $o` becomes `$int > w > $o`); a function
+/// variable stays rigid.
 fn lift_binder(s: &HoSort) -> Result<HoSort, ThfDrop> {
     match s {
         HoSort::O => Ok(HoSort::Fn(Box::new(HoSort::W), Box::new(HoSort::O))),
-        HoSort::Fn(..) => Err(ThfDrop::ModalUnsupported),
+        HoSort::Fn(..) => {
+            let (mut args, ret) = s.uncurry();
+            if args.iter().any(|a| matches!(a, HoSort::O | HoSort::Fn(..))) {
+                return Err(ThfDrop::ModalUnsupported);
+            }
+            if ret == HoSort::O {
+                args.push(HoSort::W);
+            }
+            Ok(HoSort::curry(&args, ret))
+        }
         s => Ok(s.clone()),
     }
 }
@@ -610,13 +650,31 @@ impl TranslationLayer {
         problem.declare_type(WORLD_SORT);
         let mut sid_map: Vec<SentenceId> = Vec::new();
         let mut dropped = 0usize;
-        for &sid in &sids {
+        // The conjecture's declarations, then the hypotheses', take precedence:
+        // an axiom declaring one of their constants at another sort is dropped.
+        let conj = self
+            .lower_conjecture_thf(conjecture, query_scope)
+            .map(|cf| modalize(&cf, World::Conjecture));
+        if let Some(Ok(m)) = &conj {
+            for d in &m.decls {
+                problem.declare(d.clone());
+            }
+        }
+        for &sid in &hypotheses_first(&sids, seed_sids) {
             let entry = if hypotheses.contains(&sid) && self.root_vars(sid).1.is_empty() {
                 self.lower_fact_modal(sid)
             } else {
                 self.formula_modal(sid)
             };
             match entry {
+                ThfEntry::Formula(cf) if !problem.declares_consistently(&cf.decls) => {
+                    dropped += 1;
+                    crate::log!(
+                        Debug,
+                        "sigmakee_rs_core::trans",
+                        format!("modal thf: dropped sid {sid}: conflicting declaration")
+                    );
+                }
                 ThfEntry::Formula(cf) => {
                     for d in cf.decls {
                         problem.declare(d);
@@ -645,8 +703,8 @@ impl TranslationLayer {
             );
         }
 
-        if let Some(cf) = self.lower_conjecture_thf(conjecture, query_scope) {
-            match modalize(&cf, World::Conjecture) {
+        if let Some(m) = conj {
+            match m {
                 Ok(m) => {
                     for d in m.decls {
                         problem.declare(d);
@@ -711,6 +769,26 @@ mod tests {
         (subclass Human CognitiveAgent)
     ";
 
+    #[test]
+    fn a_predicate_variable_takes_a_world_and_a_function_variable_does_not() {
+        let pred = HoSort::curry(&[HoSort::Int], HoSort::O);
+        assert_eq!(
+            lift_binder(&pred).unwrap(),
+            HoSort::curry(&[HoSort::Int, HoSort::W], HoSort::O)
+        );
+        let func = HoSort::curry(&[HoSort::Int], HoSort::Int);
+        assert_eq!(lift_binder(&func).unwrap(), func);
+        let higher = HoSort::curry(&[pred], HoSort::O);
+        assert_eq!(lift_binder(&higher), Err(ThfDrop::ModalUnsupported));
+    }
+
+    #[test]
+    fn a_predicate_variable_atom_is_world_indexed() {
+        let t = make_trans("(=> (likes ?A ?B) (knows ?A (?P ?B)))");
+        let text = modal_of(&t, "likes").expr.thf();
+        assert!(text.contains(": $i > w > $o]"), "{text}");
+    }
+
     fn make_trans(extra: &str) -> TranslationLayer {
         let mut syn = SyntacticLayer::default();
         syn.load_kif(&format!("{SIGNATURES}\n{extra}"), "t");
@@ -747,6 +825,29 @@ mod tests {
 
     fn count(text: &str, pat: &str) -> usize {
         text.matches(pat).count()
+    }
+
+    #[test]
+    fn arithmetic_is_rigid() {
+        let t = make_trans("(holdsDuring (YearFn 2025) (knows John (lessThan 3 4)))");
+        t.set_thf_arith(true);
+        let c = modal_of(&t, "John");
+        let text = c.expr.thf();
+        // The comparison means the same in every world: no world argument,
+        // so knowing it needs no epistemic premise.
+        assert!(text.contains("($less @ 3 @ 4)"), "{text}");
+        assert!(!text.contains("($less @ 3 @ 4 @"), "{text}");
+        assert!(
+            text.contains("s__accreln2 @ s__holdsDuring__m @ (s__YearFn__1InFn @ 2025)"),
+            "{text}"
+        );
+        let sorts: HashMap<_, _> = c
+            .decls
+            .iter()
+            .map(|d| (d.name.as_str(), d.sort.thf()))
+            .collect();
+        assert_eq!(sorts["s__YearFn__1InFn"], "$int > $i");
+        assert!(!sorts.contains_key("$less"), "{sorts:?}");
     }
 
     #[test]

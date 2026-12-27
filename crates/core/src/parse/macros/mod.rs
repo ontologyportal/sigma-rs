@@ -14,6 +14,8 @@ pub(crate) use caf::{
 };
 pub(crate) use literals::decode_tptp_literals;
 pub(crate) use quantifiers::collapse_quantifiers;
+#[cfg(feature = "external-prover")]
+pub(crate) use quantifiers::shield_top_level_forall;
 pub(crate) use quantifiers::strip_top_level_forall;
 pub(crate) use row_vars::expand_row_vars;
 

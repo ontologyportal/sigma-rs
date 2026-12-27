@@ -213,12 +213,19 @@ pub(crate) fn docitems_to_proof_steps(doc: &[DocItem]) -> Vec<ProofStep> {
 /// re-filter the input despite the command-line SInE setting.
 #[cfg(feature = "external-prover")]
 pub fn vampire_cli_args(timeout_secs: &str) -> Vec<String> {
-    vampire_cli_args_with_portfolio(timeout_secs, false)
+    vampire_cli_args_with_portfolio(timeout_secs, false, true)
 }
 
 /// Build Vampire CLI arguments, optionally enabling its CASC portfolio.
+/// `axiom_names` passes `--output_axiom_names on`, which Vampire releases
+/// before July 2026 need to keep input names in proofs; later ones always
+/// keep them and reject the option.
 #[cfg(feature = "external-prover")]
-pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: bool) -> Vec<String> {
+pub(crate) fn vampire_cli_args_with_portfolio(
+    timeout_secs: &str,
+    portfolio: bool,
+    axiom_names: bool,
+) -> Vec<String> {
     let mut args = vec![
         "--mode".into(),
         if portfolio { "portfolio" } else { "vampire" }.into(),
@@ -249,16 +256,46 @@ pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: boo
         // path map each axiom-role step back to its source sid and
         // from there to a source location (survives CNF transforms
         // and alpha-renaming).
-        "--output_axiom_names".into(),
-        "on".into(),
     ];
+    if axiom_names {
+        args.extend(["--output_axiom_names".into(), "on".into()]);
+    }
     if portfolio {
         args.extend(["--schedule".into(), "casc".into()]);
+        // Vampire gives each portfolio strategy a fresh random seed per run
+        // unless told otherwise, so the same problem can prove on one run
+        // and time out on the next.  Fixed seeds make a verdict
+        // reproducible.
+        args.extend([
+            "--randomize_seed_for_portfolio_workers".into(),
+            "off".into(),
+        ]);
     }
     args
 }
 
 // -- Transcript -> ProverResult -------------------------------------------------
+
+/// Whether the proof block of a THF transcript has a `negated_conjecture`
+/// step.  The proof parser reads the first-order dialects only, so a THF
+/// proof's `thf(...)` steps never reach `parsed_steps`; only its
+/// first-order-looking residue (e.g. AVATAR `sat_conversion` steps) does.
+/// Looking at step headers inside the proof block -- not the whole
+/// transcript -- keeps echoed input from counting.
+fn thf_proof_negates_conjecture(transcript: &str) -> bool {
+    let (Some(start), Some(end)) = (
+        transcript.find("SZS output start"),
+        transcript.find("SZS output end"),
+    ) else {
+        return false;
+    };
+    end > start
+        && transcript[start..end].lines().any(|l| {
+            let l = l.trim_start();
+            l.starts_with("thf(")
+                && l.split(',').nth(1).map(str::trim) == Some("negated_conjecture")
+        })
+}
 
 /// Everything a Vampire runner does after capturing the CLI's stdout and
 /// stderr: SZS classification, the Theorem-vs-ContradictoryAxioms
@@ -281,7 +318,10 @@ pub fn result_from_transcript(
     let (doc, _parse_errors) = parse_szs(&combined, "vampire");
     let status_word = szs_status_word(&doc);
     let status = determine_status(&combined, status_word, &mode);
-    let parsed_steps = docitems_to_proof_steps(&doc);
+    // The TPTP grammar has no THF, so a THF refutation's steps are read by
+    // the THF reader; any other proof by the TPTP parse above.
+    let parsed_steps = super::proof::thf::thf_proof_steps(&combined)
+        .unwrap_or_else(|| docitems_to_proof_steps(&doc));
     let has_proof = !parsed_steps.is_empty();
     // Distinguish a genuine Theorem from ContradictoryAxioms that Vampire
     // mislabels: some schedules report `SZS status Theorem` even when the
@@ -294,6 +334,7 @@ pub fn result_from_transcript(
         && matches!(status, ProverStatus::Proved)
         && has_proof
         && !parsed_steps.iter().any(|s| s.role == "negated_conjecture")
+        && !thf_proof_negates_conjecture(&combined)
     {
         ProverStatus::Inconsistent
     } else {
@@ -474,6 +515,57 @@ mod tests {
     }
 
     #[test]
+    fn a_thf_proof_using_the_conjecture_stays_a_theorem() {
+        // The THF steps do not parse as first-order TPTP; only the AVATAR
+        // residue does.  The conjecture use must still be seen.
+        let raw = "\
+% SZS status Theorem for input
+% SZS output start Proof for input
+thf(type_def_5, type, w: $tType).
+thf(f1511,conjecture,(
+  (s__attribute @ s__Rex @ s__Hungry @ s__CW)),
+  file(unknown,conjecture)).
+thf(f1512,negated_conjecture,(
+  ~(s__attribute @ s__Rex @ s__Hungry @ s__CW)),
+  inference(negated_conjecture,[status(cth)],[f1511])).
+cnf(f20,plain,(
+  ~spl1_1),
+  inference(sat_conversion,[],[])).
+cnf(f21,plain,(
+  spl1_1),
+  inference(sat_conversion,[],[])).
+cnf(f22,plain,(
+  $false),
+  inference(rat,[],[f20,f21])).
+% SZS output end Proof for input
+";
+        assert_eq!(parsed(raw).status, ProverStatus::Proved);
+    }
+
+    #[test]
+    fn a_thf_proof_without_the_conjecture_is_inconsistent() {
+        let raw = "\
+% SZS status Theorem for input
+% SZS output start Proof for input
+thf(f1,axiom,(
+  s__p),
+  file(unknown,kb_1)).
+cnf(f20,plain,(
+  ~spl1_1),
+  inference(sat_conversion,[],[])).
+cnf(f21,plain,(
+  spl1_1),
+  inference(sat_conversion,[],[])).
+cnf(f22,plain,(
+  $false),
+  inference(rat,[],[f20,f21])).
+% SZS output end Proof for input
+thf(f9,negated_conjecture,(echoed input after the proof)).
+";
+        assert_eq!(parsed(raw).status, ProverStatus::Inconsistent);
+    }
+
+    #[test]
     fn derived_steps_are_labeled_by_their_inference_rule_not_plain() {
         let raw = "\
 % SZS status Theorem for input
@@ -546,10 +638,29 @@ mod args_tests {
 
     #[test]
     fn portfolio_args_select_casc_schedule() {
-        let args = vampire_cli_args_with_portfolio("42", true);
+        let args = vampire_cli_args_with_portfolio("42", true, true);
         assert!(args.windows(2).any(|a| a == ["--mode", "portfolio"]));
         assert!(args.windows(2).any(|a| a == ["--schedule", "casc"]));
         assert!(args.windows(2).any(|a| a == ["-t", "42"]));
+        assert!(args.windows(2).any(|a| a == ["-p", "tptp"]));
+    }
+
+    #[test]
+    fn portfolio_args_fix_the_worker_seeds() {
+        let args = vampire_cli_args_with_portfolio("42", true, false);
+        assert!(args
+            .windows(2)
+            .any(|a| a == ["--randomize_seed_for_portfolio_workers", "off"]));
+        let single = vampire_cli_args_with_portfolio("42", false, false);
+        assert!(!single
+            .iter()
+            .any(|a| a == "--randomize_seed_for_portfolio_workers"));
+    }
+
+    #[test]
+    fn args_omit_axiom_names_option_when_asked() {
+        let args = vampire_cli_args_with_portfolio("42", true, false);
+        assert!(!args.iter().any(|a| a == "--output_axiom_names"));
         assert!(args.windows(2).any(|a| a == ["-p", "tptp"]));
     }
 

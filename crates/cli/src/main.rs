@@ -16,7 +16,7 @@ use sigmakee::cli::{Cli, Cmd};
 // #[cfg(feature = "server")]
 // use sigmakee::cli::run_serve;
 
-use sigmakee_rs_sdk::manager::{KBManager, ProverOptsFor};
+use sigmakee_rs_sdk::manager::{KBManager, ProverOptsFor, THA_VAMPIRE_NAME};
 #[cfg(feature = "integrated-prover")]
 use sigmakee_rs_sdk::prover::external::backends::IntegratedVampireRunner;
 use sigmakee_rs_sdk::prover::external::backends::{EproverRunner, VampireRunner};
@@ -75,6 +75,7 @@ fn main_worker() {
     }
 
     init_logging(&cli, &manager);
+    apply_tha_defaults(&mut manager, &arg_matches);
 
     if let Some(name) = cli.kb.as_deref() {
         manager.set_current_kb(name);
@@ -358,6 +359,9 @@ fn main_worker() {
         if manager.real_numbers == Some(true) {
             kb.set_reals_only(true);
         }
+        if manager.thf_arith {
+            kb.set_thf_arith(true);
+        }
         dispatch_translation(
             Session::from_kb(kb, session_name),
             manager,
@@ -437,6 +441,9 @@ fn main_worker() {
                 });
                 if reals_only {
                     session.kb().set_reals_only(true);
+                }
+                if manager.thf_arith {
+                    session.kb().set_thf_arith(true);
                 }
                 if matches!(cli.command, Cmd::Load { .. }) {
                     ingest_constituents(
@@ -934,10 +941,24 @@ fn apply_global_overrides(cli: &Cli, manager: &mut KBManager) {
     manager.native_prover.profile = cli.profile;
 }
 
+/// The `tha` backend's defaults: THF with THF arithmetic, the output
+/// THA-Vampire reads, unless `--lang` / `--thf-arith` are given explicitly.
+fn apply_tha_defaults(manager: &mut KBManager, matches: &clap::ArgMatches) {
+    if !manager.is_tha_backend() {
+        return;
+    }
+    if !supplied(matches, "lang") {
+        manager.tptp_lang = "thf".into();
+        manager.external_prover.tptp_lang = "thf".into();
+    }
+    if !supplied(matches, "thf_arith") {
+        manager.thf_arith = true;
+    }
+}
+
 /// Whether the user (or its env var) supplied the projected option `field` on
 /// the active subcommand — for arms that special-case a flag's *presence* (e.g.
 /// `test`/`audit` reading `--timeout` / `--scope`).
-#[cfg(feature = "ask")]
 fn supplied(matches: &clap::ArgMatches, field: &str) -> bool {
     use clap::parser::ValueSource;
     matches.subcommand().is_some_and(|(_, sm)| {
@@ -962,6 +983,19 @@ fn build_runner(manager: &KBManager, keep: Option<PathBuf>, vampire_portfolio: b
         }
         #[cfg(feature = "integrated-prover")]
         "embedded" => Prover::VampireIntegrated(IntegratedVampireRunner),
+        // THA-Vampire: its THF arithmetic schedule runs inside the portfolio.
+        "tha" | "tha-vampire" => {
+            let path = manager.resolve_tha_vampire().unwrap_or_else(|e| {
+                log::warn!("{e}; falling back to '{THA_VAMPIRE_NAME}' on PATH");
+                PathBuf::from(THA_VAMPIRE_NAME)
+            });
+            Prover::VampireSubprocess(VampireRunner {
+                vampire_path: path,
+                tptp_dump_path: keep,
+                portfolio: true,
+                output_axiom_names: false,
+            })
+        }
         _ /* subprocess (or "embedded" / "native" without their features) */ => {
             #[cfg(not(feature = "integrated-prover"))]
             if manager.default_backend == "embedded" {
@@ -979,6 +1013,7 @@ fn build_runner(manager: &KBManager, keep: Option<PathBuf>, vampire_portfolio: b
                 vampire_path: path,
                 tptp_dump_path: keep,
                 portfolio: vampire_portfolio,
+                output_axiom_names: true,
             })
         }
     }
@@ -996,6 +1031,19 @@ mod report_load_tests {
             panic!("expected Vampire subprocess runner");
         };
         assert!(runner.portfolio);
+    }
+
+    #[test]
+    fn tha_runner_is_a_portfolio_subprocess_on_tha_vampire() {
+        let mut manager = KBManager::default();
+        manager.default_backend = "tha".into();
+        manager.tha_vampire = PathBuf::from("/definitely/not/here/vampire-tha");
+        let Prover::VampireSubprocess(runner) = build_runner(&manager, None, false) else {
+            panic!("expected Vampire subprocess runner");
+        };
+        assert!(runner.portfolio);
+        assert!(!runner.output_axiom_names);
+        assert_eq!(runner.vampire_path, PathBuf::from(THA_VAMPIRE_NAME));
     }
 
     #[test]
