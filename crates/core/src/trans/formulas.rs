@@ -666,6 +666,31 @@ mod tests {
     }
 
     #[test]
+    fn formula_tff_numeric_root_instance_holds_by_sort() {
+        let trans = make_trans(&format!(
+            "{INTEGER_ARITHMETIC_SIGNATURES}
+            (subclass PositiveInteger Integer)
+            (=> (and (instance ?N Integer) (lessThan 0 ?N)) (instance ?N PositiveInteger))"
+        ));
+        let tptp = tff_of(&trans, "PositiveInteger)");
+        assert!(tptp.contains("![X0: $int]"), "{tptp}");
+        assert!(tptp.contains("($less(0,X0) =>"), "{tptp}");
+        assert!(!tptp.contains("s__Integer)"), "{tptp}");
+        assert!(tptp.contains("s__PositiveInteger"), "{tptp}");
+    }
+
+    #[test]
+    fn formula_tff_instance_of_a_narrower_numeric_class_is_kept() {
+        let trans = make_trans(&format!(
+            "{INTEGER_ARITHMETIC_SIGNATURES}
+            (subclass PositiveInteger Integer)
+            (=> (age ?X ?N) (instance ?N PositiveInteger))"
+        ));
+        let tptp = tff_of(&trans, "PositiveInteger)");
+        assert!(tptp.contains("PositiveInteger"), "{tptp}");
+    }
+
+    #[test]
     fn formula_tff_has_declarations() {
         // A predicate in TFF mode should produce pred_decls in the cached entry.
         let trans = make_trans("(instance Fido Dog)");

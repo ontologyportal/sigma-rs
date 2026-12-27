@@ -216,6 +216,11 @@ pub fn vampire_cli_args(timeout_secs: &str) -> Vec<String> {
     vampire_cli_args_with_portfolio(timeout_secs, false)
 }
 
+/// Vampire's unification-with-abstraction setting for SUMO problems; see
+/// [`vampire_cli_args_with_portfolio`].
+#[cfg(feature = "external-prover")]
+pub(crate) const UNIFICATION_WITH_ABSTRACTION: &str = "one_side_interpreted";
+
 /// Build Vampire CLI arguments, optionally enabling its CASC portfolio.
 #[cfg(feature = "external-prover")]
 pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: bool) -> Vec<String> {
@@ -251,6 +256,13 @@ pub(crate) fn vampire_cli_args_with_portfolio(timeout_secs: &str, portfolio: boo
         // and alpha-renaming).
         "--output_axiom_names".into(),
         "on".into(),
+        // Vampire's `auto` setting becomes `alasca_main` on arithmetic
+        // problems, which cannot rewrite with an equation whose larger side
+        // is interpreted, such as SUMO's unit conversions
+        // `MeasureFn(X,AmpereHour) = MeasureFn($product(X,3600),Coulomb)`:
+        // `7200.0` never unifies with `$product(X,3600.0)`.
+        "--unification_with_abstraction".into(),
+        UNIFICATION_WITH_ABSTRACTION.into(),
     ];
     if portfolio {
         args.extend(["--schedule".into(), "casc".into()]);
@@ -543,6 +555,20 @@ fof(f2,axiom,(
 #[cfg(all(test, feature = "external-prover"))]
 mod args_tests {
     use super::{vampire_cli_args, vampire_cli_args_with_portfolio};
+
+    #[test]
+    fn args_unify_with_abstraction_on_one_interpreted_side() {
+        for args in [
+            vampire_cli_args("60"),
+            vampire_cli_args_with_portfolio("60", true),
+        ] {
+            assert!(
+                args.windows(2)
+                    .any(|a| a == ["--unification_with_abstraction", "one_side_interpreted"]),
+                "{args:?}"
+            );
+        }
+    }
 
     #[test]
     fn portfolio_args_select_casc_schedule() {

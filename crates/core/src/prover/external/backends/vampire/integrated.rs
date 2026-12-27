@@ -154,10 +154,18 @@ impl IntegratedVampireRunner {
             ProverMode::Prove => {
                 vp_opts.set_option("mode", "vampire");
                 vp_opts.set_option("sine_selection", "off");
+                vp_opts.set_option(
+                    "unification_with_abstraction",
+                    crate::prover::vampire_proof::UNIFICATION_WITH_ABSTRACTION,
+                );
             }
             ProverMode::CheckConsistency => {
                 vp_opts.set_option("mode", "vampire");
                 vp_opts.set_option("sine_selection", "off");
+                vp_opts.set_option(
+                    "unification_with_abstraction",
+                    crate::prover::vampire_proof::UNIFICATION_WITH_ABSTRACTION,
+                );
             }
         }
 
