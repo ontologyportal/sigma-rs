@@ -318,7 +318,10 @@ pub fn result_from_transcript(
     let (doc, _parse_errors) = parse_szs(&combined, "vampire");
     let status_word = szs_status_word(&doc);
     let status = determine_status(&combined, status_word, &mode);
-    let parsed_steps = docitems_to_proof_steps(&doc);
+    // The TPTP grammar has no THF, so a THF refutation's steps are read by
+    // the THF reader; any other proof by the TPTP parse above.
+    let parsed_steps = super::proof::thf::thf_proof_steps(&combined)
+        .unwrap_or_else(|| docitems_to_proof_steps(&doc));
     let has_proof = !parsed_steps.is_empty();
     // Distinguish a genuine Theorem from ContradictoryAxioms that Vampire
     // mislabels: some schedules report `SZS status Theorem` even when the
