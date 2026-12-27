@@ -38,6 +38,10 @@ SUMO_REAL_CLASS        = "RealNumber"
 SUMO_NUMBER_CLASS      = "Number"
 SUMO_RATIONAL_CLASS    = "RationalNumber"
 
+# The class of string literals ("..."), which the translation never states
+# instance facts for.
+SUMO_STRING_CLASS      = "SymbolicString"
+
 # ----------------------------------------------------------------------------
 # SUMO Taxonomy Classes
 # ----------------------------------------------------------------------------

@@ -666,6 +666,23 @@ mod tests {
     }
 
     #[test]
+    fn formula_tff_string_argument_gets_no_symbolic_string_guard() {
+        // A string literal is never stated to be a SymbolicString, so such a
+        // guard would stop the rule from ever firing on a string argument.
+        let trans = make_trans(
+            "(subclass Refrigerator Device)
+            (instance stateLevel TernaryPredicate)
+            (domain stateLevel 1 Device)
+            (domain stateLevel 2 SymbolicString)
+            (domain stateLevel 3 Integer)
+            (=> (stateLevel ?D ?S ?N) (deviceState ?D ?S))",
+        );
+        let tptp = tff_of(&trans, "deviceState");
+        assert!(tptp.contains("s__Device"), "{tptp}");
+        assert!(!tptp.contains("s__SymbolicString"), "{tptp}");
+    }
+
+    #[test]
     fn formula_tff_has_declarations() {
         // A predicate in TFF mode should produce pred_decls in the cached entry.
         let trans = make_trans("(instance Fido Dog)");

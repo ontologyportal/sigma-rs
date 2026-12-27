@@ -65,6 +65,9 @@ define_symbols_from_env! {
     // --- Root Symbol ---
     ROOT_SYMBOL           => "SUMO_ROOT_SYMBOL",
 
+    // --- Class of string literals ---
+    STRING_CLASS          => "SUMO_STRING_CLASS",
+
     // --- Meta Symbol ---
     FORMULA_SYMBOL        => "SUMO_FORMULA_SYMBOL",
     CLASS_SYMBOL          => "SUMO_CLASS_SYMBOL",

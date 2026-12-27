@@ -6,7 +6,7 @@ use smallvec::smallvec;
 
 use super::subst::{collect_conjuncts, decompose_implication};
 use crate::parse::ast::OpKind;
-use crate::semantics::consts::ROOT_SYMBOL;
+use crate::semantics::consts::{ROOT_SYMBOL, STRING_CLASS};
 use crate::semantics::types::{RelationDomain, Scope};
 use crate::semantics::SemanticLayer;
 use crate::syntactic::SyntacticLayer;
@@ -176,9 +176,13 @@ fn collect_var_uses(
             for (i, elem) in sentence.elements[1..].iter().enumerate() {
                 match elem {
                     // Requiring an explicit Entity fact would block rules
-                    // used to derive that fact.
+                    // used to derive that fact.  A string literal is never
+                    // stated to be a SymbolicString either, so that guard
+                    // would block every rule over a string argument.
                     Element::Variable { id, .. } => match domain.get(i) {
-                        Some(RelationDomain::Domain(class)) if *class != ROOT_SYMBOL.id() => {
+                        Some(RelationDomain::Domain(class))
+                            if *class != ROOT_SYMBOL.id() && *class != STRING_CLASS.id() =>
+                        {
                             out.entry(*id).or_default().push(*class);
                         }
                         _ => {}

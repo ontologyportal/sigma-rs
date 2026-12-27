@@ -1299,6 +1299,42 @@ fn inject_domain_guards_does_not_duplicate_existing_guards() {
 }
 
 #[test]
+fn inject_domain_guards_skips_symbolic_string_like_entity() {
+    let mut sem = semantic_from(
+        "(subclass Device Entity)
+         (instance statePowerRange TernaryPredicate)
+         (domain statePowerRange 1 Device)
+         (domain statePowerRange 2 SymbolicString)
+         (domain statePowerRange 3 Entity)
+         (=> (statePowerRange ?D ?S ?X) (relatedState ?D ?S))",
+    );
+    let (new_sids, _suppressed) = run_inject(&mut sem);
+    assert_eq!(new_sids.len(), 1);
+    let new_impl = sem.syntactic.sentence(new_sids[0]).unwrap();
+    let Some(Element::Sub(new_ant_sid)) = new_impl.elements.get(1) else {
+        panic!("expected Sub antecedent");
+    };
+    let new_ant = sem.syntactic.sentence(*new_ant_sid).unwrap();
+    let string_id = sem.syntactic.sym_id("SymbolicString").unwrap();
+    let guarded: Vec<SymbolId> = new_ant.elements[1..]
+        .iter()
+        .filter_map(|e| {
+            let Element::Sub(sid) = e else { return None };
+            match sem.syntactic.sentence(*sid)?.elements.get(2) {
+                Some(Element::Symbol(sym)) if sym.id() != string_id => Some(sym.id()),
+                Some(Element::Symbol(_)) => Some(string_id),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(
+        guarded,
+        vec![sem.syntactic.sym_id("Device").unwrap()],
+        "only ?D is guarded: neither SymbolicString nor Entity gets a guard"
+    );
+}
+
+#[test]
 fn inject_domain_guards_skips_implication_without_domain_axioms() {
     let mut sem = semantic_from("(=> (foo ?X) (bar ?X))");
     let (new_sids, suppressed) = run_inject(&mut sem);
