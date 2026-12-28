@@ -283,22 +283,6 @@ pub fn result_from_transcript(
     let status = determine_status(&combined, status_word, &mode);
     let parsed_steps = docitems_to_proof_steps(&doc);
     let has_proof = !parsed_steps.is_empty();
-    // Distinguish a genuine Theorem from ContradictoryAxioms that Vampire
-    // mislabels: some schedules report `SZS status Theorem` even when the
-    // refutation never used the negated conjecture (the axioms alone derive
-    // bottom -- SUMO carries known inconsistencies).  A proof without a
-    // negated-conjecture STEP (checked on the parsed roles, not the raw
-    // text -- the substring can appear in echoed input or schedule chatter)
-    // is an Inconsistent verdict, not a Proved one.
-    let status = if matches!(mode, ProverMode::Prove)
-        && matches!(status, ProverStatus::Proved)
-        && has_proof
-        && !parsed_steps.iter().any(|s| s.role == "negated_conjecture")
-    {
-        ProverStatus::Inconsistent
-    } else {
-        status
-    };
     crate::log!(
         Info,
         "sigmakee_rs_core::prover",
@@ -361,7 +345,9 @@ pub fn result_from_transcript(
 
     let output_parse = t_parse.elapsed();
     let termination = extract_termination_reason(&combined);
-    ProverResult {
+    // Some schedules report `SZS status Theorem` for a refutation that never
+    // used the negated conjecture (the axioms alone derive bottom).
+    let mut result = ProverResult {
         complete_saturation: None,
         given_steps: None,
         phase_profile: Vec::new(),
@@ -379,7 +365,9 @@ pub fn result_from_transcript(
             output_parse,
             ..Default::default()
         },
-    }
+    };
+    result.demote_conjecture_free_refutation();
+    result
 }
 
 /// Classify *why* Vampire stopped, for the autoscaling loop.  Parses the
@@ -511,6 +499,50 @@ fof(f5,plain,(
             !rules.contains(&"plain"),
             "a derived step must never surface the bare TPTP role: {rules:?}"
         );
+    }
+
+    #[test]
+    fn theorem_whose_refutation_uses_the_negated_conjecture_is_proved() {
+        let raw = "\
+% SZS status Theorem for input
+% SZS output start Proof for input
+fof(f1,axiom,(
+  s__p(s__a)),
+  file('/work/input.p',kb_1)).
+fof(f2,conjecture,(
+  s__p(s__a)),
+  file('/work/input.p',conjecture)).
+fof(f3,negated_conjecture,(
+  ~s__p(s__a)),
+  inference(negated_conjecture,[],[f2])).
+fof(f4,plain,(
+  $false),
+  inference(resolution,[],[f1,f3])).
+% SZS output end Proof for input
+";
+        assert_eq!(parsed(raw).status, ProverStatus::Proved);
+    }
+
+    #[test]
+    fn theorem_whose_refutation_skips_the_conjecture_is_inconsistent() {
+        let raw = "\
+% SZS status Theorem for input
+% SZS output start Proof for input
+fof(f1,axiom,(
+  s__p(s__a)),
+  file('/work/input.p',kb_1)).
+fof(f2,axiom,(
+  ~s__p(s__a)),
+  file('/work/input.p',kb_2)).
+fof(f3,plain,(
+  $false),
+  inference(resolution,[],[f1,f2])).
+% SZS output end Proof for input
+";
+        let result = parsed(raw);
+        assert_eq!(result.status, ProverStatus::Inconsistent);
+        assert!(result.bindings.is_empty());
+        assert!(!result.proof_kif.is_empty(), "the refutation is kept");
     }
 
     #[test]

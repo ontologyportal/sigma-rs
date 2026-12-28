@@ -648,6 +648,11 @@ where
                 manager.disable_selection = true;
             }
             manager.native_prover.step = step;
+            // A recorded proof is what shows whether a Theorem used its
+            // conjecture; keep one unless the user turned it off.
+            if !supplied(arg_matches, "want_proof") {
+                manager.native_prover.want_proof = true;
+            }
             // An explicit `--timeout` overrides every case; its absence means
             // "use each case's own `(time N)`". Clear the global budget so
             // `Session::test` stamps `tc.timeout` per case.

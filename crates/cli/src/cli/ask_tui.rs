@@ -254,7 +254,7 @@ fn render_result(conjecture: &str, result: &ProverResult) -> String {
         ProverStatus::Proved => "Proved",
         ProverStatus::Disproved => "Disproved",
         ProverStatus::Consistent => "Consistent",
-        ProverStatus::Inconsistent => "Inconsistent",
+        ProverStatus::Inconsistent => "ContradictoryAxioms",
         ProverStatus::Timeout => "Timeout",
         ProverStatus::InputError => "Input Error",
         ProverStatus::Unknown => "Unknown",

@@ -207,21 +207,6 @@ impl IntegratedVampireRunner {
         };
         let output_parse = t_output.elapsed();
 
-        // Distinguish a genuine Theorem from ContradictoryAxioms.  Embedded
-        // Vampire's FFI collapses both into `Proved`; a `Proved` whose
-        // refutation never used the negated conjecture means the selected
-        // axioms alone derive ⊥ → report `Inconsistent`, matching the
-        // subprocess backend (and `KnowledgeBase::ask_embedded`).
-        let status = if matches!(opts.mode, ProverMode::Prove)
-            && matches!(status, ProverStatus::Proved)
-            && !proof_kif.is_empty()
-            && !proof_kif.iter().any(|s| s.rule == "negated_conjecture")
-        {
-            ProverStatus::Inconsistent
-        } else {
-            status
-        };
-
         // raw_output: human-readable summary echoing the same
         // intent as the subprocess backend's stdout transcript
         // (subprocess: a multi-line `% SZS …` log; embedded: a
@@ -264,7 +249,9 @@ impl IntegratedVampireRunner {
             ProofRes::Unknown(UnknownReason::Other(_)) => Some(TerminationReason::Other),
         };
 
-        ProverResult {
+        // Embedded Vampire's FFI collapses Theorem and ContradictoryAxioms
+        // into `Proved`; the recorded proof tells them apart.
+        let mut result = ProverResult {
             status,
             raw_output,
             termination,
@@ -276,7 +263,9 @@ impl IntegratedVampireRunner {
                 output_parse,
             },
             ..Default::default()
-        }
+        };
+        result.demote_conjecture_free_refutation();
+        result
     }
 }
 

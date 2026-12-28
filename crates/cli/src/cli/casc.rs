@@ -300,6 +300,7 @@ fn print_summary(rows: &[Row], wall_secs: f64) {
         SzsStatus::Unsatisfiable,
         SzsStatus::CounterSatisfiable,
         SzsStatus::Satisfiable,
+        SzsStatus::ContradictoryAxioms,
         SzsStatus::GaveUp,
         SzsStatus::Timeout,
     ];
