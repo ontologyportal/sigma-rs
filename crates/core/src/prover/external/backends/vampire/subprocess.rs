@@ -5,13 +5,16 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
 use super::super::super::super::result::{ProverResult, ProverStatus, ProverTimings};
 use super::super::{ProverOpts, ProverRunner};
 
-use crate::prover::vampire_proof::{result_from_transcript, vampire_cli_args_with_portfolio};
+use crate::prover::vampire_proof::{
+    rejects_axiom_names_flag, result_from_transcript, vampire_cli_args_with_portfolio,
+    without_axiom_names_flag,
+};
 
 // -- VampireRunner -------------------------------------------------------------
 
@@ -109,46 +112,25 @@ impl ProverRunner for VampireRunner {
             "starting vampire prover".to_string()
         );
 
-        let mut command = Command::new(&self.vampire_path);
-        command.args(&args).arg(input_path);
-        #[cfg(windows)]
-        command.stdin(Stdio::null());
-        #[cfg(not(windows))]
-        command.stdin(Stdio::piped());
-        let mut child = match command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return ProverResult {
-                    status: ProverStatus::Unknown,
-                    raw_output: format!("Failed to spawn vampire: {}", e),
-                    ..Default::default()
-                }
-            }
-        };
-
-        // On Unix, write TPTP to Vampire's stdin then close it for EOF.
-        if let Some(mut stdin) = child.stdin.take() {
-            if let Err(e) = stdin.write_all(tptp.as_bytes()) {
-                crate::log!(
-                    Warn,
-                    "sigmakee_rs_core::prover",
-                    format!("failed to write to vampire stdin: {}", e)
-                );
-            }
-        }
-
         let t_prover = Instant::now();
-        let output = child.wait_with_output();
+        let mut output = self.run(&args, input_path, tptp);
+        if output.as_ref().is_ok_and(|o| {
+            rejects_axiom_names_flag(&String::from_utf8_lossy(&o.stdout))
+                || rejects_axiom_names_flag(&String::from_utf8_lossy(&o.stderr))
+        }) {
+            crate::log!(
+                Info,
+                "sigmakee_rs_core::prover",
+                "vampire rejects --output_axiom_names; rerunning without it".to_string()
+            );
+            output = self.run(&without_axiom_names_flag(args), input_path, tptp);
+        }
         let prover_run = t_prover.elapsed();
 
         match output {
             Err(e) => ProverResult {
                 status: ProverStatus::Unknown,
-                raw_output: format!("Failed to run vampire: {}", e),
+                raw_output: e,
                 timings: ProverTimings {
                     prover_run,
                     ..Default::default()
@@ -161,6 +143,38 @@ impl ProverRunner for VampireRunner {
                 result_from_transcript(&stdout, &stderr, opts.mode, prover_run)
             }
         }
+    }
+}
+
+impl VampireRunner {
+    /// Spawn Vampire once with `args` on `input_path`, feeding `tptp` on
+    /// stdin where the platform reads it from there.
+    fn run(&self, args: &[String], input_path: &Path, tptp: &str) -> Result<Output, String> {
+        let mut command = Command::new(&self.vampire_path);
+        command.args(args).arg(input_path);
+        #[cfg(windows)]
+        command.stdin(Stdio::null());
+        #[cfg(not(windows))]
+        command.stdin(Stdio::piped());
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn vampire: {}", e))?;
+
+        // On Unix, write TPTP to Vampire's stdin then close it for EOF.
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(e) = stdin.write_all(tptp.as_bytes()) {
+                crate::log!(
+                    Warn,
+                    "sigmakee_rs_core::prover",
+                    format!("failed to write to vampire stdin: {}", e)
+                );
+            }
+        }
+        child
+            .wait_with_output()
+            .map_err(|e| format!("Failed to run vampire: {}", e))
     }
 }
 
@@ -213,6 +227,19 @@ fof(f3,plain,(
         assert_eq!(steps[1].source_name.as_deref(), Some("kb_99"));
         // Derived step — no source name.
         assert_eq!(steps[2].source_name, None);
+    }
+
+    #[test]
+    fn source_name_extracted_from_quoted_name() {
+        // Vampire 5.1 always keeps input names and quotes them.
+        let body = "\
+fof(f1,axiom,(
+  s__holds(s__foo__m,s__A)),
+  file('/dev/stdin','kb_42')).
+";
+        let steps = parse_block(body);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].source_name.as_deref(), Some("kb_42"));
     }
 
     #[test]
