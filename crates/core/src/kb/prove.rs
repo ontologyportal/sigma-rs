@@ -966,7 +966,9 @@ fof(f4, plain, $false, inference(resolution, [], [f1, f3])).\n\
             seen: Mutex::new(Vec::new()),
         }));
         let roots = |kb: &KnowledgeBase<crate::prover::ExternalProverLayer>| {
-            kb.layer.semantic().syntactic.root_sids()
+            let mut sids = kb.layer.semantic().syntactic.root_sids();
+            sids.sort_unstable();
+            sids
         };
         let before = roots(&kb);
         let tc = TestCase {

@@ -304,10 +304,26 @@ impl SyntacticLayer {
                 // is precisely what the rescue exists to recover (the CSR
                 // "prove the KB inconsistent" family hides its contradiction
                 // in such facts).  Facts do not fan out in saturation the
-                // way rules do, so unconditional admission is cheap.
+                // way rules do, so unconditional admission is cheap.  The
+                // predicates of this round's rescued axioms count too: a
+                // rule rescued in the last round would otherwise arrive
+                // without the facts that fire it.
                 const FACT_CAP: usize = 256;
+                let mut fact_preds: Vec<SymbolId> = work_nonhub.iter().copied().collect();
+                for (_, _, heads) in &accepted {
+                    for &h in heads {
+                        let occ = idx.generality(h);
+                        if occ > 0
+                            && occ <= HUB_CAP
+                            && !work_nonhub.contains(&h)
+                            && !fact_preds.contains(&h)
+                        {
+                            fact_preds.push(h);
+                        }
+                    }
+                }
                 let mut fact_adds: Vec<SentenceId> = Vec::new();
-                'facts: for &s in &work_nonhub {
+                'facts: for &s in &fact_preds {
                     for &(_, aid) in idx.axioms_of_symbol(s).iter() {
                         if fact_adds.len() >= FACT_CAP {
                             break 'facts;
@@ -351,7 +367,7 @@ impl SyntacticLayer {
                 }
                 // Next round's frontier: the rescued axioms' NEW predicate-
                 // position symbols.
-                work = HashSet::new();
+                work.clear();
                 for (aid, _, heads) in accepted {
                     in_set.insert(aid);
                     included.push(aid);
@@ -364,5 +380,62 @@ impl SyntacticLayer {
             }
         });
         included
+    }
+}
+
+#[cfg(all(test, any(feature = "external-prover", feature = "native-prover")))]
+mod tests {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    use crate::syntactic::display::sentence_to_plain_kif;
+    use crate::KnowledgeBase;
+
+    fn kb_with(kif: &str) -> KnowledgeBase {
+        let mut kb = KnowledgeBase::new();
+        let r = kb.reload_kif(kif, &PathBuf::from("t.kif"), "t.kif");
+        assert!(r.ok, "load failed: {:?}", r.diagnostics);
+        kb.make_session_axiomatic("t.kif").expect("promote");
+        kb
+    }
+
+    /// The plain KIF of everything the rescue adds for a seed of `seed`
+    /// symbols, with nothing selected beforehand.
+    fn rescued(kb: &KnowledgeBase, seed: &[&str], rounds: usize) -> HashSet<String> {
+        let syn = kb.store_for_testing();
+        let seed: HashSet<_> = seed.iter().map(|s| syn.sym_id(s).unwrap()).collect();
+        syn.structural_include(&seed, &HashSet::new(), rounds, 32)
+            .into_iter()
+            .map(|sid| sentence_to_plain_kif(sid, syn))
+            .collect()
+    }
+
+    const KIF: &str = "(=> (and (rigid ?CLASS) (instance ?X ?CLASS) (same ?X ?Y)) (equal ?X ?Y))\n\
+                       (rigid Mammal)\n\
+                       (rigid Bird)\n\
+                       (subclass Mammal Animal)\n\
+                       (same A B)";
+
+    #[test]
+    fn facts_of_a_rescued_rules_new_predicate_come_with_it_in_the_last_round() {
+        let kb = kb_with(KIF);
+        let got = rescued(&kb, &["same"], 1);
+        assert!(
+            got.iter().any(|s| s.starts_with("(=> (and (rigid")),
+            "{got:?}"
+        );
+        assert!(got.contains("(rigid Mammal)"), "{got:?}");
+        assert!(got.contains("(rigid Bird)"), "{got:?}");
+        assert!(got.contains("(same A B)"), "frontier facts still admitted");
+        assert!(
+            !got.contains("(subclass Mammal Animal)"),
+            "only facts headed by a rescued predicate: {got:?}"
+        );
+    }
+
+    #[test]
+    fn a_seed_in_no_predicate_position_rescues_nothing() {
+        let kb = kb_with(KIF);
+        assert!(rescued(&kb, &["Bird"], 1).is_empty());
     }
 }
