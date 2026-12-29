@@ -346,7 +346,7 @@ const OPTIONS: &[OptionMeta] = &[
     OptionMeta { field: "step", json_paths: &["native_prover.step"], long: "step", short: None,
         env: None, scope: Scope::Subsystems(&[Ask, Test]), kind: Kind::Bool,
         help: "Interactively single-step the native prover: pause at each given-clause and inference. Use with ONE problem; runs single-threaded." },
-    OptionMeta { field: "scope", json_paths: &["native_prover.selection.tolerance"], long: "scope", short: None,
+    OptionMeta { field: "scope", json_paths: &["native_prover.selection.tolerance", "external_prover.selection.tolerance"], long: "scope", short: None,
         env: None, scope: Scope::Subsystems(&[Ask, Test, Translate, Audit, Sweep]), kind: Kind::Float,
         help: "SInE tolerance factor (>= 1.0) for the relevance filter. Higher values pull in more axioms — more recall but slower proving. Values below 1.0 are rejected." },
     OptionMeta { field: "autoscale", json_paths: &["native_prover.selection.autoscale"], long: "autoscale", short: None,
@@ -456,6 +456,20 @@ mod tests {
     }
 
     #[test]
+    fn scope_drives_both_prover_selections() {
+        let scope = KBManager::options()
+            .iter()
+            .find(|o| o.field == "scope")
+            .unwrap();
+        assert!(scope
+            .json_paths
+            .contains(&"native_prover.selection.tolerance"));
+        assert!(scope
+            .json_paths
+            .contains(&"external_prover.selection.tolerance"));
+    }
+
+    #[test]
     fn apply_overrides_patches_nested_and_fans_out() {
         let mut m = KBManager::default();
         let opts = KBManager::options();
@@ -468,6 +482,7 @@ mod tests {
         .unwrap();
         assert_eq!(m.default_backend, "subprocess");
         assert!((m.native_prover.selection.tolerance - 3.5).abs() < 1e-6);
+        assert!((m.external_prover.selection.tolerance - 3.5).abs() < 1e-6);
         assert_eq!(m.native_prover.time_limit_secs, 90);
         assert_eq!(m.external_prover.timeout_secs, 90);
     }
