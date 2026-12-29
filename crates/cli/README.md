@@ -193,7 +193,8 @@ sumo validate [FORMULA] [--parse] [--no-kb-check] [-f FILE]... [-d DIR]... [--db
 ```
 
 - **With `-f`/`-d` files** — parse → validate.
-- **With `FORMULA` only** — validate the formula against the loaded KB.
+- **With `FORMULA` only** — validate the formula against the loaded KB
+  (`-` reads the formula from stdin).
 - **No files, no formula** — re-validate every formula already in the database.
 
 | Flag | Default | Description |
@@ -213,7 +214,7 @@ sumo ask [FORMULA] [-t KIF]... [--timeout SECS] [--session KEY] [--backend NAME]
 
 | Flag | Default | Description |
 |---|---|---|
-| `FORMULA` | stdin | KIF conjecture to prove |
+| `FORMULA` | - | KIF conjecture to prove; `-` reads it from stdin |
 | `-t` / `--tell KIF` | — | Assert a KIF formula into the KB before asking (repeatable). Committed under `--session` |
 | `--timeout SECS` | `30` | Vampire proof-search timeout |
 | `--session KEY` | `default` | Session key for `--tell` assertions and TPTP hypothesis filtering |
@@ -247,7 +248,7 @@ any `-f` / `-d` / inline `FORMULA` is treated as a session assertion.
 
 | Flag | Default | Description |
 |---|---|---|
-| `FORMULA` | stdin | Inline KIF formula to translate |
+| `FORMULA` | - | Inline KIF formula to translate; `-` reads it from stdin |
 | `--lang fof\|tff` | `fof` | TPTP language variant (legacy in-memory mode only) |
 | `--show-numbers` | — | Emit numeric literals as-is instead of `n__N` tokens |
 | `--show-kif` | — | Emit a `% <original KIF>` comment before each TPTP formula |

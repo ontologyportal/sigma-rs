@@ -5,7 +5,7 @@ use sigmakee_rs_sdk::manager::KBManager;
 use sigmakee_rs_sdk::{HasTranslation, TopLayer, TptpOptions};
 use sigmakee_rs_sdk::{SdkError, Session, Source};
 
-use crate::cli::util::read_stdin;
+use crate::cli::util::formula_arg;
 
 /// Entry point for `sumo translate`.
 ///
@@ -47,11 +47,7 @@ where
         return true;
     }
 
-    // Stdin auto-detect: `read_stdin` internally checks `is_terminal()`
-    // and returns None when stdin is a TTY, so this is safe when run
-    // interactively.  Pipes (`cat foo.kif | sumo translate`) are
-    // consumed automatically.
-    let formula = formula.or_else(read_stdin);
+    let formula = formula_arg(formula);
 
     let opts: TptpOptions = TptpOptions {
         hide_numbers: !show_numbers,

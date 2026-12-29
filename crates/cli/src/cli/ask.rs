@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::cli::proof::{is_quiet_proof_format, print_proof};
-use crate::cli::util::read_stdin;
+use crate::cli::util::formula_arg;
 use crate::style::*;
 use sigmakee_rs_sdk::manager::{KBManager, ProverOptsFor};
 use sigmakee_rs_sdk::Session;
@@ -27,12 +27,10 @@ where
         tell.len()
     );
 
-    // Fail fast on a missing conjecture.  `read_stdin` checks `is_terminal()`
-    // and returns None on a TTY, so this is safe when run interactively.
-    let conjecture = match formula.or_else(read_stdin) {
+    let conjecture = match formula_arg(formula) {
         Some(f) => f,
         None => {
-            log::error!("ask requires a conjecture formula (supply as argument or via stdin)");
+            log::error!("ask requires a conjecture formula (an argument, or `-` to read stdin)");
             return false;
         }
     };
