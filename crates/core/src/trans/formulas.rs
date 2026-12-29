@@ -666,6 +666,21 @@ mod tests {
     }
 
     #[test]
+    fn formula_tff_remainder_takes_the_divisors_sign() {
+        let trans = make_trans(&format!(
+            "{INTEGER_ARITHMETIC_SIGNATURES}
+            (instance RemainderFn BinaryFunction)
+            (domain RemainderFn 1 Integer)
+            (domain RemainderFn 2 Integer)
+            (range RemainderFn Integer)
+            (=> (age ?X ?N) (lessThan (RemainderFn ?N 7) 10))"
+        ));
+        let tptp = tff_of(&trans, "lessThan");
+        assert!(tptp.contains("$remainder_f(X1,7)"), "{tptp}");
+        assert!(!tptp.contains("$remainder_t"), "{tptp}");
+    }
+
+    #[test]
     fn formula_tff_has_declarations() {
         // A predicate in TFF mode should produce pred_decls in the cached entry.
         let trans = make_trans("(instance Fido Dog)");

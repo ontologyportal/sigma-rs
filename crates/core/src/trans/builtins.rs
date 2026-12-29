@@ -103,7 +103,7 @@ impl From<TPTPConstant> for IrF {
 /// | `FloorFn`          | `$floor` (+ optional `$to_int`)   |
 /// | `CeilingFn`        | `$ceiling`                        |
 /// | `RoundFn`          | `$round`                          |
-/// | `RemainderFn`      | `$remainder_t`                    |
+/// | `RemainderFn`      | `$remainder_f`                    |
 ///
 /// The `sort` argument selects the right `Interp` family (Int / Rat / Real).
 /// When sort is `Individual` (unknown), the Real family is used as the
@@ -200,7 +200,8 @@ impl SumoArith {
     /// `DivisionFn` with `Integer` sort emits `$quotient_e` (Euclidean
     /// integer division); all other sorts emit `$quotient`.
     ///
-    /// `RemainderFn` always uses the integer interpretation (`$remainder_t`)
+    /// `RemainderFn` always uses the integer interpretation (`$remainder_f`,
+    /// whose result has the divisor's sign, as SUMO defines it with `FloorFn`)
     /// regardless of sort — TPTP defines remainder only over integers.
     ///
     /// Returns `None` if called on a comparison predicate variant.
@@ -232,7 +233,7 @@ impl SumoArith {
             (Self::RoundFn, KifSort::Rational) => Interp::RatRound,
             (Self::RoundFn, _) => Interp::RealRound,
 
-            (Self::RemainderFn, _) => Interp::IntRemainderT,
+            (Self::RemainderFn, _) => Interp::IntRemainderF,
 
             _ => return None, // comparison predicate variant
         };
@@ -303,5 +304,19 @@ mod numeric_const_tests {
         assert_eq!(numeric_constant_value("Dog"), None);
         assert_eq!(numeric_constant_value("Human"), None);
         assert_eq!(numeric_constant_value(""), None);
+    }
+}
+
+#[cfg(test)]
+mod arith_tests {
+    use super::*;
+
+    #[test]
+    fn remainder_is_floor_remainder_for_every_sort() {
+        for sort in [KifSort::Integer, KifSort::Rational, KifSort::Real] {
+            let f = SumoArith::RemainderFn.to_ir_fn(sort).expect("a function");
+            assert_eq!(f.interp(), Some(Interp::IntRemainderF));
+            assert_eq!(f.name(), "$remainder_f");
+        }
     }
 }
