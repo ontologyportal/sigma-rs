@@ -265,7 +265,30 @@ impl SemanticLayer {
         subject: SymbolId,
         scope: Scope,
     ) -> Vec<SentenceId> {
-        self.scope_filter_sids(self.syntactic.by_head_arg1(head, subject), scope)
+        let candidates: Vec<SentenceId> = self
+            .syntactic
+            .by_head_arg1(head, subject)
+            .into_iter()
+            .filter(|&sid| self.has_subject(sid, subject))
+            .collect();
+        self.scope_filter_sids(candidates, scope)
+    }
+
+    /// Whether root `sid`'s first argument is the symbol `subject`.
+    ///
+    /// The residue index leaves a seat it cannot represent -- a variable, or a
+    /// compound term carrying one -- open, so a subject probe returns such a
+    /// root as a candidate whatever its first argument is. A caller reading
+    /// the result as a fact about `subject` has to confirm the seat:
+    /// `(subclass (KappaFn ?X ...) Object)` otherwise answers a subject query
+    /// for every class.
+    pub(crate) fn has_subject(&self, sid: SentenceId, subject: SymbolId) -> bool {
+        self.syntactic.sentence(sid).is_some_and(|sentence| {
+            matches!(
+                sentence.elements.get(1),
+                Some(Element::Symbol(arg)) if arg.id() == subject
+            )
+        })
     }
 
     /// Whether `rel` is a propositional-attitude relation (`believes`,

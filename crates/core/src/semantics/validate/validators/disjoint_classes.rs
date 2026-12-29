@@ -381,6 +381,25 @@ mod tests {
         assert!(!codes_in(&layer, seedling).contains(&"E015"));
     }
 
+    /// A taxonomy root whose child seat is a term carrying a variable, e.g.
+    /// `(subclass (KappaFn ?OBJ ...) Object)`, states nothing about any named
+    /// class. It must not be read as a second parent for every class, which
+    /// would put each one under both halves of a disjoint pair.
+    #[test]
+    fn variable_bearing_child_term_is_not_a_parent_of_every_class() {
+        let layer = kif_layer(&format!(
+            "{BASE}
+            (subclass (KappaFn ?OBJ (exists (?AGENT) (owns ?AGENT ?OBJ))) Plant)"
+        ));
+        for sid in roots(&layer) {
+            assert!(
+                !codes_in(&layer, sid).contains(&"E015"),
+                "root {sid:?} flagged: {:?}",
+                codes_in(&layer, sid)
+            );
+        }
+    }
+
     #[test]
     fn instance_and_subclass_edges_are_not_compared() {
         let layer = kif_layer(&format!("{BASE}\n(instance Rex Dog)\n(subclass Rex Tree)"));

@@ -188,7 +188,12 @@ impl SemanticLayer {
         subject: SymbolId,
         scope: Scope,
     ) -> Vec<(SymbolId, SentenceId)> {
-        let pairs = self.syntactic.binary_objects(head, subject);
+        let pairs: Vec<_> = self
+            .syntactic
+            .binary_objects(head, subject)
+            .into_iter()
+            .filter(|&(_, sid)| self.has_subject(sid, subject))
+            .collect();
         let visible: std::collections::HashSet<SentenceId> = self
             .scope_filter_sids(pairs.iter().map(|&(_, sid)| sid), scope)
             .into_iter()
@@ -316,6 +321,56 @@ mod tests {
             2,
             "a's symbol objects are b and c; literal and compound drop"
         );
+    }
+
+    #[test]
+    fn a_variable_bearing_subject_term_answers_no_subject_query() {
+        // The residue index cannot represent `(MealFn ?X)`, so it leaves that
+        // seat open and offers the root as a candidate for every subject.
+        let layer = kif_layer(
+            "
+            (located a b)
+            (located (MealFn ?X) c)
+        ",
+        );
+        let rel = layer.syntactic.sym_id("located").unwrap();
+        for name in ["a", "b", "c"] {
+            let subject = layer.syntactic.sym_id(name).unwrap();
+            let objects = layer.ground_binary_objects_resolve(rel, subject, Scope::Base);
+            let expected = usize::from(name == "a");
+            assert_eq!(
+                objects.len(),
+                expected,
+                "subject {name} picked up the variable-bearing root"
+            );
+            let decoded = layer.ground_binary_objects_decode(rel, subject, Scope::Base);
+            assert_eq!(
+                objects.len(),
+                decoded.len(),
+                "divergence for subject {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ground_subject_term_also_answers_no_subject_query() {
+        let layer = kif_layer(
+            "
+            (located a b)
+            (located (MealFn d) c)
+        ",
+        );
+        let rel = layer.syntactic.sym_id("located").unwrap();
+        for name in ["a", "c", "d"] {
+            let subject = layer.syntactic.sym_id(name).unwrap();
+            assert_eq!(
+                layer
+                    .ground_binary_objects_resolve(rel, subject, Scope::Base)
+                    .len(),
+                usize::from(name == "a"),
+                "subject {name}"
+            );
+        }
     }
 
     #[test]
