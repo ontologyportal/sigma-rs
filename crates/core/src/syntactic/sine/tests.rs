@@ -975,7 +975,7 @@ fn pinned_budget_search_keeps_the_chain() {
     );
     build_eager(&mut store, &axioms);
     let seed: HashSet<SymbolId> = [sym(&store, "Poodle")].into();
-    let (_t, sel) = store.select_axioms_within_budget(&seed, 10, Some(1), true);
+    let (_t, sel) = store.select_axioms_within_budget(&seed, Budget::all(10), Some(1), true);
     assert_eq!(sel, axioms.iter().copied().collect::<HashSet<_>>());
 }
 
@@ -1111,7 +1111,8 @@ fn chain_budget(
     let (mut store, axioms) = store_and_axioms(LONG_CHAIN);
     build_eager(&mut store, &axioms);
     let seed: HashSet<SymbolId> = [sym(&store, "A")].into();
-    let (t, sel) = store.select_axioms_within_budget(&seed, budget, depth_limit, pinned);
+    let (t, sel) =
+        store.select_axioms_within_budget(&seed, Budget::all(budget), depth_limit, pinned);
     (t, sel, axioms)
 }
 
@@ -1144,7 +1145,7 @@ fn unpinned_budget_still_returns_the_overrunning_floor() {
     build_eager(&mut store, &axioms);
     let seed: HashSet<SymbolId> = [sym(&store, "A")].into();
     let floor = store.select_axioms(&seed, 1.0, None, false);
-    let (_t, sel) = store.select_axioms_within_budget(&seed, 1, None, false);
+    let (_t, sel) = store.select_axioms_within_budget(&seed, Budget::all(1), None, false);
     assert_eq!(sel, floor);
 }
 
@@ -1154,7 +1155,7 @@ fn pinned_budget_returns_one_wave_when_even_that_overruns() {
         store_and_axioms("(subclass A B1)\n(subclass A B2)\n(subclass A B3)\n(subclass B1 C)");
     build_eager(&mut store, &axioms);
     let seed: HashSet<SymbolId> = [sym(&store, "A")].into();
-    let (_t, sel) = store.select_axioms_within_budget(&seed, 2, None, true);
+    let (_t, sel) = store.select_axioms_within_budget(&seed, Budget::all(2), None, true);
     assert_eq!(sel, axioms[..3].iter().copied().collect());
 }
 
@@ -1403,4 +1404,136 @@ fn a_trigger_list_absorbs_arrivals_like_one_insert_each() {
     one_by_one.remove_member(&(5, 1));
     one_by_one.remove_member(&(7, 99));
     assert_eq!(at_once, one_by_one);
+}
+
+// -- Over-budget fallback: filling the budget ---------------------------------
+
+/// A synthetic index over `(sid, symbols)` pairs, with `pins` registered.
+fn index_of(pairs: &[(SentenceId, &[SymbolId])], pins: &[(SentenceId, SymbolId)]) -> SineIndex {
+    let idx = SineIndex::default();
+    idx.rebuild_from(
+        pairs
+            .iter()
+            .map(|(sid, syms)| (*sid, syms.iter().copied().collect::<HashSet<_>>())),
+    );
+    for &(sid, owner) in pins {
+        idx.pin(
+            sid,
+            Pin {
+                owner,
+                depth_exempt: true,
+            },
+        );
+    }
+    idx
+}
+
+/// Seed `1` triggers 10 and 11 (reaching `2` and `3`); the rare `2`
+/// (three occurrences) triggers 20 and 21, the commoner `3` (five) triggers
+/// 30..=33.  `9` is in every deep axiom and triggers nothing.
+const TWO_WAVES: &[(SentenceId, &[SymbolId])] = &[
+    (10, &[1, 2]),
+    (11, &[1, 3]),
+    (20, &[2, 9]),
+    (21, &[2, 9]),
+    (30, &[3, 9]),
+    (31, &[3, 9]),
+    (32, &[3, 9]),
+    (33, &[3, 9]),
+];
+
+fn seed_one() -> HashSet<SymbolId> {
+    HashSet::from([1])
+}
+
+#[test]
+fn over_budget_fallback_fills_the_budget_from_the_next_wave_rarest_first() {
+    let idx = index_of(TWO_WAVES, &[]);
+    assert_eq!(idx.select(&seed_one(), 1.0, None, true).len(), 8);
+    let (t, sel) = idx.select_within_budget(&seed_one(), 4, None, true);
+    assert_eq!(t, 1.0);
+    assert_eq!(
+        sel,
+        HashSet::from([10, 11, 20, 21]),
+        "the rare symbol's axioms fill the room left after the first wave",
+    );
+}
+
+#[test]
+fn over_budget_fallback_never_exceeds_a_budget_between_two_depths() {
+    let idx = index_of(TWO_WAVES, &[]);
+    for budget in 2..8 {
+        let (_t, sel) = idx.select_within_budget(&seed_one(), budget, None, true);
+        assert_eq!(sel.len(), budget, "budget {budget} is used in full");
+        assert!(sel.is_superset(&HashSet::from([10, 11])));
+    }
+}
+
+#[test]
+fn over_budget_fallback_lets_the_seeds_trigger_at_the_default_tolerance() {
+    // 12 holds the seed (three occurrences) with the rarer `7` (two), so the
+    // strict trigger rejects it.
+    let mut pairs = TWO_WAVES.to_vec();
+    pairs.extend_from_slice(&[(12, &[1, 7]), (13, &[7, 9])]);
+    let idx = index_of(&pairs, &[]);
+    assert!(!idx.select(&seed_one(), 1.0, None, true).contains(&12));
+    let (_t, sel) = idx.select_within_budget(&seed_one(), 3, None, true);
+    assert_eq!(sel, HashSet::from([10, 11, 12]));
+}
+
+#[test]
+fn over_budget_fallback_keeps_a_superclass_chain_whole_when_it_fits() {
+    let mut pairs = TWO_WAVES.to_vec();
+    pairs.extend_from_slice(&[(40, &[1, 41]), (41, &[41, 42]), (42, &[42, 43])]);
+    let idx = index_of(&pairs, &[(40, 1), (41, 41), (42, 42)]);
+    let (_t, sel) = idx.select_within_budget(&seed_one(), 5, None, true);
+    assert_eq!(sel, HashSet::from([10, 11, 40, 41, 42]));
+}
+
+#[test]
+fn over_budget_fallback_bounds_the_chain_when_one_wave_with_it_overruns() {
+    let mut pairs = TWO_WAVES.to_vec();
+    pairs.extend_from_slice(&[(40, &[1, 41]), (41, &[41, 42]), (42, &[42, 43])]);
+    let idx = index_of(&pairs, &[(40, 1), (41, 41), (42, 42)]);
+    let (_t, sel) = idx.select_within_budget(&seed_one(), 4, None, true);
+    assert_eq!(sel.len(), 4);
+    assert!(sel.is_superset(&HashSet::from([10, 11, 40])));
+}
+
+#[test]
+fn uncounted_axioms_do_not_use_up_the_budget() {
+    let idx = index_of(TWO_WAVES, &[]);
+    let counts = |sid: SentenceId| sid != 20 && sid != 21;
+    let budget = Budget {
+        limit: 4,
+        counts: &counts,
+    };
+    let (_t, sel) = idx.select_within_budget_by(&seed_one(), budget, None, true);
+    assert_eq!(budget.used(&sel), 4);
+    assert!(sel.is_superset(&HashSet::from([10, 11, 20, 21])));
+    assert_eq!(sel.len(), 6, "two of the common symbol's axioms fit too");
+}
+
+#[test]
+fn a_capped_selection_stops_at_the_cap_rather_than_one_past_it() {
+    let idx = index_of(TWO_WAVES, &[]);
+    let (sel, over) = idx.select_capped(&seed_one(), MAX_AUTO_TOLERANCE, None, false, 3);
+    assert!(over);
+    assert_eq!(sel.len(), 3);
+    let (all, over) = idx.select_capped(&seed_one(), MAX_AUTO_TOLERANCE, None, false, 8);
+    assert!(!over, "a selection exactly the size of the cap fits");
+    assert_eq!(all.len(), 8);
+}
+
+#[test]
+fn bookkeeping_heads_are_recognized() {
+    let (store, axioms) = store_and_axioms(
+        "(documentation Dog EnglishLanguage \"A dog.\")\n\
+         (termFormat EnglishLanguage Dog \"dog\")\n\
+         (subclass Dog Animal)",
+    );
+    assert!(store.has_excluded_head(axioms[0]));
+    assert!(store.has_excluded_head(axioms[1]));
+    assert!(!store.has_excluded_head(axioms[2]));
+    assert_eq!(store.filter_excluded_heads(&axioms), vec![axioms[2]]);
 }

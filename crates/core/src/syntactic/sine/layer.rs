@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use crate::types::{Element, SentenceId, SymbolId};
 
 use super::super::SyntacticLayer;
+use super::select::Budget;
 use super::Pin;
 
 // -- SyntacticLayer wrapper methods ------------------------------------------
@@ -189,22 +190,37 @@ impl SyntacticLayer {
     }
 
     /// Auto-tolerance SInE selection: pick the largest tolerance whose
-    /// selected set stays within `budget` axioms (see
+    /// selected set stays within `budget` (see
     /// [`SineIndex::select_within_budget`]) and return the selected sids.
     ///
     /// Records the chosen tolerance in [`SineIndex::tolerance`] so that
     /// [`KnowledgeBase::sine_tolerance`] reflects the value actually used.
     /// Returns an empty set when the SInE index is disabled.
-    pub fn select_axioms_within_budget(
+    pub(crate) fn select_axioms_within_budget(
         &self,
         seed_syms: &HashSet<SymbolId>,
-        budget: usize,
+        budget: Budget<'_>,
         depth_limit: Option<usize>,
         pinned: bool,
     ) -> (f32, HashSet<SentenceId>) {
-        let (chosen_t, result) = self
-            .sine_current(|idx| idx.select_within_budget(seed_syms, budget, depth_limit, pinned));
+        let (chosen_t, result) = self.sine_current(|idx| {
+            idx.select_within_budget_by(seed_syms, budget, depth_limit, pinned)
+        });
         self.sine.set_tolerance(chosen_t);
         (chosen_t, result)
+    }
+
+    /// Whether `sid` is headed by a bookkeeping predicate the prover input is
+    /// stripped of (see [`Self::filter_excluded_heads`]).
+    pub(crate) fn has_excluded_head(&self, sid: SentenceId) -> bool {
+        let Some(sentence) = self.sentence(sid) else {
+            return false;
+        };
+        match sentence.elements.first() {
+            Some(Element::Symbol(sym)) => {
+                crate::semantics::consts::excluded_heads_set().contains(&*sym.name())
+            }
+            _ => false,
+        }
     }
 }

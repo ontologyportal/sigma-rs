@@ -40,6 +40,7 @@ pub use index::SineIndex;
 use index::Triggers;
 pub(crate) use index::{Pin, SineSide, SineSideSnapshot};
 pub use params::*;
+pub(crate) use select::Budget;
 
 #[cfg(test)]
 mod tests;
