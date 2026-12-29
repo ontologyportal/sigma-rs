@@ -74,6 +74,10 @@ fn main_worker() {
         process::exit(2);
     }
 
+    if supplied(&arg_matches, "scope") {
+        pin_scope_tolerance(&mut manager);
+    }
+
     init_logging(&cli, &manager);
 
     if let Some(name) = cli.kb.as_deref() {
@@ -674,10 +678,6 @@ where
         } => {
             manager.thoroughness = thoroughness;
             manager.limit = limit;
-            // `--scope` pins a fixed tolerance (no auto-budget) for the audit.
-            if supplied(arg_matches, "scope") {
-                manager.native_prover.selection.auto_budget = None;
-            }
             // Per subproblem: a neighbourhood is small, and a sweep runs many.
             if !supplied(arg_matches, "timeout") {
                 manager.native_prover.time_limit_secs = 10;
@@ -948,6 +948,13 @@ fn supplied(matches: &clap::ArgMatches, field: &str) -> bool {
     })
 }
 
+/// Make an explicit `--scope` tolerance take effect: clear the auto-budget
+/// (which otherwise overrides the tolerance) on both prover selections.
+fn pin_scope_tolerance(manager: &mut KBManager) {
+    manager.native_prover.selection.auto_budget = None;
+    manager.external_prover.selection.auto_budget = None;
+}
+
 /// Construct the external runner the resolved backend names.
 fn build_runner(manager: &KBManager, keep: Option<PathBuf>, vampire_portfolio: bool) -> Prover {
     match manager.default_backend.as_str() {
@@ -996,6 +1003,24 @@ mod report_load_tests {
             panic!("expected Vampire subprocess runner");
         };
         assert!(runner.portfolio);
+    }
+
+    #[test]
+    fn scope_reaches_both_selections_with_fixed_tolerance() {
+        let mut manager = KBManager::default();
+        let opts = KBManager::options();
+        let scope = opts.iter().find(|o| o.field == "scope").unwrap();
+        manager
+            .apply_overrides([(scope, serde_json::json!(5.0))])
+            .unwrap();
+        pin_scope_tolerance(&mut manager);
+        for sel in [
+            manager.native_prover.selection,
+            manager.external_prover.selection,
+        ] {
+            assert!((sel.tolerance - 5.0).abs() < 1e-6);
+            assert_eq!(sel.auto_budget, None);
+        }
     }
 
     #[test]
