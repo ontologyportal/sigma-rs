@@ -632,6 +632,9 @@ impl TranslationLayer {
                 .iter()
                 .map(|e| self.infer_term_sort(e, mode.scope, vars))
                 .collect();
+            if instance_holds_by_sort(head, elems, &actual_sorts) {
+                return Some(Formula::True);
+            }
             // Declaration-driven: declared-numeric positions pin the variant,
             // call-site inference fills the undeclared/incompatible rest —
             // every use of a declared relation lands on the same variant.
@@ -1113,4 +1116,21 @@ fn remap_formula_vars(f: &mut Formula, map: &HashMap<u32, u32>) {
         }
         Formula::True | Formula::False => {}
     }
+}
+
+/// Whether `(instance T C)` holds by sort alone: `C` is a numeric root class
+/// (`Integer`, `RationalNumber`, `RealNumber`) and `T` already has that sort
+/// or a narrower one. Otherwise the atom is an opaque predicate that no axiom
+/// connects to the TFF sort, so a guard such as `PositiveInteger`, derived
+/// from `Integer` by an axiom, could never be proved for a numeral.
+fn instance_holds_by_sort(head: &InternedSym, args: &[Element], sorts: &[Option<Sort>]) -> bool {
+    let (Some(Element::Symbol(class)), Some(Some(term_sort))) = (args.get(1), sorts.first()) else {
+        return false;
+    };
+    if args.len() != 2 || &*head.name() != "instance" || *term_sort == Sort::Individual {
+        return false;
+    }
+    NUMERIC_ROOTS
+        .iter()
+        .any(|&(root, root_sort)| &*class.name() == root && *term_sort >= root_sort)
 }
