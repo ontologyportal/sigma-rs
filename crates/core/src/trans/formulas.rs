@@ -423,15 +423,18 @@ impl TranslationLayer {
     /// Select and translate the problem an external prover is handed for the
     /// store-interned conjecture `query_sids` at `params`: the conjecture,
     /// `session`'s assertions as hypotheses, and the SInE-selected axioms
-    /// plus their taxonomy closure, in dialect `mode`.
+    /// plus their taxonomy closure, in dialect `mode` (`modal`: the modal
+    /// possible-worlds THF, which implies `Thf`).
     pub(crate) fn query_problem(
         &self,
         query_sids: &[SentenceId],
         params: SineParams,
         session: Option<&str>,
         mode: TptpLang,
+        modal: bool,
         ctx: &ProveCtx,
     ) -> QueryProblem {
+        let mode = if modal { TptpLang::Thf } else { mode };
         // Session assertions are force-included as hypotheses *and* seed SInE
         // alongside the conjecture, so axioms connecting an asserted fact to
         // the goal are reachable.
@@ -507,7 +510,22 @@ impl TranslationLayer {
         let (problem, sid_map, mode) = {
             profile_span!(ctx, "ask.build_problem");
             if mode == TptpLang::Thf {
-                let (p, m) = self.assemble_problem_thf(&axiom_sids, &seeds, query_sids, scope);
+                #[cfg(feature = "modal")]
+                let (p, m) = if modal {
+                    self.assemble_problem_modal(&axiom_sids, &seeds, query_sids, scope)
+                } else {
+                    self.assemble_problem_thf(&axiom_sids, &seeds, query_sids, scope)
+                };
+                #[cfg(not(feature = "modal"))]
+                let (p, m) = {
+                    if modal {
+                        log::warn!(
+                            "modal translation requested, but this build lacks the `modal` \
+                             feature: using the plain THF translation"
+                        );
+                    }
+                    self.assemble_problem_thf(&axiom_sids, &seeds, query_sids, scope)
+                };
                 (ProblemIr::Ho(Box::new(p)), m, mode)
             } else {
                 let mode = self

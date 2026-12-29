@@ -26,6 +26,7 @@ impl<T: crate::trans::HasTranslation + 'static> ExternalProverLayer<T> {
             params,
             opts.session.as_deref(),
             opts.mode,
+            opts.modal,
             ctx,
         );
         let prover_opts = ProverOpts {

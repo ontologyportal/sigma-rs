@@ -250,6 +250,8 @@ pub struct ExternalProverConfig {
     pub timeout_secs: u64,
     pub tptp_lang: String,
     pub selection: SineParams,
+    /// Translate with the modal (possible-worlds) THF encoding; implies THF.
+    pub modal: bool,
 }
 
 impl Default for ExternalProverConfig {
@@ -262,6 +264,7 @@ impl Default for ExternalProverConfig {
             // see `KBManager::default`'s `tptp_lang`.
             tptp_lang: "auto".into(),
             selection: SineParams::default(),
+            modal: false,
         }
     }
 }
@@ -282,6 +285,7 @@ impl ExternalProverConfig {
                 _ => TptpLang::Auto,
             },
             session: None,
+            modal: self.modal,
         }
     }
 }

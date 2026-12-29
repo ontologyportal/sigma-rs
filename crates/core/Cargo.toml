@@ -26,6 +26,11 @@ external-prover = []
 # `vampire` / `eprover` process) on top of `external-prover`.
 # NOT available on wasm32 -- enforced by compile_error! in lib.rs.
 ask     = ["external-prover"]
+# Modal (possible-worlds, Kripke) THF translation for external provers:
+# `--modal true` / `(holUseModals true)` (`trans/modal.rs`,
+# `trans/lower_modal.rs`).  Without it, a modal request falls back to the
+# plain THF translation with a warning.
+modal   = ["external-prover"]
 # Offline WordNet 3.0 lexicon sidecar (`crate::lexicon`), the read-only index
 # behind synonym-aware search.
 lexicon = []

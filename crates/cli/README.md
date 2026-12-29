@@ -208,7 +208,7 @@ Prove a KIF conjecture using Vampire.
 
 ```
 sumo ask [FORMULA] [-t KIF]... [--timeout SECS] [--session KEY] [--backend NAME]
-         [--lang fof|tff] [-k FILE] [--proof FORMAT] [--profile]
+         [--lang fof|tff|thf] [--modal] [-k FILE] [--proof FORMAT] [--profile]
 ```
 
 | Flag | Default | Description |
@@ -218,7 +218,8 @@ sumo ask [FORMULA] [-t KIF]... [--timeout SECS] [--session KEY] [--backend NAME]
 | `--timeout SECS` | `30` | Vampire proof-search timeout |
 | `--session KEY` | `default` | Session key for `--tell` assertions and TPTP hypothesis filtering |
 | `--backend NAME` | `subprocess` | Prover backend: `subprocess` (external `vampire` binary) or `embedded` (in-process, requires the `integrated-prover` build feature) |
-| `--lang fof\|tff` | `fof` | TPTP language variant |
+| `--lang fof\|tff\|thf` | `fof` | TPTP language variant |
+| `--modal` | off | Possible-worlds (Kripke) THF for modal operators; implies `--lang thf`. See [Modal translation](#modal-possible-worlds-translation) |
 | `-k` / `--keep FILE` | — | Write the generated TPTP to `FILE` instead of piping it directly to Vampire (for debugging) |
 | `--proof FORMAT` | — | Print proof steps when Vampire finds one. `FORMAT` is `tptp`, `kif`, or a SUMO language tag (e.g. `EnglishLanguage`) — see below |
 | `--profile` | — | Print a timing breakdown of the major pipeline phases |
@@ -258,7 +259,7 @@ any `-f` / `-d` / inline `FORMULA` is treated as a session assertion.
 Run KIF test files (`*.kif.tq` format).
 
 ```
-sumo test PATH... [-k FILE] [--backend NAME] [--vampire-portfolio] [--lang fof|tff]
+sumo test PATH... [-k FILE] [--backend NAME] [--vampire-portfolio] [--lang fof|tff|thf] [--modal]
           [--timeout SECS] [--profile] [-f FILE]... [-d DIR]... [--db DIR]
 ```
 
@@ -269,10 +270,105 @@ Test files are KIF-like but may contain special directives: `(note "…")`, `(ti
 | `PATH` | — | Path to a `.kif.tq` file or a directory containing them. Multiple paths accepted; shell globs are expanded |
 | `-k` / `--keep FILE` | — | Write generated TPTP to `FILE` (for debugging) |
 | `--backend NAME` | `subprocess` | Prover backend: `subprocess` or `embedded` |
-| `--lang fof\|tff` | `fof` | TPTP language variant |
+| `--lang fof\|tff\|thf` | `fof` | TPTP language variant; a test's `(minLang thf)` raises it |
+| `--modal` | off | Possible-worlds (Kripke) THF for modal operators; implies `--lang thf`. A test's `(holUseModals true)` turns it on for that test |
 | `--timeout SECS` | — | Override the per-test timeout, superseding any `(time N)` directive inside the test file |
 | `--vampire-portfolio` | off | Use Vampire's CASC portfolio with the `subprocess` backend (`--mode portfolio --schedule casc`). Portfolio strategies may reapply SInE selection. |
 | `--profile` | — | Print a timing breakdown of the major pipeline phases |
+
+### Modal (possible-worlds) translation
+
+The first-order translations (FOF, TFF) drop every axiom in which a formula
+is an argument, and plain THF (`--lang thf`) keeps those axioms but treats
+`knows`, `believes`, `holdsDuring`, `modalAttribute` and the rest as opaque
+operators, so nothing follows from them.  `--modal` (or `(holUseModals true)`
+in a test) instead gives them a possible-worlds semantics, porting SigmaKEE's
+`Modals.java`.  It is the `modal` cargo feature (on by default in the CLI);
+a build without it has no `--modal` flag and translates a test that asks for
+modals as plain THF, with a warning:
+
+- each modal occurrence at world `W` becomes an accessibility step to a
+  fresh world: `(knows A F)` reads "the guard `(s__modalHolds2 @ s__knows__m
+  @ A @ W)` holds, and F holds in every world `V` with
+  `(s__accreln2 @ s__knows__m @ A @ W @ V)`"; `(modalAttribute F M)` uses
+  `s__accreln1 @ M`, and `(confersNorm A N F)` uses `s__accreln3`;
+- every other relation and function gets the world as a last argument,
+  except rigid ones (taxonomy, arithmetic, calendar functions);
+- KB axioms and a test's rules (sentences with free variables) hold in
+  every world; a test's facts (ground or existential sentences) hold at the
+  actual world `s__CW`, where the conjecture is evaluated;
+- each operator or modality gets the frame axioms of its modal system.
+
+Which relations are operators, their systems, and the rigid relations come
+from `.cargo/config.toml` (`HIGHER_*`, `MODAL_SYSTEM_*`, `MODAL_DERIVED`,
+`MODAL_RIGID_RELATIONS`).  By default: `knows`, `sees` and `Necessity` are T
+(reflexive); `believes`, `confersNorm` and `deprivesNorm` are D (serial);
+`Obligation`, `confersObligation`, `holdsObligation` and `prohibits` are D4
+(serial, transitive); everything else, including `holdsDuring` and
+`desires`, is K (no frame axioms).  `Possibility` is the diamond of
+`Necessity`; `Permission` is the diamond of `Obligation` and `Prohibition`
+the box of the negation over `Obligation`'s relation (standard deontic
+logic).
+
+`Likely` and `doubts` are not boxes (`MODAL_NEIGHBORHOOD`): each is a
+predicate on propositions (neighborhood semantics), with only the axioms
+configured for it.  A box would aggregate (`Likely` F and `Likely` G would
+imply `Likely` (F and G)), but two events each over 50% can be under 50%
+together.  `Likely` has two axioms: consistency (a `Likely` formula's
+negation is not `Likely`) and monotonicity (whatever a `Likely` formula
+entails is `Likely`).  `Unlikely` F is `Likely` (not F) (SUMO: more likely
+false than true), so a `Likely` formula is not `Unlikely`.  `doubts` has
+none (one can doubt a formula and its negation, or doubt F without
+doubting what F entails).
+
+Only Vampire (`embedded` or `subprocess`) reads THF.  Sentences the
+translation cannot world-index (`KappaFn` lambdas, predicate variables) are
+left out of the problem and logged at debug level.
+
+Differences from `Modals.java`, all deliberate:
+
+1. Every modal occurrence gets a fresh world.  Java numbered worlds by
+   nesting depth, so two sibling modals shared one, which is unsound under
+   negation (e.g. the Obligation/Permission duality axiom).
+2. The conjecture and a test's facts are evaluated at the actual world
+   `s__CW`.  Java declared it but never used it, and made every assertion
+   true in every world, so a contingent fact ("Smith entered Area 51",
+   SUMO's tests/TQM10) contradicted any obligation not to: the serial
+   obligation relation reaches a world where the obligation is met.
+3. Modal systems are configurable and corrected: Java gave belief, desire,
+   `says` and `holdsDuring` system T, which makes them factive (believing F,
+   or F holding in 1990, implied F now).  Java also gave `Possibility`,
+   `Permission` and `Prohibition` each an unrelated box relation; with that,
+   SUMO's own axiom "a prohibited formula is not permitted" (Merge.kif) is
+   inconsistent, since both boxes hold of a tautology.  They are now defined
+   over `Necessity`'s and `Obligation`'s relations.  Java made `Likely` and
+   `Unlikely` two unrelated reflexive boxes, so a likely formula was true
+   and likely formulas were likely together; they now have neighborhood
+   semantics, as above.
+4. Propositional constants (a formula named by a constant) are declared.
+5. Which argument is the formula comes from SUMO's `domain` declarations;
+   Java assumed the last one, which reverses `describes`.
+6. Formula predicates outside the modal lists (`entails`,
+   `causesProposition`, `ProbabilityFn`) stay ordinary relations; Java gave
+   them a world but no accessibility relation.  Attitudes that are not
+   closed under logical consequence (by default `doubts`) are neighborhood
+   operators, like `Likely` but with no axioms: `(doubts A F)` relates A to
+   the proposition F.  As a box, `doubts` would hold of every tautology,
+   which makes SUMO's "one does not believe what one doubts" inconsistent;
+   as a relation on F's truth value, doubting one false formula would mean
+   doubting every false formula.
+7. Modalities are individuals (`$i`), not a separate sort `m`, so axioms
+   that quantify over the modality (`(modalAttribute ?F ?M)`) still type.
+8. `cooccur` is spelled correctly in the rigid-relation list.
+9. Each modal occurrence also asserts a guard atom
+   (`(s__modalHolds2 @ s__knows__m @ A @ W)`) besides its box.  A pure box
+   holds of every tautology for every argument, so any SUMO axiom with a
+   modal antecedent applied to everything: the typing axiom
+   `(=> (confersNorm ?E ?NORM ?F) (instance ?NORM ObjectiveNorm))` made every
+   individual an `ObjectiveNorm`, contradicting SUMO's disjointness axioms.
+   A positive occurrence in the conjecture has no guard: the query asks
+   whether the box holds, so a necessity that follows from the semantics
+   (the necessity of a rigid identity) is provable.
 
 ### `sumo load`
 
@@ -351,7 +447,7 @@ A bird is an animal that flies.
 Is Rex a dog?          ?- (instance Rex Dog)
 ```
 
-Modals scope over their clause, and are written the way SUMO writes modality: `(modalAttribute FORMULA Possibility)`. The clause after the modal is parsed by the ordinary rules (a copula with "be", "have", an event with its object and prepositional phrases) and bound with variables rather than Skolem constants, since nothing inside a possibility exists; a generic subject keeps its universal outside. "Dogs can chase cats" is `(forall (?X) (=> (instance ?X Dog) (modalAttribute (exists (?E ?Y) (and (instance ?E Pursuing) (agent ?E ?X) (instance ?Y Cat) (patient ?E ?Y))) Possibility)))`. can/could/may/might give `Possibility`, must `Necessity`, should/ought `Obligation`; "cannot" denies the possibility, "must not" and "should not" modalize the negated clause. "would" is refused as `modal-counterfactual`, will/shall as `unsupported/modal` (the future). The first-order prover pipeline does not yet reason inside `modalAttribute`; the sentences are stored faithfully for when it does.
+Modals scope over their clause, and are written the way SUMO writes modality: `(modalAttribute FORMULA Possibility)`. The clause after the modal is parsed by the ordinary rules (a copula with "be", "have", an event with its object and prepositional phrases) and bound with variables rather than Skolem constants, since nothing inside a possibility exists; a generic subject keeps its universal outside. "Dogs can chase cats" is `(forall (?X) (=> (instance ?X Dog) (modalAttribute (exists (?E ?Y) (and (instance ?E Pursuing) (agent ?E ?X) (instance ?Y Cat) (patient ?E ?Y))) Possibility)))`. can/could/may/might give `Possibility`, must `Necessity`, should/ought `Obligation`; "cannot" denies the possibility, "must not" and "should not" modalize the negated clause. "would" is refused as `modal-counterfactual`, will/shall as `unsupported/modal` (the future). The first-order prover pipeline does not reason inside `modalAttribute`; `--modal` translates it for Vampire (see [Modal translation](#modal-possible-worlds-translation)).
 
 Verbs that take a clause ("wants to read", "believes that Rex is a dog") are read from the KB's own signatures: a verb is an attitude verb when one of its terms is a binary relation whose second argument is a `Formula` (`believes`, `desires`, `knows`, `hopes`, `fears`, `expects`, `doubts`, `considers`, `prefers`, `says`), and the sentence becomes that relation applied to the subject and the complement's formula: `(desires Mike (exists (?E ?X) (and (instance ?E Reading) (agent ?E Mike) (instance ?X Book) (patient ?E ?X))))`, `(believes Mike (instance Rex Dog))`. An infinitive complement shares the subject and is parsed like a modal's clause; a "that" complement is a sentence of its own; both are bound rather than asserted. The verb reaches the relation through a `termFormat` label on any of its forms ("desires"), or through a label on a synonym in its most frequent WordNet synset ("want" and "desire" share one), so `desires` needs no English of its own. The same verb with a noun-phrase object ("wants an apple") stays a stative or an event. "Wanted to" is refused as past tense.
 

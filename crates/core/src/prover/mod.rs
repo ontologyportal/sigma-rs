@@ -287,6 +287,9 @@ pub trait CommonProverOpts {
     /// Require at least this translation language for a TQ case. Native
     /// backends consume KIF directly and need no translation override.
     fn require_min_lang(&mut self, _minimum: crate::TptpLang) {}
+    /// Require the modal (possible-worlds) THF translation for a TQ case
+    /// (`(holUseModals true)`).  Native backends ignore it.
+    fn require_modal(&mut self) {}
     /// Reconfigure for a standalone TPTP problem (`.p` / `.tptp`).  The native
     /// backend swaps in its complete-calculus, full-saturation strategy: the
     /// KIF path's set-of-support tiering is structurally unable to prove

@@ -13,6 +13,8 @@
 //   EagerMap<B>  : numeric_sorts (eager keyed, built by prime_caches)
 
 pub(crate) mod formulas_fof;
+#[cfg(feature = "modal")]
+pub(crate) mod formulas_modal;
 pub(crate) mod formulas_tff;
 pub(crate) mod formulas_thf;
 pub(crate) mod ho_signatures;
