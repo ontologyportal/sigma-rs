@@ -347,6 +347,74 @@ mod tests {
     }
 
     #[test]
+    fn test_reports_contradictory_axioms_when_the_proof_skips_the_conjecture() {
+        let mut s = Session::<ProverLayer>::new(SESSION.to_string());
+        let r = s
+            .test(
+                reader(
+                    "contra.kif.tq",
+                    "(instance x A) (not (instance x A)) (query (instance y B))",
+                ),
+                Some(fast()),
+            )
+            .unwrap();
+        assert_eq!(
+            r.outcome,
+            TestOutcome::ContradictoryAxioms,
+            "{:?}: {}",
+            r.result.status,
+            r.result.raw_output
+        );
+        assert_eq!(r.szs, SzsStatus::ContradictoryAxioms);
+        assert_eq!(r.result.proof_uses_conjecture(), Some(false));
+    }
+
+    #[test]
+    fn test_passes_a_proof_that_uses_the_conjecture() {
+        let mut s = Session::<ProverLayer>::new(SESSION.to_string());
+        let opts = NativeOpts {
+            want_proof: true,
+            ..fast()
+        };
+        let r = s
+            .test(
+                reader(
+                    "uses.kif.tq",
+                    "(subclass A B) (instance x A) (query (instance x B))",
+                ),
+                Some(opts),
+            )
+            .unwrap();
+        assert_eq!(r.outcome, TestOutcome::Passed, "{}", r.result.raw_output);
+        assert_eq!(r.szs, SzsStatus::Theorem);
+        assert_eq!(r.result.proof_uses_conjecture(), Some(true));
+    }
+
+    #[test]
+    fn test_passes_an_unsatisfiable_problem_without_a_conjecture() {
+        let mut s = Session::<ProverLayer>::new(SESSION.to_string());
+        let r = s
+            .test(
+                reader(
+                    "unsat.p",
+                    "% Status   : Unsatisfiable\n\
+fof(h1, hypothesis, p(a)).\n\
+fof(h2, hypothesis, ~p(a)).\n",
+                ),
+                Some(fast()),
+            )
+            .unwrap();
+        assert_eq!(
+            r.outcome,
+            TestOutcome::Passed,
+            "{:?}: {}",
+            r.result.status,
+            r.result.raw_output
+        );
+        assert_eq!(r.szs, SzsStatus::Unsatisfiable);
+    }
+
+    #[test]
     fn test_solves_tptp_problem_with_cross_file_include() {
         // A `.p` problem whose axioms live in a sibling `.ax`, pulled in by an
         // `include(...)` directive — exercises the cross-file handler end to end:

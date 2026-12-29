@@ -113,7 +113,14 @@ impl<L: TopLayer + Layer> KnowledgeBase<L> {
         // returns.  `ProveCtx` carries this KB's progress sink down to it.
         let ctx = self.prove_ctx();
         let mut result = match query {
-            Some(query) => prover.prove(vec![query], &opts, &ctx),
+            Some(query) => {
+                // Every backend: a refutation that never uses the conjecture
+                // shows the axioms are contradictory; it does not prove the
+                // conjecture.
+                let mut r = prover.prove(vec![query], &opts, &ctx);
+                r.demote_conjecture_free_refutation();
+                r
+            }
             None => {
                 let focus = staged
                     .key

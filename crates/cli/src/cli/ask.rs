@@ -89,7 +89,7 @@ where
             ProverStatus::Proved => ("Proved", color_bright_green),
             ProverStatus::Disproved => ("Disproved", color_bright_yellow),
             ProverStatus::Consistent => ("Consistent", color_bright_green),
-            ProverStatus::Inconsistent => ("Inconsistent", color_bright_red),
+            ProverStatus::Inconsistent => ("ContradictoryAxioms", color_bright_red),
             ProverStatus::Timeout => ("Timeout", color_bright_yellow),
             ProverStatus::InputError => ("Input Error", color_bright_red),
             ProverStatus::Unknown => ("Unknown", color_bright_red),

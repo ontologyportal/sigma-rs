@@ -108,6 +108,48 @@ pub struct ProverResult {
 }
 
 impl ProverResult {
+    /// Whether the recorded proof cites the conjecture: `Some(true)` when one
+    /// of its steps is a `conjecture` or `negated_conjecture` input, `Some(false)`
+    /// when none is, `None` when no proof was recorded.
+    pub fn proof_uses_conjecture(&self) -> Option<bool> {
+        if self.proof_kif.is_empty() {
+            return None;
+        }
+        Some(
+            self.proof_kif
+                .iter()
+                .any(|s| s.rule == "conjecture" || s.rule == "negated_conjecture"),
+        )
+    }
+
+    /// Reclassify a conjecture run whose only refutation never uses the
+    /// conjecture as `Inconsistent` (SZS `ContradictoryAxioms`): the axioms
+    /// alone derive the contradiction, so the conjecture was not proved.
+    ///
+    /// Two shapes qualify: a `Proved` verdict whose recorded proof cites no
+    /// `conjecture` / `negated_conjecture` step, and a run without a proof
+    /// of the conjecture (`Disproved` / `Unknown` / `Timeout`) that recorded
+    /// input contradictions, whose first transcript becomes the proof.
+    /// Answer bindings are dropped.  A `Proved` result without a recorded
+    /// proof is left as it is.
+    pub fn demote_conjecture_free_refutation(&mut self) {
+        match self.status {
+            ProverStatus::Proved if self.proof_uses_conjecture() == Some(false) => {}
+            ProverStatus::Disproved | ProverStatus::Unknown | ProverStatus::Timeout
+                if !self.contradiction_proofs.is_empty() =>
+            {
+                self.termination = None;
+                self.complete_saturation = None;
+                if self.proof_kif.is_empty() {
+                    self.proof_kif = self.contradiction_proofs[0].clone();
+                }
+            }
+            _ => return,
+        }
+        self.status = ProverStatus::Inconsistent;
+        self.bindings.clear();
+    }
+
     /// Take the refutations from an inconsistent audit result. Some runners
     /// return their refutation in the general proof field.
     pub fn take_audit_refutations(&mut self) -> Vec<Vec<crate::prover::proof::KifProofStep>> {
@@ -199,5 +241,146 @@ pub struct Binding {
 impl fmt::Display for Binding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} = {}", self.variable, self.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prover::proof::KifProofStep;
+    use crate::{parse_document, Parser};
+
+    fn step(index: usize, rule: &str, kif: &str, premises: Vec<usize>) -> KifProofStep {
+        let formula = parse_document("t", kif, Parser::Kif { options: None })
+            .ast
+            .into_iter()
+            .find_map(|d| d.as_stmt().cloned())
+            .expect("formula");
+        KifProofStep {
+            index,
+            rule: rule.to_string(),
+            premises,
+            formula,
+            source_sid: None,
+        }
+    }
+
+    fn proved(proof_kif: Vec<KifProofStep>) -> ProverResult {
+        ProverResult {
+            status: ProverStatus::Proved,
+            bindings: vec![Binding {
+                variable: "?X".into(),
+                value: "Rex".into(),
+            }],
+            proof_kif,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_refutation_using_the_negated_conjecture_stays_proved() {
+        let mut r = proved(vec![
+            step(0, "negated_conjecture", "(not (p A))", vec![]),
+            step(1, "axiom", "(p A)", vec![]),
+            step(2, "resolve", "FALSE", vec![0, 1]),
+        ]);
+        assert_eq!(r.proof_uses_conjecture(), Some(true));
+        r.demote_conjecture_free_refutation();
+        assert_eq!(r.status, ProverStatus::Proved);
+        assert_eq!(r.bindings.len(), 1);
+    }
+
+    #[test]
+    fn a_refutation_citing_only_the_conjecture_input_stays_proved() {
+        let mut r = proved(vec![
+            step(0, "conjecture", "(p A)", vec![]),
+            step(1, "axiom", "(p A)", vec![]),
+            step(2, "resolve", "FALSE", vec![0, 1]),
+        ]);
+        r.demote_conjecture_free_refutation();
+        assert_eq!(r.status, ProverStatus::Proved);
+    }
+
+    #[test]
+    fn a_refutation_without_the_conjecture_is_inconsistent() {
+        let mut r = proved(vec![
+            step(0, "axiom", "(p A)", vec![]),
+            step(1, "axiom", "(not (p A))", vec![]),
+            step(2, "resolve", "FALSE", vec![0, 1]),
+        ]);
+        assert_eq!(r.proof_uses_conjecture(), Some(false));
+        r.demote_conjecture_free_refutation();
+        assert_eq!(r.status, ProverStatus::Inconsistent);
+        assert!(r.bindings.is_empty(), "no answers from a vacuous proof");
+    }
+
+    #[test]
+    fn a_proved_result_without_a_recorded_proof_is_left_alone() {
+        let mut r = proved(Vec::new());
+        assert_eq!(r.proof_uses_conjecture(), None);
+        r.demote_conjecture_free_refutation();
+        assert_eq!(r.status, ProverStatus::Proved);
+    }
+
+    #[test]
+    fn a_disproof_without_input_contradictions_stands() {
+        let mut r = ProverResult {
+            status: ProverStatus::Disproved,
+            termination: Some(TerminationReason::Saturation),
+            ..Default::default()
+        };
+        r.demote_conjecture_free_refutation();
+        assert_eq!(r.status, ProverStatus::Disproved);
+    }
+
+    #[test]
+    fn a_suppressed_input_contradiction_without_a_proof_is_inconsistent() {
+        let contradiction = vec![
+            step(0, "axiom", "(p A)", vec![]),
+            step(1, "axiom", "(not (p A))", vec![]),
+            step(2, "resolve", "FALSE", vec![0, 1]),
+        ];
+        for status in [
+            ProverStatus::Disproved,
+            ProverStatus::Unknown,
+            ProverStatus::Timeout,
+        ] {
+            let mut r = ProverResult {
+                status,
+                termination: Some(TerminationReason::Saturation),
+                complete_saturation: Some(false),
+                contradiction_proofs: vec![contradiction.clone()],
+                ..Default::default()
+            };
+            r.demote_conjecture_free_refutation();
+            assert_eq!(r.status, ProverStatus::Inconsistent, "from {status:?}");
+            assert_eq!(r.termination, None);
+            assert_eq!(r.complete_saturation, None);
+            assert_eq!(r.proof_kif.len(), 3, "the contradiction is the proof");
+            assert_eq!(r.proof_uses_conjecture(), Some(false));
+        }
+    }
+
+    #[test]
+    fn a_conjecture_proof_stands_beside_input_contradictions() {
+        let mut r = proved(vec![
+            step(0, "negated_conjecture", "(not (p A))", vec![]),
+            step(1, "axiom", "(p A)", vec![]),
+            step(2, "resolve", "FALSE", vec![0, 1]),
+        ]);
+        r.contradiction_proofs = vec![vec![step(0, "axiom", "(q B)", vec![])]];
+        r.demote_conjecture_free_refutation();
+        assert_eq!(r.status, ProverStatus::Proved);
+    }
+
+    #[test]
+    fn input_errors_are_never_reclassified() {
+        let mut r = ProverResult {
+            status: ProverStatus::InputError,
+            contradiction_proofs: vec![vec![step(0, "axiom", "(p A)", vec![])]],
+            ..Default::default()
+        };
+        r.demote_conjecture_free_refutation();
+        assert_eq!(r.status, ProverStatus::InputError);
     }
 }

@@ -14,10 +14,9 @@ use super::super::{SdkError, SdkResult, Source};
 use super::Session;
 
 /// The SZS ("Success/Zero-info Status") ontology's outcome words, restricted
-/// to the ones this harness ever reports — the six the CLI prints on the
-/// `% SZS status <X> for <name>` line, plus the two "expected" markers
-/// (`ContradictoryAxioms`, and `Open`/`Unknown`, folded into
-/// [`ExpectedOutcome`](self::ExpectedOutcome) rather than kept here).
+/// to the ones this harness ever reports on the `% SZS status <X> for <name>`
+/// line.  The `Open`/`Unknown` "expected" markers are folded into
+/// [`ExpectedOutcome`](self::ExpectedOutcome) rather than kept here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SzsStatus {
     /// A conjecture was proved (FOF-style: the problem carries a proper
@@ -32,6 +31,9 @@ pub enum SzsStatus {
     /// Honest, saturation-complete "no" with no (or a CNF) conjecture: the
     /// clause set itself saturates satisfiably.
     Satisfiable,
+    /// A conjecture was posed, but the refutation never used it: the axioms
+    /// alone are contradictory, so the conjecture was not proved.
+    ContradictoryAxioms,
     /// The prover stopped without a confident verdict (incomplete search,
     /// step exhaustion) — not a certificate either way.
     GaveUp,
@@ -46,6 +48,7 @@ impl std::fmt::Display for SzsStatus {
             SzsStatus::Unsatisfiable => "Unsatisfiable",
             SzsStatus::CounterSatisfiable => "CounterSatisfiable",
             SzsStatus::Satisfiable => "Satisfiable",
+            SzsStatus::ContradictoryAxioms => "ContradictoryAxioms",
             SzsStatus::GaveUp => "GaveUp",
             SzsStatus::Timeout => "Timeout",
         };
@@ -60,12 +63,15 @@ impl std::fmt::Display for SzsStatus {
 /// TPTP path's `strict_saturation` strategy means a `Disproved` status is
 /// already a completeness *certificate* (see `prove.rs`'s status mapping),
 /// so it always maps to CounterSatisfiable/Satisfiable, never GaveUp.
+///
+/// An `Inconsistent` result maps to ContradictoryAxioms when a FOF
+/// conjecture was posed (the refutation did not use it), and to
+/// Unsatisfiable otherwise (the axioms-only problem is unsatisfiable).
 pub fn szs_status(result: &ProverResult, has_fof_conjecture: bool) -> SzsStatus {
     match result.status {
         ProverStatus::Proved if has_fof_conjecture => SzsStatus::Theorem,
         ProverStatus::Proved => SzsStatus::Unsatisfiable,
-        // A refutation not rooted in the conjecture: the background theory
-        // alone is unsatisfiable.
+        ProverStatus::Inconsistent if has_fof_conjecture => SzsStatus::ContradictoryAxioms,
         ProverStatus::Inconsistent => SzsStatus::Unsatisfiable,
         ProverStatus::Disproved if has_fof_conjecture => SzsStatus::CounterSatisfiable,
         ProverStatus::Disproved => SzsStatus::Satisfiable,
@@ -159,6 +165,11 @@ pub enum TestOutcome {
         expected: ExpectedOutcome,
         status: ProverStatus,
     },
+    /// The case posed a conjecture, but the prover's refutation never used
+    /// it (SZS `ContradictoryAxioms`): the axioms are inconsistent and the
+    /// conjecture was not proved.  Always a failure, whatever the case
+    /// expected.
+    ContradictoryAxioms,
     /// The case's expectation is merely informational (`Open`/`Unknown`
     /// header, or no header at all beyond the `.tq` yes/no directive) — the
     /// prover ran and reported an outcome, but it is neither a pass nor a
@@ -275,6 +286,7 @@ impl<L: ProvingLayer> Session<L> {
 
         let name = tc.file_name.to_string();
         let has_fof_conjecture = tc.has_fof_conjecture;
+        let has_conjecture = tc.query.is_some();
         // `.tq` cases carry `expected_proof` (a plain yes/no directive, no
         // SZS vocabulary); TPTP cases carry `expected_status` (the `%
         // Status` header, read back off the `status` Meta the tokenizer
@@ -293,10 +305,18 @@ impl<L: ProvingLayer> Session<L> {
         let result = self.kb.ask(tc, &prover_opts);
         let szs = szs_status(&result, has_fof_conjecture);
 
-        let proved = matches!(result.status, ProverStatus::Proved);
+        // Without a conjecture the question is whether the axioms are
+        // unsatisfiable, so an `Inconsistent` verdict answers it.
+        let proved = match result.status {
+            ProverStatus::Proved => true,
+            ProverStatus::Inconsistent => !has_conjecture,
+            _ => false,
+        };
+        let contradictory_axioms = has_conjecture && result.status == ProverStatus::Inconsistent;
         let confident_no = is_confident_disproof(&result);
         let outcome = match expected {
             ExpectedOutcome::Informational => TestOutcome::Informational,
+            _ if contradictory_axioms => TestOutcome::ContradictoryAxioms,
             ExpectedOutcome::Proved => {
                 if proved {
                     TestOutcome::Passed

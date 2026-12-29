@@ -55,6 +55,7 @@ where
     let mut passed = 0usize;
     let mut informational = 0usize;
     let mut false_verdicts = 0usize;
+    let mut contradictory = 0usize;
     let mut all_passed = true;
     let t_all = Instant::now();
 
@@ -83,6 +84,10 @@ where
                     false_verdicts += 1;
                     all_passed = false;
                 }
+                CaseVerdict::ContradictoryAxioms => {
+                    contradictory += 1;
+                    all_passed = false;
+                }
                 CaseVerdict::Failed => all_passed = false,
             },
             Err(errs) => {
@@ -109,6 +114,9 @@ where
                 if false_verdicts == 1 { "" } else { "S" }
             );
         }
+        if contradictory > 0 {
+            print!("  {color_bright_red}{contradictory} CONTRADICTORY AXIOMS{color_reset}");
+        }
         println!("  (tests {:.2}s)", t_all.elapsed().as_secs_f64());
     }
     all_passed
@@ -122,6 +130,10 @@ enum CaseVerdict {
     /// counted as a suite failure, but tallied separately so it stands out
     /// from an ordinary timeout/give-up `Failed`.
     FalseVerdict,
+    /// The refutation never used the conjecture (see
+    /// [`TestOutcome::ContradictoryAxioms`]) -- a suite failure, tallied
+    /// separately.
+    ContradictoryAxioms,
     /// `Open`/`Unknown` header (or no header) — reported, not graded.
     Informational,
 }
@@ -317,6 +329,15 @@ where
             }
             CaseVerdict::FalseVerdict
         }
+        TestOutcome::ContradictoryAxioms => {
+            if !quiet {
+                println!("  {color_bright_red}CONTRADICTORY AXIOMS{color_reset}  {note}");
+                println!(
+                    "    the refutation does not use the conjecture: the axioms are inconsistent"
+                );
+            }
+            CaseVerdict::ContradictoryAxioms
+        }
         TestOutcome::Informational => {
             if !quiet {
                 println!("  {color_bright_cyan}INFO{color_reset}      {note}");
@@ -335,6 +356,9 @@ where
         print_proof(kb, &oc.result, format, &basename(&oc.name), oc.szs);
     } else {
         println!("  % SZS status {} for {}", oc.szs, basename(&oc.name));
+        if oc.result.status == ProverStatus::Proved && oc.result.proof_uses_conjecture().is_none() {
+            println!("    (unverified: no proof was recorded, so its use of the conjecture is unchecked)");
+        }
         if format != "none" && !oc.result.proof_kif.is_empty() {
             println!("    {style_bold}Proof:{style_reset}");
             print_proof(kb, &oc.result, format, &basename(&oc.name), oc.szs);

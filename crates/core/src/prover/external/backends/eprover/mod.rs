@@ -129,7 +129,9 @@ pub fn result_from_transcript(
 
     let output_parse = t_parse.elapsed();
     let termination = extract_termination_reason(&combined);
-    ProverResult {
+    // E reports `SZS status Theorem` even when the refutation never used the
+    // negated conjecture.
+    let mut result = ProverResult {
         complete_saturation: None,
         given_steps: None,
         phase_profile: Vec::new(),
@@ -147,7 +149,9 @@ pub fn result_from_transcript(
             output_parse,
             ..Default::default()
         },
-    }
+    };
+    result.demote_conjecture_free_refutation();
+    result
 }
 
 // -- Status / termination classification --------------------------------------
@@ -626,6 +630,25 @@ cnf(c_0_9, plain, ($false), inference(sr,[status(thm)],[inference(spm,[status(th
             .iter()
             .find(|s| s.id == id)
             .unwrap_or_else(|| panic!("no step {id}"))
+    }
+
+    #[test]
+    fn theorem_whose_refutation_uses_the_conjecture_is_proved() {
+        let r = result_from_transcript(REFUTATION, "", ProverMode::Prove, Duration::ZERO);
+        assert_eq!(r.status, ProverStatus::Proved);
+        assert_eq!(r.proof_uses_conjecture(), Some(true));
+    }
+
+    #[test]
+    fn theorem_whose_refutation_skips_the_conjecture_is_inconsistent() {
+        let transcript = "# SZS status Theorem\n# SZS output start CNFRefutation\n\
+cnf(c_0_1,axiom,p,file('input.p',kb_42)).\n\
+cnf(c_0_2,axiom,~p,file('input.p',kb_43)).\n\
+cnf(c_0_3,plain,$false,inference(sr,[],[c_0_1,c_0_2])).\n\
+# SZS output end CNFRefutation\n";
+        let r = result_from_transcript(transcript, "", ProverMode::Prove, Duration::ZERO);
+        assert_eq!(r.status, ProverStatus::Inconsistent);
+        assert!(r.bindings.is_empty());
     }
 
     #[test]
