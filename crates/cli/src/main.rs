@@ -631,6 +631,9 @@ where
                     false
                 }
             } else {
+                if supplied(arg_matches, "scope") {
+                    pin_scope(&mut manager);
+                }
                 run_ask(session, &manager, formula, tell, keep)
             }
         }
@@ -648,6 +651,9 @@ where
                 manager.disable_selection = true;
             }
             manager.native_prover.step = step;
+            if supplied(arg_matches, "scope") {
+                pin_scope(&mut manager);
+            }
             // An explicit `--timeout` overrides every case; its absence means
             // "use each case's own `(time N)`". Clear the global budget so
             // `Session::test` stamps `tc.timeout` per case.
@@ -674,9 +680,8 @@ where
         } => {
             manager.thoroughness = thoroughness;
             manager.limit = limit;
-            // `--scope` pins a fixed tolerance (no auto-budget) for the audit.
             if supplied(arg_matches, "scope") {
-                manager.native_prover.selection.auto_budget = None;
+                pin_scope(&mut manager);
             }
             // Per subproblem: a neighbourhood is small, and a sweep runs many.
             if !supplied(arg_matches, "timeout") {
@@ -709,6 +714,15 @@ where
 
         _ => false,
     }
+}
+
+/// Make an explicit `--scope` a fixed SInE tolerance for every backend: the
+/// auto-budget it would otherwise be ignored under is dropped, which also
+/// makes the run single-shot.
+#[cfg(feature = "ask")]
+fn pin_scope(manager: &mut KBManager) {
+    manager.native_prover.selection.auto_budget = None;
+    manager.external_prover.selection.auto_budget = None;
 }
 
 /// Dispatch the translation-only commands (`translate`, `man`, `celt`) on a

@@ -123,8 +123,8 @@ pub struct SineParams {
     /// superclasses) of every reached relation's signature.  The relation
     /// list is `pins::TAXONOMY_PINS` and `pins::SIGNATURE_PINS` plus every
     /// relation the KB declares transitive.  Under an auto budget, when even
-    /// the strictest tolerance overruns, the pinned chain is truncated by
-    /// depth until the selection fits.  Default `true` for [`Self::default`] and
+    /// the strictest tolerance overruns, depth becomes the knob instead (see
+    /// [`SineIndex::select_within_budget`]).  Default `true` for [`Self::default`] and
     /// [`Self::auto`], switched off by the `SIGMA_PINNED_OWNERSHIP_DISABLE`
     /// environment variable (see [`default_pinned_ownership`]); the
     /// fixed-tolerance and whole-KB constructors leave it `false`.

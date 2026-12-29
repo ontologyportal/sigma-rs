@@ -20,6 +20,7 @@ use crate::progress::ProveCtx;
 use crate::types::Element;
 use crate::{SentenceId, SineParams, SymbolId};
 
+use super::sine::Budget;
 use super::SyntacticLayer;
 
 /// Backend-agnostic knobs for the composed relevance pass
@@ -75,7 +76,7 @@ impl SyntacticLayer {
                 .into_iter()
                 .collect()
         } else {
-            self.sine_select_with_seed(seed.clone(), params, ctx)
+            self.sine_select_seeded(seed.clone(), params, sel.head_filter, ctx)
         };
         // Strip SUMO bookkeeping predicates.
         if sel.head_filter {
@@ -123,14 +124,31 @@ impl SyntacticLayer {
         params: SineParams,
         ctx: &ProveCtx,
     ) -> HashSet<SentenceId> {
+        self.sine_select_seeded(seed, params, false, ctx)
+    }
+
+    /// [`Self::sine_select_with_seed`]; with `skip_bookkeeping` the auto
+    /// budget counts only the axioms [`Self::filter_excluded_heads`] keeps,
+    /// for a caller that strips the rest before proving.
+    fn sine_select_seeded(
+        &self,
+        seed: HashSet<SymbolId>,
+        params: SineParams,
+        skip_bookkeeping: bool,
+        ctx: &ProveCtx,
+    ) -> HashSet<SentenceId> {
         profile_span!(ctx, "sine.select_axioms");
         // Auto-tolerance: pick the largest tolerance whose selected set stays
         // within the budget.  Otherwise honour the fixed tolerance.
         let (selected, effective_tol, mode) = match params.auto_budget {
             Some(budget) => {
+                let counts = |sid| !skip_bookkeeping || !self.has_excluded_head(sid);
                 let (chosen, set) = self.select_axioms_within_budget(
                     &seed,
-                    budget,
+                    Budget {
+                        limit: budget,
+                        counts: &counts,
+                    },
                     params.depth_limit,
                     params.pinned_ownership,
                 );
@@ -161,18 +179,9 @@ impl SyntacticLayer {
     /// Filter a SentenceId list by the canonical default-excluded head
     /// predicates (`documentation`, `termFormat`, `domain`, …).
     pub(crate) fn filter_excluded_heads(&self, sids: &[SentenceId]) -> Vec<SentenceId> {
-        let excluded = crate::semantics::consts::excluded_heads_set();
         sids.iter()
             .copied()
-            .filter(|&sid| {
-                let Some(sentence) = self.sentence(sid) else {
-                    return true;
-                };
-                match sentence.elements.first() {
-                    Some(Element::Symbol(sym)) => !excluded.contains(&*sym.name()),
-                    _ => true,
-                }
-            })
+            .filter(|&sid| !self.has_excluded_head(sid))
             .collect()
     }
 

@@ -1,11 +1,11 @@
 //! SInE axiom selection: the BFS over the D-relation and the auto-tolerance
 //! budget search.  The maintenance methods live in `index.rs`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 use crate::types::{SentenceId, SymbolId};
 
-use super::params::MAX_AUTO_TOLERANCE;
+use super::params::{default_tolerance, MAX_AUTO_TOLERANCE};
 use super::SineIndex;
 
 /// Hard cap on the number of breakpoint steps [`SineIndex::tolerance_breakpoints`]
@@ -55,6 +55,69 @@ impl PinMode {
     }
 }
 
+/// An axiom budget: at most `limit` of the axioms `counts` accepts.  The
+/// others (bookkeeping a caller strips before proving) are selected and
+/// traversed but cost nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct Budget<'a> {
+    pub limit: usize,
+    pub counts: &'a dyn Fn(SentenceId) -> bool,
+}
+
+impl<'a> Budget<'a> {
+    /// A budget in which every axiom counts.
+    pub(crate) fn all(limit: usize) -> Self {
+        Self {
+            limit,
+            counts: &|_| true,
+        }
+    }
+
+    /// How many of `set`'s axioms count against this budget.
+    pub(crate) fn used(&self, set: &HashSet<SentenceId>) -> usize {
+        set.iter().filter(|&&sid| (self.counts)(sid)).count()
+    }
+}
+
+/// The axioms a BFS has selected so far, and how much of its budget (if
+/// any) they use.
+struct Picked<'a> {
+    set: HashSet<SentenceId>,
+    used: usize,
+    cap: Option<Budget<'a>>,
+}
+
+impl<'a> Picked<'a> {
+    fn new(cap: Option<Budget<'a>>) -> Self {
+        Self {
+            set: HashSet::new(),
+            used: 0,
+            cap,
+        }
+    }
+
+    /// Whether selecting `sid` would exceed the budget.
+    fn full_for(&self, sid: SentenceId) -> bool {
+        self.cap
+            .is_some_and(|c| self.used >= c.limit && (c.counts)(sid))
+    }
+
+    fn contains(&self, sid: &SentenceId) -> bool {
+        self.set.contains(sid)
+    }
+
+    /// Select `sid`; `true` when it was not selected before.
+    fn insert(&mut self, sid: SentenceId) -> bool {
+        if !self.set.insert(sid) {
+            return false;
+        }
+        if self.cap.is_none_or(|c| (c.counts)(sid)) {
+            self.used += 1;
+        }
+        true
+    }
+}
+
 impl SineIndex {
     // -- Selection -----------------------------------------------------------
 
@@ -74,6 +137,7 @@ impl SineIndex {
     ) -> HashSet<SentenceId> {
         let (selected, _next, _over) = self.select_inner(
             seed_syms,
+            tolerance,
             tolerance,
             depth_limit,
             PinMode::of(pinned),
@@ -101,6 +165,7 @@ impl SineIndex {
         let (selected, next, _over) = self.select_inner(
             seed_syms,
             tolerance,
+            tolerance,
             depth_limit,
             PinMode::of(pinned),
             true,
@@ -122,8 +187,22 @@ impl SineIndex {
         pinned: bool,
         cap: usize,
     ) -> (HashSet<SentenceId>, bool) {
+        self.select_capped_by(seed_syms, tolerance, depth_limit, pinned, Budget::all(cap))
+    }
+
+    /// [`Self::select_capped`] against a [`Budget`] that may leave some
+    /// axioms uncounted.
+    fn select_capped_by(
+        &self,
+        seed_syms: &HashSet<SymbolId>,
+        tolerance: f32,
+        depth_limit: Option<usize>,
+        pinned: bool,
+        cap: Budget<'_>,
+    ) -> (HashSet<SentenceId>, bool) {
         let (selected, _next, over) = self.select_inner(
             seed_syms,
+            tolerance,
             tolerance,
             depth_limit,
             PinMode::of(pinned),
@@ -145,25 +224,30 @@ impl SineIndex {
     ///   pin that is not `depth_exempt` reaches its symbols only that way.
     ///   Under [`PinMode::Bounded`] the depth limit binds the pinned chain
     ///   too (one hop per wave).
+    /// - `seed_tolerance`: the tolerance the seed symbols trigger at; every
+    ///   other symbol uses `tolerance`.
     /// - `track_next`: record the minimal activation tolerance among rejected
     ///   edges (returned as the second tuple element).
-    /// - `cap`: if `Some(c)`, abort once more than `c` axioms are selected;
-    ///   the third tuple element reports whether that happened.
+    /// - `cap`: if set, stop before selecting an axiom that would exceed the
+    ///   budget; the third tuple element reports whether that happened.
+    #[allow(clippy::too_many_arguments)]
     fn select_inner(
         &self,
         seed_syms: &HashSet<SymbolId>,
         tolerance: f32,
+        seed_tolerance: f32,
         depth_limit: Option<usize>,
         pin_mode: PinMode,
         track_next: bool,
-        cap: Option<usize>,
+        cap: Option<Budget<'_>>,
     ) -> (HashSet<SentenceId>, Option<f32>, bool) {
         let pinned = pin_mode != PinMode::Off;
         let exempt = pin_mode == PinMode::Exempt;
-        let tolerance = tolerance.max(1.0);
-        let mut selected: HashSet<SentenceId> = HashSet::new();
+        let base_tolerance = tolerance.max(1.0);
+        let seed_tolerance = seed_tolerance.max(base_tolerance);
+        let mut selected = Picked::new(cap);
         let mut visited_syms: HashSet<SymbolId> = HashSet::new();
-        let mut frontier: VecDeque<SymbolId> = seed_syms.iter().copied().collect();
+        let mut frontier: Vec<SymbolId> = seed_syms.iter().copied().collect();
         let mut depth = 0usize;
         // Smallest activation tolerance among edges we examined but rejected.
         let mut next_breakpoint: Option<f32> = None;
@@ -186,14 +270,13 @@ impl SineIndex {
                     break;
                 }
             }
-            let wave_size = frontier.len();
+            let mut wave = std::mem::take(&mut frontier);
+            if cap.is_some() {
+                self.order_wave(&mut wave, seed_syms);
+            }
             let mut next_wave: Vec<SymbolId> = Vec::new();
 
-            for _ in 0..wave_size {
-                let s = match frontier.pop_front() {
-                    Some(x) => x,
-                    None => break,
-                };
+            for s in wave {
                 if !visited_syms.insert(s) {
                     continue;
                 }
@@ -203,6 +286,11 @@ impl SineIndex {
                     continue;
                 }
                 let occ_f = occ_s as f32;
+                let tolerance = if seed_syms.contains(&s) {
+                    seed_tolerance
+                } else {
+                    base_tolerance
+                };
 
                 // Entries are sorted DESC by g_min.  `s` triggers axiom A
                 // iff occ(s) <= tolerance * g_min(A); once that fails it
@@ -241,13 +329,11 @@ impl SineIndex {
                         }
                         break;
                     }
+                    if selected.full_for(axiom_id) {
+                        over = true;
+                        break 'bfs;
+                    }
                     if selected.insert(axiom_id) {
-                        if let Some(c) = cap {
-                            if selected.len() > c {
-                                over = true;
-                                break 'bfs;
-                            }
-                        }
                         let chase = pinned && pin.is_none_or(|p| p.depth_exempt);
                         if let Some(entry) = entry {
                             for s2 in entry.syms {
@@ -268,7 +354,6 @@ impl SineIndex {
                         s,
                         false,
                         &mut selected,
-                        cap,
                         &visited_syms,
                         &mut next_wave,
                         &mut pin_stack,
@@ -283,7 +368,6 @@ impl SineIndex {
                                 p,
                                 true,
                                 &mut selected,
-                                cap,
                                 &visited_syms,
                                 &mut next_wave,
                                 &mut pin_stack,
@@ -295,9 +379,7 @@ impl SineIndex {
                     }
                 }
             }
-            for s in next_wave {
-                frontier.push_back(s);
-            }
+            frontier = next_wave;
             depth += 1;
         }
 
@@ -306,24 +388,32 @@ impl SineIndex {
             target:  "sigmakee_rs_core::sine",
             message: format!(
                 "SineIndex::select: {} seed syms -> {} axioms ({} syms visited, depth {}, tolerance {}{})",
-                seed_syms.len(), selected.len(), visited_syms.len(), depth, tolerance,
+                seed_syms.len(), selected.set.len(), visited_syms.len(), depth, base_tolerance,
                 if over { ", capped" } else { "" },
             ),
         });
-        (selected, next_breakpoint, over)
+        (selected.set, next_breakpoint, over)
+    }
+
+    /// Order a BFS wave for a capped run, whose result depends on which
+    /// symbols are expanded before the cap is hit: the seed symbols first,
+    /// then the rest from least to most general, so a budget that cuts a
+    /// wave short keeps its most specific axioms.  Duplicates are dropped.
+    fn order_wave(&self, wave: &mut Vec<SymbolId>, seed_syms: &HashSet<SymbolId>) {
+        wave.sort_unstable();
+        wave.dedup();
+        wave.sort_by_cached_key(|&s| (!seed_syms.contains(&s), self.generality(s), s));
     }
 
     /// Select the axioms pinned to `owner` (only the `depth_exempt` ones when
     /// `exempt_only`), queueing every symbol they mention for the next wave
     /// and, for `depth_exempt` pins, for the out-of-depth chase.  Returns
-    /// `true` when the cap was exceeded.
-    #[allow(clippy::too_many_arguments)]
+    /// `true` when the budget would be exceeded.
     fn take_pinned(
         &self,
         owner: SymbolId,
         exempt_only: bool,
-        selected: &mut HashSet<SentenceId>,
-        cap: Option<usize>,
+        selected: &mut Picked<'_>,
         visited_syms: &HashSet<SymbolId>,
         next_wave: &mut Vec<SymbolId>,
         chase: &mut Vec<SymbolId>,
@@ -339,10 +429,10 @@ impl SineIndex {
             if exempt_only && !pin.depth_exempt {
                 continue;
             }
-            selected.insert(axiom_id);
-            if cap.is_some_and(|c| selected.len() > c) {
+            if selected.full_for(axiom_id) {
                 return true;
             }
+            selected.insert(axiom_id);
             for s2 in entry.map(|e| e.syms).unwrap_or_default() {
                 if pin.depth_exempt {
                     chase.push(s2);
@@ -392,35 +482,62 @@ impl SineIndex {
         out
     }
 
-    /// Pinned selection at strict tolerance with `depth` bounding the pinned
-    /// chain too, capped at `cap` axioms; the flag reports an overrun.
+    /// Pinned selection at strict tolerance (the seeds at the default
+    /// tolerance) to `depth`, under `pin_mode`, capped at `cap`; the flag
+    /// reports an overrun.
     fn select_to_depth(
         &self,
         seed_syms: &HashSet<SymbolId>,
         depth: usize,
-        cap: Option<usize>,
+        pin_mode: PinMode,
+        cap: Option<Budget<'_>>,
     ) -> (HashSet<SentenceId>, bool) {
-        let (selected, _next, over) =
-            self.select_inner(seed_syms, 1.0, Some(depth), PinMode::Bounded, false, cap);
+        let (selected, _next, over) = self.select_inner(
+            seed_syms,
+            1.0,
+            default_tolerance(),
+            Some(depth),
+            pin_mode,
+            false,
+            cap,
+        );
         (selected, over)
     }
 
-    /// The deepest pinned selection (at strict tolerance) that fits `budget`.
-    /// Selection size is monotone in depth, so this doubles the depth until a
-    /// probe overruns and then bisects; every probe is capped at `budget`.
-    /// `depth_limit`, when set, is the ceiling.  When even one wave overruns
-    /// there is nothing smaller, and that one-wave selection is returned.
+    /// The deepest pinned selection that fits `budget`, topped up to
+    /// `budget` from the next wave.
+    ///
+    /// Symbols trigger at strict tolerance, except that the seed symbols use
+    /// the default tolerance so a conjecture symbol still selects the rules
+    /// in which a slightly rarer symbol occurs.  Superclass chains stay
+    /// whole (outside the depth limit) when one wave with them fits;
+    /// otherwise the depth limit binds the pinned chain too.  Selection size
+    /// is monotone in depth, so this doubles the depth until a probe overruns
+    /// and then bisects; every probe is capped at `budget`.  `depth_limit`,
+    /// when set, is the ceiling.  The room left is then filled from the first
+    /// wave that does not fit, seed symbols and then the least general
+    /// symbols first (see [`Self::order_wave`]).  When even one wave
+    /// overruns there is nothing smaller, and that whole one-wave selection
+    /// is returned.
     fn fit_depth(
         &self,
         seed_syms: &HashSet<SymbolId>,
-        budget: usize,
+        budget: Budget<'_>,
         depth_limit: Option<usize>,
     ) -> HashSet<SentenceId> {
+        let mode = if self
+            .select_to_depth(seed_syms, 1, PinMode::Exempt, Some(budget))
+            .1
+        {
+            PinMode::Bounded
+        } else {
+            PinMode::Exempt
+        };
         let ceiling = depth_limit.unwrap_or(MAX_FIT_DEPTH).max(1);
         let mut lo = 0usize;
         let mut depth = 1usize;
         let mut hi = loop {
-            let (selected, over) = self.select_to_depth(seed_syms, depth, Some(budget));
+            let (selected, over) = self.select_to_depth(seed_syms, depth, mode, Some(budget));
             if over {
                 break depth;
             }
@@ -432,13 +549,16 @@ impl SineIndex {
         };
         while hi - lo > 1 {
             let mid = lo + (hi - lo) / 2;
-            if self.select_to_depth(seed_syms, mid, Some(budget)).1 {
+            if self.select_to_depth(seed_syms, mid, mode, Some(budget)).1 {
                 hi = mid;
             } else {
                 lo = mid;
             }
         }
-        self.select_to_depth(seed_syms, lo.max(1), None).0
+        if lo == 0 {
+            return self.select_to_depth(seed_syms, 1, mode, None).0;
+        }
+        self.select_to_depth(seed_syms, hi, mode, Some(budget)).0
     }
 
     /// Auto-tolerance selection: return the largest tolerance whose selected
@@ -456,11 +576,11 @@ impl SineIndex {
     /// - If the strict floor `t = 1.0` already exceeds the budget, the floor
     ///   selection is returned as `(1.0, floor)` (nothing smaller exists) --
     ///   unless `pinned` is on, in which case depth is the next knob: the
-    ///   deepest strict selection that fits is returned, with the depth bound
-    ///   applying to the pinned chain as well.
+    ///   deepest selection that fits, filled up to the budget from the next
+    ///   wave (see [`Self::fit_depth`]).
     /// - If the whole reachable set fits the budget, the fixed point is
     ///   returned.
-    /// - Otherwise `result.len() ≤ budget`, and the tolerance is the largest
+    /// - Otherwise the result is within budget, and the tolerance is the largest
     ///   (to within [`AUTO_TOLERANCE_RESOLUTION`]) that stays in budget.
     pub fn select_within_budget(
         &self,
@@ -469,9 +589,21 @@ impl SineIndex {
         depth_limit: Option<usize>,
         pinned: bool,
     ) -> (f32, HashSet<SentenceId>) {
+        self.select_within_budget_by(seed_syms, Budget::all(budget), depth_limit, pinned)
+    }
+
+    /// [`Self::select_within_budget`] against a [`Budget`] that may leave
+    /// some axioms uncounted; the guarantees are on the counted axioms.
+    pub(crate) fn select_within_budget_by(
+        &self,
+        seed_syms: &HashSet<SymbolId>,
+        budget: Budget<'_>,
+        depth_limit: Option<usize>,
+        pinned: bool,
+    ) -> (f32, HashSet<SentenceId>) {
         // Strict floor.  If even this overruns, nothing smaller is achievable.
         let floor = self.select(seed_syms, 1.0, depth_limit, pinned);
-        if floor.len() > budget {
+        if budget.used(&floor) > budget.limit {
             // Tolerance cannot shrink pinned axioms, so with pinning on depth
             // is the remaining knob: truncate the chain until it fits.
             if pinned {
@@ -483,7 +615,7 @@ impl SineIndex {
         // Does the maximal selection (top of the tolerance range) already fit?
         // If so the whole reachable neighbourhood is within budget — return it.
         let (top_set, top_over) =
-            self.select_capped(seed_syms, MAX_AUTO_TOLERANCE, depth_limit, pinned, budget);
+            self.select_capped_by(seed_syms, MAX_AUTO_TOLERANCE, depth_limit, pinned, budget);
         if !top_over {
             return (MAX_AUTO_TOLERANCE, top_set);
         }
@@ -495,7 +627,7 @@ impl SineIndex {
         while hi - lo > AUTO_TOLERANCE_RESOLUTION && steps < MAX_BISECT_STEPS {
             let mid = 0.5 * (lo + hi);
             if self
-                .select_capped(seed_syms, mid, depth_limit, pinned, budget)
+                .select_capped_by(seed_syms, mid, depth_limit, pinned, budget)
                 .1
             {
                 hi = mid; // over budget
