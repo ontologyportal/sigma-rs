@@ -55,6 +55,26 @@ impl PinMode {
     }
 }
 
+/// Axioms selected so far, by kind, for the per-kind budget cap.
+#[derive(Default)]
+struct KindCounts {
+    pinned: usize,
+    unpinned: usize,
+}
+
+impl KindCounts {
+    /// Count one newly selected axiom; `true` when its kind now exceeds `cap`.
+    fn add(&mut self, pinned: bool, cap: Option<usize>) -> bool {
+        let n = if pinned {
+            &mut self.pinned
+        } else {
+            &mut self.unpinned
+        };
+        *n += 1;
+        cap.is_some_and(|c| *n > c)
+    }
+}
+
 impl SineIndex {
     // -- Selection -----------------------------------------------------------
 
@@ -110,8 +130,11 @@ impl SineIndex {
     }
 
     /// Budget-capped selection: run the BFS but abort as soon as more than
-    /// `cap` axioms have been selected, returning `(partial_set, over)` where
-    /// `over` is `true` iff the cap was exceeded.  This bounds the cost of an
+    /// `cap` axioms of one kind have been selected, returning
+    /// `(partial_set, over)` where `over` is `true` iff the cap was exceeded.
+    /// Pinned axioms and trigger-selected axioms are counted separately, each
+    /// against `cap`, so the pinned chains of a query do not use up the
+    /// budget its tolerance needs.  This bounds the cost of an
     /// over-budget probe to `O(cap)` — the binary search in
     /// [`Self::select_within_budget`] never has to compute a full "explosion".
     pub fn select_capped(
@@ -147,8 +170,9 @@ impl SineIndex {
     ///   too (one hop per wave).
     /// - `track_next`: record the minimal activation tolerance among rejected
     ///   edges (returned as the second tuple element).
-    /// - `cap`: if `Some(c)`, abort once more than `c` axioms are selected;
-    ///   the third tuple element reports whether that happened.
+    /// - `cap`: if `Some(c)`, abort once more than `c` pinned axioms, or
+    ///   more than `c` other axioms, are selected; the third tuple element
+    ///   reports whether that happened.
     fn select_inner(
         &self,
         seed_syms: &HashSet<SymbolId>,
@@ -168,11 +192,13 @@ impl SineIndex {
         // Smallest activation tolerance among edges we examined but rejected.
         let mut next_breakpoint: Option<f32> = None;
         let mut over = false;
+        let mut counts = KindCounts::default();
         let mut pin_stack: Vec<SymbolId> = Vec::new();
         let mut pin_done: HashSet<SymbolId> = HashSet::new();
         if pinned {
             for sid in self.higher_order() {
                 if selected.insert(sid) {
+                    counts.unpinned += 1;
                     if let Some(entry) = self.axiom(sid) {
                         frontier.extend(entry.syms);
                     }
@@ -242,11 +268,9 @@ impl SineIndex {
                         break;
                     }
                     if selected.insert(axiom_id) {
-                        if let Some(c) = cap {
-                            if selected.len() > c {
-                                over = true;
-                                break 'bfs;
-                            }
+                        if counts.add(pin.is_some(), cap) {
+                            over = true;
+                            break 'bfs;
                         }
                         let chase = pinned && pin.is_none_or(|p| p.depth_exempt);
                         if let Some(entry) = entry {
@@ -268,6 +292,7 @@ impl SineIndex {
                         s,
                         false,
                         &mut selected,
+                        &mut counts,
                         cap,
                         &visited_syms,
                         &mut next_wave,
@@ -283,6 +308,7 @@ impl SineIndex {
                                 p,
                                 true,
                                 &mut selected,
+                                &mut counts,
                                 cap,
                                 &visited_syms,
                                 &mut next_wave,
@@ -323,6 +349,7 @@ impl SineIndex {
         owner: SymbolId,
         exempt_only: bool,
         selected: &mut HashSet<SentenceId>,
+        counts: &mut KindCounts,
         cap: Option<usize>,
         visited_syms: &HashSet<SymbolId>,
         next_wave: &mut Vec<SymbolId>,
@@ -340,7 +367,7 @@ impl SineIndex {
                 continue;
             }
             selected.insert(axiom_id);
-            if cap.is_some_and(|c| selected.len() > c) {
+            if counts.add(true, cap) {
                 return true;
             }
             for s2 in entry.map(|e| e.syms).unwrap_or_default() {
@@ -452,6 +479,10 @@ impl SineIndex {
     /// [`Self::select_capped`], so an over-budget probe aborts at `O(budget)`
     /// work and the "explosion" set above the knee is never fully computed.
     ///
+    /// Pinned and trigger-selected axioms are each held to `budget` (see
+    /// [`Self::select_capped`]), so a selection can hold up to twice
+    /// `budget` axioms when pinning is on.
+    ///
     /// Returned guarantees:
     /// - If the strict floor `t = 1.0` already exceeds the budget, the floor
     ///   selection is returned as `(1.0, floor)` (nothing smaller exists) --
@@ -460,8 +491,9 @@ impl SineIndex {
     ///   applying to the pinned chain as well.
     /// - If the whole reachable set fits the budget, the fixed point is
     ///   returned.
-    /// - Otherwise `result.len() ≤ budget`, and the tolerance is the largest
-    ///   (to within [`AUTO_TOLERANCE_RESOLUTION`]) that stays in budget.
+    /// - Otherwise each kind of axiom stays within `budget`, and the
+    ///   tolerance is the largest (to within [`AUTO_TOLERANCE_RESOLUTION`])
+    ///   that stays in budget.
     pub fn select_within_budget(
         &self,
         seed_syms: &HashSet<SymbolId>,
@@ -470,14 +502,14 @@ impl SineIndex {
         pinned: bool,
     ) -> (f32, HashSet<SentenceId>) {
         // Strict floor.  If even this overruns, nothing smaller is achievable.
-        let floor = self.select(seed_syms, 1.0, depth_limit, pinned);
-        if floor.len() > budget {
+        let (_floor, floor_over) = self.select_capped(seed_syms, 1.0, depth_limit, pinned, budget);
+        if floor_over {
             // Tolerance cannot shrink pinned axioms, so with pinning on depth
             // is the remaining knob: truncate the chain until it fits.
             if pinned {
                 return (1.0, self.fit_depth(seed_syms, budget, depth_limit));
             }
-            return (1.0, floor);
+            return (1.0, self.select(seed_syms, 1.0, depth_limit, pinned));
         }
 
         // Does the maximal selection (top of the tolerance range) already fit?
@@ -506,7 +538,7 @@ impl SineIndex {
         }
 
         // `lo` is the largest tolerance verified in budget; recompute its
-        // (uncapped) selection — guaranteed ≤ budget, hence cheap.
+        // (uncapped) selection -- guaranteed within budget, hence cheap.
         let best = self.select(seed_syms, lo, depth_limit, pinned);
         (lo, best)
     }

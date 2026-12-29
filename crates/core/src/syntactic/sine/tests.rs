@@ -1404,3 +1404,41 @@ fn a_trigger_list_absorbs_arrivals_like_one_insert_each() {
     one_by_one.remove_member(&(7, 99));
     assert_eq!(at_once, one_by_one);
 }
+
+/// A rule whose rarest symbol (`q`) occurs only in the rule and in one fact.
+/// The query reaches the rule only through `p`, which is more general than
+/// `q`, so the rule needs tolerance 1.5.  Unpinned, that selection is 6
+/// axioms; pinned, `B`'s superclass chain makes it 7.
+const STARVED_RULE: &str = "(instance B C1)\n\
+                            (subclass C1 C2)\n\
+                            (subclass C2 C3)\n\
+                            (subclass C3 C4)\n\
+                            (subclass C4 C5)\n\
+                            (=> (and (q ?C ?V) (instance ?X ?C)) (p ?X ?V))\n\
+                            (q C1 2)\n\
+                            (p X1 3)\n\
+                            (p X2 4)\n\
+                            (instance Y1 D)\n\
+                            (instance Y2 D)\n\
+                            (instance Y3 D)\n\
+                            (instance Y4 D)";
+
+#[test]
+fn pinned_budget_overrun_keeps_a_rule_that_needs_tolerance() {
+    let (mut store, axioms) = store_and_axioms(STARVED_RULE);
+    build_eager(&mut store, &axioms);
+    let seed: HashSet<SymbolId> = [sym(&store, "B"), sym(&store, "p")].into();
+    let (rule, fact) = (axioms[5], axioms[6]);
+    let budget = 6;
+    let (_t, unpinned) = store.sine.select_within_budget(&seed, budget, None, false);
+    assert!(
+        unpinned.contains(&rule) && unpinned.contains(&fact),
+        "{unpinned:?}"
+    );
+
+    let (_t, pinned) = store.sine.select_within_budget(&seed, budget, None, true);
+    assert!(
+        pinned.contains(&rule) && pinned.contains(&fact),
+        "{pinned:?}"
+    );
+}
