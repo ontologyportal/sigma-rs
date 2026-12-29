@@ -6,8 +6,8 @@
 // the inputs.
 
 use sigmakee_rs_core::{
-    parse_document, AstNode, CommonProverOpts, MatchOpts, Parser, ProverResult, ProverStatus,
-    ProvingLayer, SentenceId, TestCase,
+    parse_document, AstNode, Binding, CommonProverOpts, MatchOpts, Parser, ProverResult,
+    ProverStatus, ProvingLayer, SentenceId, TestCase,
 };
 
 use super::super::{SdkError, SdkResult, Source};
@@ -127,6 +127,52 @@ fn is_confident_disproof(result: &ProverResult) -> bool {
     }
 }
 
+/// Grade a proved case's `(answer ...)` values against the prover's answer
+/// bindings: `Passed` when every expected value was inferred (or none was
+/// expected), else `Incomplete` with what was inferred and what is missing.
+fn grade_answers(expected: Option<&[String]>, bindings: &[Binding]) -> TestOutcome {
+    let Some(expected) = expected else {
+        return TestOutcome::Passed;
+    };
+    let inferred: Vec<String> = bindings.iter().map(|b| b.value.clone()).collect();
+    let missing: Vec<String> = expected
+        .iter()
+        .filter(|e| !inferred.iter().any(|v| answer_matches(e, v)))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        TestOutcome::Passed
+    } else {
+        TestOutcome::Incomplete { inferred, missing }
+    }
+}
+
+/// Whether an inferred answer `value` matches the `expected` one: the same
+/// term, or a number equal to `expected` once both are rounded to the decimal
+/// places `expected` is written with (`0.0453515` matches `100/2205`).
+fn answer_matches(expected: &str, value: &str) -> bool {
+    if expected == value {
+        return true;
+    }
+    let (Ok(e), Some(v)) = (expected.parse::<f64>(), parse_number(value)) else {
+        return false;
+    };
+    let places = expected.split_once('.').map_or(0, |(_, frac)| frac.len());
+    let scale = 10f64.powi(i32::try_from(places).unwrap_or(i32::MAX));
+    (e * scale).round() == (v * scale).round()
+}
+
+/// A TPTP numeral as `f64`: an integer, a decimal, or a `p/q` rational.
+fn parse_number(s: &str) -> Option<f64> {
+    match s.split_once('/') {
+        Some((p, q)) => {
+            let (p, q) = (p.parse::<f64>().ok()?, q.parse::<f64>().ok()?);
+            (q != 0.0).then(|| p / q)
+        }
+        None => s.parse().ok(),
+    }
+}
+
 /// How one test case turned out, after comparing the prover's verdict to the
 /// case's `expected_proof` / `(answer …)` directives (or, for a TPTP problem
 /// carrying a `% Status` header, its [`ExpectedOutcome`]).
@@ -135,8 +181,8 @@ pub enum TestOutcome {
     /// The prover's verdict matched the case's expectation and every
     /// expected answer binding (if any) was produced.
     Passed,
-    /// Provability matched, but some expected `(answer …)` bindings were not
-    /// among the prover's results.
+    /// Provability matched, but some expected `(answer ...)` values were not
+    /// among the prover's answer bindings: a failure.
     Incomplete {
         inferred: Vec<String>,
         missing: Vec<String>,
@@ -275,6 +321,7 @@ impl<L: ProvingLayer> Session<L> {
 
         let name = tc.file_name.to_string();
         let has_fof_conjecture = tc.has_fof_conjecture;
+        let expected_answers = tc.expected_answer.clone();
         // `.tq` cases carry `expected_proof` (a plain yes/no directive, no
         // SZS vocabulary); TPTP cases carry `expected_status` (the `%
         // Status` header, read back off the `status` Meta the tokenizer
@@ -299,7 +346,7 @@ impl<L: ProvingLayer> Session<L> {
             ExpectedOutcome::Informational => TestOutcome::Informational,
             ExpectedOutcome::Proved => {
                 if proved {
-                    TestOutcome::Passed
+                    grade_answers(expected_answers.as_deref(), &result.bindings)
                 } else if confident_no {
                     // A CERTIFIED disproof/countermodel of a problem the
                     // header claims is a Theorem — confidently wrong, not
@@ -560,5 +607,68 @@ fn synthetic_case(query: AstNode, hypotheses: Vec<AstNode>) -> TestCase {
     TestCase {
         axioms: hypotheses,
         ..TestCase::conjecture("sdk::session", query)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{answer_matches, grade_answers, TestOutcome};
+    use sigmakee_rs_core::Binding;
+
+    fn bound(values: &[&str]) -> Vec<Binding> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| Binding {
+                variable: format!("?Var{i}"),
+                value: (*v).to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_expected_answer_passes_on_proof_alone() {
+        assert_eq!(grade_answers(None, &[]), TestOutcome::Passed);
+    }
+
+    #[test]
+    fn expected_answers_must_all_be_inferred() {
+        let expected = ["JohnsCarry".to_string(), "JohnsFlower".to_string()];
+        assert_eq!(
+            grade_answers(Some(&expected), &bound(&["JohnsCarry", "JohnsFlower"])),
+            TestOutcome::Passed
+        );
+        assert_eq!(
+            grade_answers(Some(&expected[..1]), &bound(&["JohnsFlower"])),
+            TestOutcome::Incomplete {
+                inferred: vec!["JohnsFlower".to_string()],
+                missing: vec!["JohnsCarry".to_string()],
+            }
+        );
+    }
+
+    #[test]
+    fn wrong_or_missing_value_is_incomplete() {
+        let expected = ["99".to_string()];
+        assert!(matches!(
+            grade_answers(Some(&expected), &bound(&["1550"])),
+            TestOutcome::Incomplete { .. }
+        ));
+        assert!(matches!(
+            grade_answers(Some(&expected), &[]),
+            TestOutcome::Incomplete { .. }
+        ));
+    }
+
+    #[test]
+    fn numbers_match_at_the_expected_precision() {
+        assert!(answer_matches("1550", "1550"));
+        assert!(answer_matches("1550", "1550.0"));
+        assert!(answer_matches("0.0453515", "100/2205"));
+        assert!(answer_matches("0.0453515", "0.04535147392"));
+        assert!(!answer_matches("0.0453515", "0.0453"));
+        assert!(!answer_matches("99", "1550"));
+        assert!(!answer_matches("Brown", "Black"));
+        assert!(!answer_matches("1", "1/0"));
     }
 }

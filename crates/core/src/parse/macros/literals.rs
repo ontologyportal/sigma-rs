@@ -34,7 +34,9 @@ fn decode_tptp_literals_inner(node: &mut AstNode) {
     }
 }
 
-fn decode_encoded_literal(name: &str, span: &Span) -> Option<AstNode> {
+/// Decode one `n__` / `str__` / `$true` / `$false` encoded symbol name, or
+/// `None` when `name` carries no such encoding.
+pub(crate) fn decode_encoded_literal(name: &str, span: &Span) -> Option<AstNode> {
     if name == "$true" {
         return Some(AstNode::Symbol {
             name: "True".to_owned(),

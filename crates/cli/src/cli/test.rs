@@ -279,14 +279,13 @@ where
             CaseVerdict::Passed
         }
         TestOutcome::Incomplete { inferred, missing } => {
-            // The query was proven; only the answer-set enumeration was partial.
             if !quiet {
-                println!("  {color_bright_green}PASSED{color_reset}  {note}");
-                println!("    the query was proven but only some answers were inferred");
+                println!("  {color_bright_red}FAILED{color_reset}  {note}");
+                println!("    the query was proven but not with the expected answer");
                 println!("    inferred: {}", inferred.join(", "));
                 println!("    missing:  {}", missing.join(", "));
             }
-            CaseVerdict::Passed
+            CaseVerdict::Failed
         }
         TestOutcome::Failed {
             expected,
