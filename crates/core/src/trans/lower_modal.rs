@@ -55,7 +55,10 @@
 //      (Java assumed the last one, reversing `describes`), and the operators
 //      are the configured higher-order relations with one formula argument;
 //   6. formula predicates outside those lists (`entails`,
-//      `causesProposition`, `ProbabilityFn`) stay ordinary relations;
+//      `causesProposition`, `increasesLikelihood`, `ProbabilityFn`) stay
+//      ordinary relations, but of propositions (sets of worlds), not of
+//      truth values: with truth values, any two formulas true together are
+//      one argument, which refutes the irreflexive `increasesLikelihood`;
 //      attitudes that are not closed under consequence (`doubts`) are
 //      neighborhood operators: a box holds of every tautology, so SUMO's
 //      "one does not believe what one doubts" would be inconsistent, and a
@@ -154,6 +157,10 @@ struct Modalizer<'a> {
     /// Plain-THF sorts of the quantified variables in scope.
     binders: HashMap<u32, HoSort>,
     next_var: u32,
+    /// Propositions introduced for formula arguments of the expression
+    /// being walked, bound at the nearest enclosing formula: the variable
+    /// and its definition `![V: w]: P@V <=> F@V`.
+    pending: Vec<(u32, ThfExpr)>,
     added: Vec<ThfConst>,
     added_names: HashSet<String>,
 }
@@ -171,6 +178,7 @@ impl<'a> Modalizer<'a> {
                 .collect(),
             binders: HashMap::new(),
             next_var: max_var(&cached.expr).map_or(0, |v| v + 1),
+            pending: Vec::new(),
             added: Vec::new(),
             added_names: HashSet::new(),
         }
@@ -247,14 +255,28 @@ impl<'a> Modalizer<'a> {
                 if let Some(kind) = self.modal_kind(h) {
                     return self.modal(h, kind, &args, w);
                 }
+                let (slots, ret) = match self.sorts.get(h.as_str()) {
+                    Some(s) => s.uncurry(),
+                    None => (Vec::new(), HoSort::O),
+                };
+                let mark = self.pending.len();
                 let mut out = Vec::with_capacity(args.len() + 1);
-                for a in args {
-                    out.push(self.walk_at(Polarity::Both, a, w)?);
+                for (i, a) in args.into_iter().enumerate() {
+                    out.push(if slots.get(i) == Some(&HoSort::O) {
+                        self.proposition(a)?
+                    } else {
+                        self.walk_at(Polarity::Both, a, w)?
+                    });
                 }
                 if !self.vocab.is_rigid(h) {
                     out.push(w.clone());
                 }
-                ThfExpr::apply(head.clone(), out)
+                let app = ThfExpr::apply(head.clone(), out);
+                if ret == HoSort::O {
+                    self.bind_pending(mark, app)
+                } else {
+                    app
+                }
             }
             ThfExpr::Not(a) => ThfExpr::Not(Box::new(self.walk_at(self.polarity.flip(), a, w)?)),
             ThfExpr::And(es) => ThfExpr::And(self.walk_all(es, w)?),
@@ -267,10 +289,14 @@ impl<'a> Modalizer<'a> {
                 Box::new(self.walk_at(Polarity::Both, a, w)?),
                 Box::new(self.walk_at(Polarity::Both, b, w)?),
             ),
-            ThfExpr::Eq(a, b) => ThfExpr::Eq(
-                Box::new(self.walk_at(Polarity::Both, a, w)?),
-                Box::new(self.walk_at(Polarity::Both, b, w)?),
-            ),
+            ThfExpr::Eq(a, b) => {
+                let mark = self.pending.len();
+                let eq = ThfExpr::Eq(
+                    Box::new(self.walk_at(Polarity::Both, a, w)?),
+                    Box::new(self.walk_at(Polarity::Both, b, w)?),
+                );
+                self.bind_pending(mark, eq)
+            }
             ThfExpr::Forall(v, s, b) | ThfExpr::Exists(v, s, b) => {
                 let sort = lift_binder(s)?;
                 let saved = self.binders.insert(*v, s.clone());
@@ -414,18 +440,7 @@ impl<'a> Modalizer<'a> {
         let nb = neighborhood_relation(params.len()).ok_or(ThfDrop::ModalUnsupported)?;
         let nb_name = nb.name.clone();
         self.declare(nb);
-        let p = self.fresh();
-        let v = self.fresh();
-        let mut body = self.walk_at(Polarity::Both, formula, &ThfExpr::Var(v))?;
-        if derived.is_some() {
-            body = ThfExpr::Not(Box::new(body));
-        }
-        let at_v = ThfExpr::App(Box::new(ThfExpr::Var(p)), Box::new(ThfExpr::Var(v)));
-        let names = ThfExpr::Forall(
-            v,
-            HoSort::W,
-            Box::new(ThfExpr::Iff(Box::new(at_v), Box::new(body))),
-        );
+        let (p, names) = self.name_proposition(formula, derived.is_some())?;
         let holds = neighborhood_atom(&nb_name, op, params, ThfExpr::Var(p), w.clone());
         let prop = ThfExpr::Exists(
             p,
@@ -438,9 +453,69 @@ impl<'a> Modalizer<'a> {
         })
     }
 
+    /// A fresh proposition `P` and its definition `![V: w]: P@V <=> F@V`
+    /// (`~F` when `negate`): the set of worlds where `formula` holds.
+    fn name_proposition(
+        &mut self,
+        formula: &ThfExpr,
+        negate: bool,
+    ) -> Result<(u32, ThfExpr), ThfDrop> {
+        let p = self.fresh();
+        let v = self.fresh();
+        let mut body = self.walk_at(Polarity::Both, formula, &ThfExpr::Var(v))?;
+        if negate {
+            body = ThfExpr::Not(Box::new(body));
+        }
+        let at_v = ThfExpr::App(Box::new(ThfExpr::Var(p)), Box::new(ThfExpr::Var(v)));
+        let names = ThfExpr::Forall(
+            v,
+            HoSort::W,
+            Box::new(ThfExpr::Iff(Box::new(at_v), Box::new(body))),
+        );
+        Ok((p, names))
+    }
+
+    /// A formula argument of a relation or function that is not a modal
+    /// operator, as the proposition it expresses rather than its truth value
+    /// at the current world: with a truth value, any two formulas true (or
+    /// false) together would be one argument, which refutes SUMO's
+    /// irreflexive formula relations (`increasesLikelihood`).  A formula
+    /// variable or propositional constant is already a proposition; any
+    /// other formula is named by a fresh variable, bound by
+    /// [`Self::bind_pending`] at the enclosing formula.
+    fn proposition(&mut self, formula: &ThfExpr) -> Result<ThfExpr, ThfDrop> {
+        match formula {
+            ThfExpr::Var(v) if self.binders.get(v) == Some(&HoSort::O) => Ok(formula.clone()),
+            ThfExpr::Const(n) if self.sorts.get(n.as_str()) == Some(&&HoSort::O) => {
+                Ok(formula.clone())
+            }
+            _ => {
+                let (p, names) = self.name_proposition(formula, false)?;
+                self.pending.push((p, names));
+                Ok(ThfExpr::Var(p))
+            }
+        }
+    }
+
+    /// `?[P: w > $o]: (definition of P) & formula`, for each proposition
+    /// introduced since `mark`.
+    fn bind_pending(&mut self, mark: usize, formula: ThfExpr) -> ThfExpr {
+        self.pending
+            .drain(mark..)
+            .rev()
+            .fold(formula, |body, (p, names)| {
+                ThfExpr::Exists(
+                    p,
+                    proposition_sort(),
+                    Box::new(ThfExpr::And(vec![names, body])),
+                )
+            })
+    }
+
     /// The plain-THF declarations, world-indexed: modal operators vanish
     /// (they no longer occur applied), propositional constants and
-    /// non-rigid relations and functions take a world.
+    /// non-rigid relations and functions take a world, and formula argument
+    /// slots take a proposition.
     fn decls(&self, plain: &[ThfConst]) -> Vec<ThfConst> {
         let mut out = Vec::with_capacity(plain.len() + self.added.len());
         for d in plain {
@@ -449,9 +524,21 @@ impl<'a> Modalizer<'a> {
             }
             let sort = match &d.sort {
                 HoSort::O => HoSort::Fn(Box::new(HoSort::W), Box::new(HoSort::O)),
-                s @ HoSort::Fn(..) if !self.vocab.is_rigid(&d.name) => {
-                    let (mut args, ret) = s.uncurry();
-                    args.push(HoSort::W);
+                s @ HoSort::Fn(..) => {
+                    let (args, ret) = s.uncurry();
+                    let mut args: Vec<HoSort> = args
+                        .into_iter()
+                        .map(|a| {
+                            if a == HoSort::O {
+                                proposition_sort()
+                            } else {
+                                a
+                            }
+                        })
+                        .collect();
+                    if !self.vocab.is_rigid(&d.name) {
+                        args.push(HoSort::W);
+                    }
                     HoSort::curry(&args, ret)
                 }
                 s => s.clone(),
@@ -858,21 +945,71 @@ mod tests {
     }
 
     #[test]
-    fn non_modal_formula_predicates_stay_relations() {
+    fn non_modal_formula_predicates_relate_propositions() {
         let t = make_trans("(entails (located Rex Yard) (located Rex Earth))");
         let c = modal_of(&t, "Earth");
         let text = c.expr.thf();
         assert!(!text.contains("accreln"), "{text}");
         assert!(
-            text.contains("(s__entails @ (s__located @ s__Rex @ s__Yard @ X0) @"),
+            text.contains("(! [X2: w] : ((X1 @ X2) <=> (s__located @ s__Rex @ s__Yard @ X2)))"),
             "{text}"
         );
+        assert!(text.contains("(s__entails @ X1 @ X3 @ X0)"), "{text}");
+        assert_eq!(count(&text, ": w > $o]"), 2, "{text}");
         let sorts: HashMap<_, _> = c
             .decls
             .iter()
             .map(|d| (d.name.as_str(), d.sort.thf()))
             .collect();
-        assert_eq!(sorts["s__entails"], "$o > $o > w > $o");
+        assert_eq!(sorts["s__entails"], "(w > $o) > (w > $o) > w > $o");
+    }
+
+    #[test]
+    fn formula_variable_argument_is_passed_as_its_proposition() {
+        let t = make_trans(
+            "(instance increasesLikelihood BinaryPredicate)\n\
+             (domain increasesLikelihood 1 Formula)\n\
+             (domain increasesLikelihood 2 Formula)\n\
+             (=> (and (increasesLikelihood ?F ?G) (attribute Rex Brave)) \
+                 (not (increasesLikelihood ?G ?F)))",
+        );
+        let c = modal_of(&t, "Brave");
+        let text = c.expr.thf();
+        assert!(
+            text.contains("(s__increasesLikelihood @ X0 @ X1 @ X2)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("(s__increasesLikelihood @ X1 @ X0 @ X2)"),
+            "{text}"
+        );
+        assert!(text.contains("[X0: w > $o]"), "{text}");
+        assert!(
+            !text.contains("(X0 @ X2)"),
+            "formula variable not applied: {text}"
+        );
+    }
+
+    #[test]
+    fn formula_argument_of_a_function_is_bound_at_the_formula() {
+        let t = make_trans(
+            "(instance ProbabilityFn UnaryFunction)\n\
+             (domain ProbabilityFn 1 Formula)\n\
+             (range ProbabilityFn RealNumber)\n\
+             (equal (ProbabilityFn (located Rex Yard)) Chance)",
+        );
+        let c = modal_of(&t, "Chance");
+        let text = c.expr.thf();
+        assert!(
+            text.starts_with(
+                "(! [X0: w] : (? [X1: w > $o] : ((! [X2: w] : ((X1 @ X2) <=> (s__located"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("(s__ProbabilityFn @ X1 @ X0) = s__Chance"),
+            "{text}"
+        );
     }
 
     #[test]
