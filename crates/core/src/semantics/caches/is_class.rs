@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::cache::{CacheBehavior, EagerMapBehavior, EntryCache};
-use crate::semantics::consts::CLASS_SYMBOL;
+use crate::semantics::consts::{CLASS_SYMBOL, SET_OR_CLASS_SYMBOL};
 use crate::semantics::types::{Scope, Scoped, TaxRelation};
 use crate::semantics::SemanticLayer;
 use crate::SymbolId;
@@ -11,8 +11,19 @@ use crate::SymbolId;
 /// Behavior for the `semantic::is_class` cache.
 ///
 /// A symbol is a class when every taxonomy parent is reached via a `subclass`
-/// edge, or via an `instance` edge whose parent is `Class` or a subclass of it
-/// (a symbol with no parents counts as a class).
+/// edge, or via an `instance` edge whose parent is a metaclass -- `Class`,
+/// `SetOrClass`, or a subclass of either (a symbol with no parents counts as a
+/// class).
+///
+/// `SetOrClass` is included because that is where SUMO hangs its metaclasses.
+/// `BiologicalSpecies` is `(subclass BiologicalSpecies SetOrClass)` and not a
+/// subclass of `Class`, so requiring `Class` made `is_class(Human)` false:
+/// `Human` is `(subclass Human Hominid)` AND `(instance Human
+/// BiologicalSpecies)`, and the `instance` edge vetoed the two `subclass`
+/// edges. The domain validator reads `is_class`, so every `domainSubclass`
+/// position holding one of these nine species was reported as a domain
+/// mismatch -- 409 of them in the SUMO constituents, every
+/// `connectedBodyPartTypes` fact naming `Human` among them.
 #[derive(Debug, Default)]
 pub(crate) struct IsClass;
 
@@ -86,13 +97,20 @@ impl CacheBehavior for IsClass {
     }
 }
 
-/// Whether `sym` is `Class` or reaches it through `subclass` edges alone.
+/// Whether `sym` is a metaclass: `Class`, `SetOrClass`, or a symbol reaching
+/// either through `subclass` edges alone.
+///
+/// Both roots are accepted because SUMO declares its metaclasses under
+/// `SetOrClass`, not under `Class`. Widening no further is deliberate:
+/// `SetOrClass`'s own parent is `Abstract`, and accepting that would make an
+/// instance of any abstract class a class.
 fn subclass_of_class(layer: &SemanticLayer, sym: SymbolId, scope: Scope) -> bool {
     let class = CLASS_SYMBOL.id();
+    let set_or_class = SET_OR_CLASS_SYMBOL.id();
     let mut stack = vec![sym];
     let mut seen: HashSet<SymbolId> = HashSet::new();
     while let Some(n) = stack.pop() {
-        if n == class {
+        if n == class || n == set_or_class {
             return true;
         }
         if !seen.insert(n) {
@@ -137,6 +155,53 @@ mod tests {
         let layer = base_layer();
         let sub = layer.syntactic.sym_id("subclass").unwrap();
         assert!(!layer.is_class(sub));
+    }
+
+    /// Merge.kif declares `(subclass Class SetOrClass)` -- `SetOrClass` is the
+    /// PARENT of `Class`, not its child -- and hangs its metaclasses off
+    /// `SetOrClass`. The fixture in the test below has that edge the other way
+    /// round, which is why requiring `Class` passed its tests and still made
+    /// `is_class(Human)` false against the real knowledge base.
+    #[test]
+    fn is_class_true_for_instance_of_a_metaclass_under_set_or_class() {
+        let layer = kif_layer(
+            "
+            (subclass SetOrClass Abstract)
+            (subclass Class SetOrClass)
+            (subclass BiologicalSpecies SetOrClass)
+            (subclass Organism Entity)
+            (subclass Animal Organism)
+            (subclass Hominid Animal)
+            (subclass Human Hominid)
+            (instance Human BiologicalSpecies)
+        ",
+        );
+        let human = layer.syntactic.sym_id("Human").unwrap();
+        assert!(
+            layer.is_class(human),
+            "Human is (subclass Human Hominid) and (instance Human BiologicalSpecies); \
+             the instance edge into a SetOrClass metaclass must not veto the subclass edge"
+        );
+    }
+
+    /// The widening stops at `SetOrClass`. `Abstract` is its parent, and an
+    /// instance of an arbitrary abstract class is not a class.
+    #[test]
+    fn is_class_false_for_instance_of_a_non_metaclass_abstract() {
+        let layer = kif_layer(
+            "
+            (subclass SetOrClass Abstract)
+            (subclass Class SetOrClass)
+            (subclass Quantity Abstract)
+            (subclass UnitOfMeasure Quantity)
+            (instance Meter UnitOfMeasure)
+        ",
+        );
+        let meter = layer.syntactic.sym_id("Meter").unwrap();
+        assert!(
+            !layer.is_class(meter),
+            "a unit of measure is an instance of an abstract class, not a class"
+        );
     }
 
     #[test]
