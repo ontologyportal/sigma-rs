@@ -7,6 +7,10 @@ SUMO_ROOT_SYMBOL              = "Entity"
 # SUMO Symbols with meta meaning
 SUMO_FORMULA_SYMBOL           = "Formula"
 SUMO_CLASS_SYMBOL             = "Class"
+# The class of all sets and classes.  SUMO writes its metaclasses as
+# subclasses of this rather than of Class -- BiologicalSpecies, for one --
+# so an instance of such a metaclass denotes a class (see is_class).
+SUMO_SET_OR_CLASS_SYMBOL      = "SetOrClass"
 
 # ---------------------------------------------------------------------------
 # SUMO built-in arithmetic predicate names.

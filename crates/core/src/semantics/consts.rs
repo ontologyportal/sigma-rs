@@ -68,6 +68,7 @@ define_symbols_from_env! {
     // --- Meta Symbol ---
     FORMULA_SYMBOL        => "SUMO_FORMULA_SYMBOL",
     CLASS_SYMBOL          => "SUMO_CLASS_SYMBOL",
+    SET_OR_CLASS_SYMBOL   => "SUMO_SET_OR_CLASS_SYMBOL",
 }
 
 symbol_set!(
