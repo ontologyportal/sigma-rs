@@ -293,6 +293,22 @@ pub(crate) fn neighborhood_relation(params: usize) -> Option<ThfConst> {
     })
 }
 
+/// The truth predicate of formula names: `(s__holds @ name @ w)`, the
+/// formula named holds at world w.
+pub(crate) const HOLDS: &str = "s__holds";
+
+/// The name prefix of the functions naming formulas that are arguments of
+/// relations other than modal operators.
+pub(crate) const FORMULA_NAME_PREFIX: &str = "s__fmla_";
+
+/// `s__holds: $i > w > $o`.
+pub(crate) fn holds_relation() -> ThfConst {
+    ThfConst {
+        name: HOLDS.to_string(),
+        sort: HoSort::curry(&[HoSort::I, HoSort::W], HoSort::O),
+    }
+}
+
 /// A proposition: a set of worlds, `w > $o`.
 pub(crate) fn proposition_sort() -> HoSort {
     HoSort::Fn(Box::new(HoSort::W), Box::new(HoSort::O))
