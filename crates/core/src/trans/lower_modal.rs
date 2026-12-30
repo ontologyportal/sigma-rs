@@ -25,8 +25,11 @@
 //     formulas need not be Likely together;
 //   * every non-rigid relation and function gets W as an extra last
 //     argument, and its declared sort gains `w` before the result;
-//   * a formula variable is typed `w > $o` and applied to W, and a
-//     propositional constant `X__o` is declared `w > $o` the same way;
+//   * a formula argument of any other relation or function is a name, an
+//     individual: `s__fmla_<hash>` applied to the formula's free variables,
+//     defined by ![x..., V: w]: (s__holds @ (name @ x...) @ V) <=> F@V;
+//   * a formula variable ranges over names (`$i`) and is true at W through
+//     `(s__holds @ ?F @ W)`, and a propositional constant `X__o` likewise;
 //   * a KB axiom, or a hypothesis with free variables (a rule), holds in
 //     every world (its world is universally quantified); a hypothesis with
 //     none (a fact about the situation: ground, or existential) holds at
@@ -55,7 +58,12 @@
 //      (Java assumed the last one, reversing `describes`), and the operators
 //      are the configured higher-order relations with one formula argument;
 //   6. formula predicates outside those lists (`entails`,
-//      `causesProposition`, `ProbabilityFn`) stay ordinary relations;
+//      `causesProposition`, `increasesLikelihood`, `ProbabilityFn`) stay
+//      ordinary relations, of formula names: SUMO's formula arguments are
+//      hyperintensional.  With truth values any two formulas true together
+//      would be one argument, and with propositions (sets of worlds) any two
+//      impossible ones, either of which refutes the irreflexive
+//      `increasesLikelihood` (by WMD.kif);
 //      attitudes that are not closed under consequence (`doubts`) are
 //      neighborhood operators: a box holds of every tautology, so SUMO's
 //      "one does not believe what one doubts" would be inconsistent, and a
@@ -93,9 +101,9 @@ use crate::trans::ir::WORLD_SORT;
 use crate::trans::ir::{HoSort, ThfConst, ThfExpr};
 use crate::trans::lower_thf::{ThfCached, ThfDrop, ThfEntry};
 use crate::trans::modal::{
-    access_atom, accessibility, base_constant, guard_atom, holds_guard, neighborhood_atom,
-    neighborhood_relation, operator_individual, proposition_sort, Derived, ModalVocab,
-    ACTUAL_WORLD, MODAL_ATTRIBUTE, NEIGHBORHOOD,
+    access_atom, accessibility, base_constant, guard_atom, holds_guard, holds_relation,
+    neighborhood_atom, neighborhood_relation, operator_individual, proposition_sort, Derived,
+    ModalVocab, ACTUAL_WORLD, FORMULA_NAME_PREFIX, HOLDS, MODAL_ATTRIBUTE, NEIGHBORHOOD,
 };
 #[cfg(feature = "external-prover")]
 use crate::trans::modal::{frame_axiom, neighborhood_axiom};
@@ -154,6 +162,9 @@ struct Modalizer<'a> {
     /// Plain-THF sorts of the quantified variables in scope.
     binders: HashMap<u32, HoSort>,
     next_var: u32,
+    /// Definitions of the formula names introduced so far, by name:
+    /// `![x..., V: w]: (s__holds @ (name @ x...) @ V) <=> F@V`.
+    defs: Vec<(String, ThfExpr)>,
     added: Vec<ThfConst>,
     added_names: HashSet<String>,
 }
@@ -171,6 +182,7 @@ impl<'a> Modalizer<'a> {
                 .collect(),
             binders: HashMap::new(),
             next_var: max_var(&cached.expr).map_or(0, |v| v + 1),
+            defs: Vec::new(),
             added: Vec::new(),
             added_names: HashSet::new(),
         }
@@ -222,19 +234,18 @@ impl<'a> Modalizer<'a> {
     }
 
     fn walk(&mut self, e: &ThfExpr, w: &ThfExpr) -> Result<ThfExpr, ThfDrop> {
-        let at = |head: ThfExpr| ThfExpr::App(Box::new(head), Box::new(w.clone()));
         Ok(match e {
             ThfExpr::True | ThfExpr::False => e.clone(),
             ThfExpr::Const(n) => {
                 if self.sorts.get(n.as_str()) == Some(&&HoSort::O) {
-                    at(e.clone())
+                    self.holds(e.clone(), w)
                 } else {
                     e.clone()
                 }
             }
             ThfExpr::Var(v) => {
                 if self.binders.get(v) == Some(&HoSort::O) {
-                    at(e.clone())
+                    self.holds(e.clone(), w)
                 } else {
                     e.clone()
                 }
@@ -247,14 +258,12 @@ impl<'a> Modalizer<'a> {
                 if let Some(kind) = self.modal_kind(h) {
                     return self.modal(h, kind, &args, w);
                 }
-                let mut out = Vec::with_capacity(args.len() + 1);
-                for a in args {
-                    out.push(self.walk_at(Polarity::Both, a, w)?);
+                let app = self.application(head, h, &args, w)?;
+                if self.is_formula_fn(h) {
+                    self.holds(app, w)
+                } else {
+                    app
                 }
-                if !self.vocab.is_rigid(h) {
-                    out.push(w.clone());
-                }
-                ThfExpr::apply(head.clone(), out)
             }
             ThfExpr::Not(a) => ThfExpr::Not(Box::new(self.walk_at(self.polarity.flip(), a, w)?)),
             ThfExpr::And(es) => ThfExpr::And(self.walk_all(es, w)?),
@@ -267,6 +276,9 @@ impl<'a> Modalizer<'a> {
                 Box::new(self.walk_at(Polarity::Both, a, w)?),
                 Box::new(self.walk_at(Polarity::Both, b, w)?),
             ),
+            ThfExpr::Eq(a, b) if self.is_name(a) || self.is_name(b) => {
+                ThfExpr::Eq(Box::new(self.name(a, w)?), Box::new(self.name(b, w)?))
+            }
             ThfExpr::Eq(a, b) => ThfExpr::Eq(
                 Box::new(self.walk_at(Polarity::Both, a, w)?),
                 Box::new(self.walk_at(Polarity::Both, b, w)?),
@@ -414,18 +426,7 @@ impl<'a> Modalizer<'a> {
         let nb = neighborhood_relation(params.len()).ok_or(ThfDrop::ModalUnsupported)?;
         let nb_name = nb.name.clone();
         self.declare(nb);
-        let p = self.fresh();
-        let v = self.fresh();
-        let mut body = self.walk_at(Polarity::Both, formula, &ThfExpr::Var(v))?;
-        if derived.is_some() {
-            body = ThfExpr::Not(Box::new(body));
-        }
-        let at_v = ThfExpr::App(Box::new(ThfExpr::Var(p)), Box::new(ThfExpr::Var(v)));
-        let names = ThfExpr::Forall(
-            v,
-            HoSort::W,
-            Box::new(ThfExpr::Iff(Box::new(at_v), Box::new(body))),
-        );
+        let (p, names) = self.name_proposition(formula, derived.is_some())?;
         let holds = neighborhood_atom(&nb_name, op, params, ThfExpr::Var(p), w.clone());
         let prop = ThfExpr::Exists(
             p,
@@ -438,9 +439,144 @@ impl<'a> Modalizer<'a> {
         })
     }
 
+    /// A fresh proposition `P` and its definition `![V: w]: P@V <=> F@V`
+    /// (`~F` when `negate`): the set of worlds where `formula` holds.
+    fn name_proposition(
+        &mut self,
+        formula: &ThfExpr,
+        negate: bool,
+    ) -> Result<(u32, ThfExpr), ThfDrop> {
+        let p = self.fresh();
+        let v = self.fresh();
+        let mut body = self.walk_at(Polarity::Both, formula, &ThfExpr::Var(v))?;
+        if negate {
+            body = ThfExpr::Not(Box::new(body));
+        }
+        let at_v = ThfExpr::App(Box::new(ThfExpr::Var(p)), Box::new(ThfExpr::Var(v)));
+        let names = ThfExpr::Forall(
+            v,
+            HoSort::W,
+            Box::new(ThfExpr::Iff(Box::new(at_v), Box::new(body))),
+        );
+        Ok((p, names))
+    }
+
+    /// `name` true at `w`: `(s__holds @ name @ w)`.
+    fn holds(&mut self, name: ThfExpr, w: &ThfExpr) -> ThfExpr {
+        self.declare(holds_relation());
+        ThfExpr::apply(ThfExpr::Const(HOLDS.to_string()), vec![name, w.clone()])
+    }
+
+    /// A function whose values are formulas (range `Formula`, e.g.
+    /// `PremisesFn`): its value is a formula name.
+    fn is_formula_fn(&self, h: &str) -> bool {
+        base_constant(h).ends_with("Fn")
+            && self
+                .sorts
+                .get(h)
+                .is_some_and(|s| matches!(s, HoSort::Fn(..)) && s.uncurry().1 == HoSort::O)
+    }
+
+    /// The application at `w` of `h`, a relation or function that is not a
+    /// modal operator: formula arguments by name, the others walked, and
+    /// `w` last unless `h` is rigid.
+    fn application(
+        &mut self,
+        head: &ThfExpr,
+        h: &str,
+        args: &[&ThfExpr],
+        w: &ThfExpr,
+    ) -> Result<ThfExpr, ThfDrop> {
+        let slots = self.sorts.get(h).map(|s| s.uncurry().0).unwrap_or_default();
+        let mut out = Vec::with_capacity(args.len() + 1);
+        for (i, a) in args.iter().enumerate() {
+            out.push(if slots.get(i) == Some(&HoSort::O) {
+                self.name(a, w)?
+            } else {
+                self.walk_at(Polarity::Both, a, w)?
+            });
+        }
+        if !self.vocab.is_rigid(h) {
+            out.push(w.clone());
+        }
+        Ok(ThfExpr::apply(head.clone(), out))
+    }
+
+    /// Whether `e` is a formula name as it stands: a formula variable, a
+    /// propositional constant, or a formula-valued function application.
+    fn is_name(&self, e: &ThfExpr) -> bool {
+        match e {
+            ThfExpr::Var(v) => self.binders.get(v) == Some(&HoSort::O),
+            ThfExpr::Const(n) => self.sorts.get(n.as_str()) == Some(&&HoSort::O),
+            ThfExpr::App(..) => matches!(spine(e).0, ThfExpr::Const(h) if self.is_formula_fn(h)),
+            _ => false,
+        }
+    }
+
+    /// The name of formula `e`, an individual.  SUMO's formula arguments
+    /// are hyperintensional: `(increasesLikelihood A B)` relates two
+    /// formulas, distinct whenever A and B differ, even if they hold in
+    /// exactly the same worlds.  A truth value, or the set of worlds where a
+    /// formula holds, would make two such formulas one argument, which
+    /// refutes SUMO's irreflexive formula relations.  A formula variable or
+    /// propositional constant is a name already, and a formula-valued
+    /// function application denotes one; any other formula is named by a
+    /// function of its free variables, one per formula up to the names of
+    /// its variables, with the definition
+    /// `![x..., V: w]: (s__holds @ (name @ x...) @ V) <=> F@V`.
+    fn name(&mut self, e: &ThfExpr, w: &ThfExpr) -> Result<ThfExpr, ThfDrop> {
+        if self.is_name(e) {
+            return match e {
+                ThfExpr::App(..) => {
+                    let (head, args) = spine(e);
+                    let ThfExpr::Const(h) = head else {
+                        return Err(ThfDrop::ModalUnsupported);
+                    };
+                    let h = h.clone();
+                    self.application(head, &h, &args, w)
+                }
+                _ => Ok(e.clone()),
+            };
+        }
+        let mut free = Vec::new();
+        free_vars(e, &mut Vec::new(), &mut free);
+        let mut sorts = Vec::with_capacity(free.len());
+        for v in &free {
+            let s = self.binders.get(v).cloned().unwrap_or(HoSort::I);
+            sorts.push(lift_binder(&s)?);
+        }
+        let name = formula_name(e, &free);
+        let term = ThfExpr::apply(
+            ThfExpr::Const(name.clone()),
+            free.iter().map(|v| ThfExpr::Var(*v)).collect(),
+        );
+        if !self.defs.iter().any(|(n, _)| *n == name) {
+            self.declare(ThfConst {
+                name: name.clone(),
+                sort: HoSort::curry(&sorts, HoSort::I),
+            });
+            let conjecture = std::mem::replace(&mut self.conjecture, false);
+            let v = self.fresh();
+            let body = self.walk_at(Polarity::Both, e, &ThfExpr::Var(v));
+            self.conjecture = conjecture;
+            let truth = self.holds(term.clone(), &ThfExpr::Var(v));
+            let mut def = ThfExpr::Forall(
+                v,
+                HoSort::W,
+                Box::new(ThfExpr::Iff(Box::new(truth), Box::new(body?))),
+            );
+            for (x, s) in free.iter().zip(&sorts).rev() {
+                def = ThfExpr::Forall(*x, s.clone(), Box::new(def));
+            }
+            self.defs.push((name, def));
+        }
+        Ok(term)
+    }
+
     /// The plain-THF declarations, world-indexed: modal operators vanish
-    /// (they no longer occur applied), propositional constants and
-    /// non-rigid relations and functions take a world.
+    /// (they no longer occur applied), propositional constants are formula
+    /// names, non-rigid relations and functions take a world, and formula
+    /// argument slots and formula values are names.
     fn decls(&self, plain: &[ThfConst]) -> Vec<ThfConst> {
         let mut out = Vec::with_capacity(plain.len() + self.added.len());
         for d in plain {
@@ -448,10 +584,19 @@ impl<'a> Modalizer<'a> {
                 continue;
             }
             let sort = match &d.sort {
-                HoSort::O => HoSort::Fn(Box::new(HoSort::W), Box::new(HoSort::O)),
-                s @ HoSort::Fn(..) if !self.vocab.is_rigid(&d.name) => {
-                    let (mut args, ret) = s.uncurry();
-                    args.push(HoSort::W);
+                HoSort::O => HoSort::I,
+                s @ HoSort::Fn(..) => {
+                    let (args, mut ret) = s.uncurry();
+                    let mut args: Vec<HoSort> = args
+                        .into_iter()
+                        .map(|a| if a == HoSort::O { HoSort::I } else { a })
+                        .collect();
+                    if !self.vocab.is_rigid(&d.name) {
+                        args.push(HoSort::W);
+                    }
+                    if self.is_formula_fn(&d.name) {
+                        ret = HoSort::I;
+                    }
                     HoSort::curry(&args, ret)
                 }
                 s => s.clone(),
@@ -466,12 +611,12 @@ impl<'a> Modalizer<'a> {
     }
 }
 
-/// The modal sort of a quantified variable: a formula variable becomes a
-/// proposition, `w > $o`.  Predicate variables (`$i > $o`, from `KappaFn`)
+/// The modal sort of a quantified variable: a formula variable ranges over
+/// formula names, `$i`.  Predicate variables (`$i > $o`, from `KappaFn`)
 /// are not supported.
 fn lift_binder(s: &HoSort) -> Result<HoSort, ThfDrop> {
     match s {
-        HoSort::O => Ok(HoSort::Fn(Box::new(HoSort::W), Box::new(HoSort::O))),
+        HoSort::O => Ok(HoSort::I),
         HoSort::Fn(..) => Err(ThfDrop::ModalUnsupported),
         s => Ok(s.clone()),
     }
@@ -487,6 +632,112 @@ fn spine(e: &ThfExpr) -> (&ThfExpr, Vec<&ThfExpr>) {
     }
     args.reverse();
     (cur, args)
+}
+
+/// The variables free in `e` (not bound within it), in order of first
+/// occurrence.
+fn free_vars(e: &ThfExpr, bound: &mut Vec<u32>, out: &mut Vec<u32>) {
+    match e {
+        ThfExpr::Var(v) => {
+            if !bound.contains(v) && !out.contains(v) {
+                out.push(*v);
+            }
+        }
+        ThfExpr::Const(_) | ThfExpr::True | ThfExpr::False => {}
+        ThfExpr::App(a, b) | ThfExpr::Imp(a, b) | ThfExpr::Iff(a, b) | ThfExpr::Eq(a, b) => {
+            free_vars(a, bound, out);
+            free_vars(b, bound, out);
+        }
+        ThfExpr::Not(a) => free_vars(a, bound, out),
+        ThfExpr::And(es) | ThfExpr::Or(es) => es.iter().for_each(|x| free_vars(x, bound, out)),
+        ThfExpr::Forall(v, _, b) | ThfExpr::Exists(v, _, b) => {
+            bound.push(*v);
+            free_vars(b, bound, out);
+            bound.pop();
+        }
+        #[cfg(feature = "external-prover")]
+        ThfExpr::Lam(v, _, b) => {
+            bound.push(*v);
+            free_vars(b, bound, out);
+            bound.pop();
+        }
+    }
+}
+
+/// `e` with every variable renumbered by `order` (its position there).
+fn renumber(e: &ThfExpr, order: &[u32]) -> ThfExpr {
+    let r = |x: &ThfExpr| Box::new(renumber(x, order));
+    let v = |x: &u32| order.iter().position(|y| y == x).map_or(*x, |k| k as u32);
+    match e {
+        ThfExpr::Var(x) => ThfExpr::Var(v(x)),
+        ThfExpr::Const(_) | ThfExpr::True | ThfExpr::False => e.clone(),
+        ThfExpr::App(a, b) => ThfExpr::App(r(a), r(b)),
+        ThfExpr::Imp(a, b) => ThfExpr::Imp(r(a), r(b)),
+        ThfExpr::Iff(a, b) => ThfExpr::Iff(r(a), r(b)),
+        ThfExpr::Eq(a, b) => ThfExpr::Eq(r(a), r(b)),
+        ThfExpr::Not(a) => ThfExpr::Not(r(a)),
+        ThfExpr::And(es) => ThfExpr::And(es.iter().map(|x| renumber(x, order)).collect()),
+        ThfExpr::Or(es) => ThfExpr::Or(es.iter().map(|x| renumber(x, order)).collect()),
+        ThfExpr::Forall(x, s, b) => ThfExpr::Forall(v(x), s.clone(), r(b)),
+        ThfExpr::Exists(x, s, b) => ThfExpr::Exists(v(x), s.clone(), r(b)),
+        #[cfg(feature = "external-prover")]
+        ThfExpr::Lam(x, s, b) => ThfExpr::Lam(v(x), s.clone(), r(b)),
+    }
+}
+
+/// Every variable of `e`, bound or free, appended to `out` in order of first
+/// occurrence.
+fn collect_vars(e: &ThfExpr, out: &mut Vec<u32>) {
+    match e {
+        ThfExpr::Var(v) => {
+            if !out.contains(v) {
+                out.push(*v);
+            }
+        }
+        ThfExpr::Const(_) | ThfExpr::True | ThfExpr::False => {}
+        ThfExpr::App(a, b) | ThfExpr::Imp(a, b) | ThfExpr::Iff(a, b) | ThfExpr::Eq(a, b) => {
+            collect_vars(a, out);
+            collect_vars(b, out);
+        }
+        ThfExpr::Not(a) => collect_vars(a, out),
+        ThfExpr::And(es) | ThfExpr::Or(es) => es.iter().for_each(|x| collect_vars(x, out)),
+        ThfExpr::Forall(v, _, b) | ThfExpr::Exists(v, _, b) => {
+            if !out.contains(v) {
+                out.push(*v);
+            }
+            collect_vars(b, out);
+        }
+        #[cfg(feature = "external-prover")]
+        ThfExpr::Lam(v, _, b) => {
+            if !out.contains(v) {
+                out.push(*v);
+            }
+            collect_vars(b, out);
+        }
+    }
+}
+
+/// `e` with its variables renumbered in order of first occurrence, as text:
+/// equal for alpha-equivalent expressions.
+#[cfg(feature = "external-prover")]
+fn canonical(e: &ThfExpr) -> String {
+    let mut order = Vec::new();
+    collect_vars(e, &mut order);
+    renumber(e, &order).thf()
+}
+
+/// The name constant of formula `e` with free variables `free`: a hash of
+/// its plain-THF text with its variables renumbered in order of first
+/// occurrence, free ones first, so a formula gets the same name in every
+/// sentence.
+fn formula_name(e: &ThfExpr, free: &[u32]) -> String {
+    let mut order = free.to_vec();
+    collect_vars(e, &mut order);
+    let canon = renumber(e, &order).thf();
+    format!(
+        "{FORMULA_NAME_PREFIX}{:016x}",
+        crate::types::hash_file_contents(canon.as_bytes())
+    )
 }
 
 fn max_var(e: &ThfExpr) -> Option<u32> {
@@ -528,7 +779,7 @@ fn modalize(cached: &ThfCached, world: World) -> Result<ThfCached, ThfDrop> {
     Ok(ThfCached {
         expr,
         decls: m.decls(&cached.decls),
-        defs: Vec::new(),
+        defs: m.defs.into_iter().map(|(_, def)| def).collect(),
     })
 }
 
@@ -610,6 +861,16 @@ impl TranslationLayer {
         problem.declare_type(WORLD_SORT);
         let mut sid_map: Vec<SentenceId> = Vec::new();
         let mut dropped = 0usize;
+        // Formula-name definitions, once each however many sentences name
+        // the formula.
+        let mut defined: HashSet<String> = HashSet::new();
+        let mut define = |problem: &mut HoProblem, defs: Vec<ThfExpr>| {
+            for def in defs {
+                if defined.insert(canonical(&def)) {
+                    problem.with_axiom(def);
+                }
+            }
+        };
         for &sid in &sids {
             let entry = if hypotheses.contains(&sid) && self.root_vars(sid).1.is_empty() {
                 self.lower_fact_modal(sid)
@@ -622,6 +883,7 @@ impl TranslationLayer {
                         problem.declare(d);
                     }
                     problem.with_axiom(cf.expr);
+                    define(&mut problem, cf.defs);
                     sid_map.push(sid);
                 }
                 ThfEntry::Dropped(reason) => {
@@ -652,6 +914,7 @@ impl TranslationLayer {
                         problem.declare(d);
                     }
                     problem.conjecture(m.expr);
+                    define(&mut problem, m.defs);
                 }
                 Err(reason) => {
                     crate::log!(
@@ -810,8 +1073,8 @@ mod tests {
         let c = modal_of(&t, "Prohibition");
         let text = c.expr.thf();
         assert!(
-            text.contains(": w > $o]"),
-            "formula variable typed w > $o: {text}"
+            text.contains("[X0: $i]") && text.contains("(s__holds @ X0 @ X"),
+            "formula variable ranges over names, true through s__holds: {text}"
         );
         assert_eq!(
             world_binders(&text).len(),
@@ -823,7 +1086,7 @@ mod tests {
         assert!(!text.contains("s__accreln1 @ s__Prohibition"), "{text}");
         assert!(!text.contains("s__accreln1 @ s__Permission"), "{text}");
         assert!(
-            text.contains("=> (~ (X0 @ X"),
+            text.contains("=> (~ (s__holds @ X0 @ X"),
             "box of the negation: {text}"
         );
         assert!(text.contains("(? [X"), "Permission is a diamond: {text}");
@@ -857,14 +1120,107 @@ mod tests {
         );
     }
 
+    /// The name constants in `text`, in order of first occurrence.
+    fn names_in(text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for (i, _) in text.match_indices(FORMULA_NAME_PREFIX) {
+            let end = text[i..]
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .map_or(text.len(), |e| i + e);
+            let n = text[i..end].to_string();
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
+
     #[test]
-    fn non_modal_formula_predicates_stay_relations() {
+    fn non_modal_formula_predicates_relate_formula_names() {
         let t = make_trans("(entails (located Rex Yard) (located Rex Earth))");
         let c = modal_of(&t, "Earth");
         let text = c.expr.thf();
         assert!(!text.contains("accreln"), "{text}");
+        let names = names_in(&text);
+        assert_eq!(names.len(), 2, "{text}");
+        assert_eq!(
+            text,
+            format!(
+                "(! [X0: w] : (s__entails @ {} @ {} @ X0))",
+                names[0], names[1]
+            )
+        );
+        let sorts: HashMap<_, _> = c
+            .decls
+            .iter()
+            .map(|d| (d.name.as_str(), d.sort.thf()))
+            .collect();
+        assert_eq!(sorts["s__entails"], "$i > $i > w > $o");
+        assert_eq!(sorts[names[0].as_str()], "$i");
+        assert_eq!(sorts["s__holds"], "$i > w > $o");
+        let defs: Vec<String> = c.defs.iter().map(|d| d.thf()).collect();
+        assert_eq!(defs.len(), 2, "{defs:?}");
         assert!(
-            text.contains("(s__entails @ (s__located @ s__Rex @ s__Yard @ X0) @"),
+            defs[0].contains(&format!(
+                "((s__holds @ {} @ X1) <=> (s__located @ s__Rex @ s__Yard @ X1))",
+                names[0]
+            )),
+            "{defs:?}"
+        );
+    }
+
+    #[test]
+    fn formula_names_are_hyperintensional() {
+        let t = make_trans(
+            "(instance likelier BinaryPredicate)\n\
+             (domain likelier 1 Formula)\n\
+             (domain likelier 2 Formula)\n\
+             (likelier (and (located Rex Yard) (located Rex Earth)) \
+                       (and (located Rex Earth) (located Rex Yard)))",
+        );
+        let c = modal_of(&t, "Earth");
+        let names = names_in(&c.expr.thf());
+        assert_eq!(
+            names.len(),
+            2,
+            "equivalent formulas keep distinct names: {names:?}"
+        );
+    }
+
+    #[test]
+    fn formula_name_is_independent_of_variable_numbering() {
+        let f = |x: u32, y: u32| {
+            ThfExpr::apply(
+                ThfExpr::Const("s__located".into()),
+                vec![ThfExpr::Var(x), ThfExpr::Var(y)],
+            )
+        };
+        assert_eq!(
+            formula_name(&f(0, 1), &[0, 1]),
+            formula_name(&f(7, 3), &[7, 3])
+        );
+        assert_ne!(
+            formula_name(&f(0, 1), &[0, 1]),
+            formula_name(&f(1, 0), &[0, 1])
+        );
+    }
+
+    #[test]
+    fn formula_name_takes_the_free_variables() {
+        let t = make_trans(
+            "(instance likelier BinaryPredicate)\n\
+             (domain likelier 1 Formula)\n\
+             (domain likelier 2 Formula)\n\
+             (=> (located ?X Earth) (likelier (located ?X Yard) (located Rex Yard)))",
+        );
+        let c = modal_of(&t, "Earth");
+        let text = c.expr.thf();
+        let names = names_in(&text);
+        assert!(
+            text.contains(&format!(
+                "(s__likelier @ ({} @ X0) @ {} @",
+                names[0], names[1]
+            )),
             "{text}"
         );
         let sorts: HashMap<_, _> = c
@@ -872,7 +1228,53 @@ mod tests {
             .iter()
             .map(|d| (d.name.as_str(), d.sort.thf()))
             .collect();
-        assert_eq!(sorts["s__entails"], "$o > $o > w > $o");
+        assert_eq!(sorts[names[0].as_str()], "$i > $i");
+        let def = c.defs[0].thf();
+        assert!(def.starts_with("(! [X0: $i] : (! ["), "{def}");
+    }
+
+    #[test]
+    fn formula_variable_argument_is_passed_as_its_name() {
+        let t = make_trans(
+            "(instance increasesLikelihood BinaryPredicate)\n\
+             (domain increasesLikelihood 1 Formula)\n\
+             (domain increasesLikelihood 2 Formula)\n\
+             (=> (and (increasesLikelihood ?F ?G) (attribute Rex Brave)) \
+                 (not (increasesLikelihood ?G ?F)))",
+        );
+        let c = modal_of(&t, "Brave");
+        let text = c.expr.thf();
+        assert!(
+            text.contains("(s__increasesLikelihood @ X0 @ X1 @ X2)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("(s__increasesLikelihood @ X1 @ X0 @ X2)"),
+            "{text}"
+        );
+        assert!(text.contains("[X0: $i]"), "{text}");
+        assert!(c.defs.is_empty(), "variables need no definition");
+    }
+
+    #[test]
+    fn formula_argument_of_a_function_is_named() {
+        let t = make_trans(
+            "(instance ProbabilityFn UnaryFunction)\n\
+             (domain ProbabilityFn 1 Formula)\n\
+             (range ProbabilityFn RealNumber)\n\
+             (equal (ProbabilityFn (located Rex Yard)) Chance)",
+        );
+        let c = modal_of(&t, "Chance");
+        let text = c.expr.thf();
+        let names = names_in(&text);
+        assert_eq!(
+            text,
+            format!(
+                "(! [X0: w] : ((s__ProbabilityFn @ {} @ X0) = s__Chance))",
+                names[0]
+            )
+        );
+        assert_eq!(c.defs.len(), 1);
     }
 
     #[test]
@@ -951,16 +1353,16 @@ mod tests {
     }
 
     #[test]
-    fn propositional_constants_are_declared_as_propositions() {
+    fn propositional_constants_are_formula_names() {
         let t = make_trans("(modalAttribute Form1 Obligation)");
         let c = modal_of(&t, "Form1");
         assert!(
-            c.expr.thf().contains("(s__Form1__o @ X1)"),
+            c.expr.thf().contains("(s__holds @ s__Form1__o @ X1)"),
             "{}",
             c.expr.thf()
         );
         let form = c.decls.iter().find(|d| d.name == "s__Form1__o").unwrap();
-        assert_eq!(form.sort.thf(), "w > $o");
+        assert_eq!(form.sort.thf(), "$i");
     }
 
     #[test]
