@@ -68,6 +68,8 @@ export class Constituent {
       new Constituent("arteries.kif", GitOrigin.default()),
       new Constituent("Astronomy.kif", GitOrigin.default()),
       new Constituent("Biography.kif", GitOrigin.default()),
+      new Constituent("BuildingComponents.kif", GitOrigin.default()),
+      new Constituent("BuildingMaterials.kif", GitOrigin.default()),
       new Constituent("Cars.kif", GitOrigin.default()),
       new Constituent("Catalog.kif", GitOrigin.default()),
       new Constituent(
@@ -78,6 +80,7 @@ export class Constituent {
       new Constituent("Communications.kif", GitOrigin.default()),
       new Constituent("ComputerInput.kif", GitOrigin.default()),
       new Constituent("ComputingBrands.kif", GitOrigin.default()),
+      new Constituent("ConstructionTools.kif", GitOrigin.default()),
       new Constituent("CountriesAndRegions.kif", GitOrigin.default()),
       new Constituent("Dining.kif", GitOrigin.default()),
       new Constituent("Economy.kif", GitOrigin.default()),
