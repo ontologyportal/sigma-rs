@@ -64,10 +64,14 @@ impl SemanticLayer {
 
     /// Collect the `subclass`/`instance` fact sentences along the taxonomy
     /// ancestor closure of `seed_syms`, walking upward from every seed symbol
-    /// and returning the fact sentence for each edge.  Bounded by `cap` total
-    /// facts.  The upward walk follows `Base` ∪ the session overlay (via
-    /// `parents_of_scoped`) so a session-local class chains up to its base
-    /// ancestors.  Only `Base` axiom fact sentences are returned.
+    /// and returning the fact sentence for each edge, plus every disjointness
+    /// fact (`disjoint`, `partition`, `disjointDecomposition`) that declares
+    /// two classes of that closure disjoint, together with the axioms those
+    /// disjointness relations trigger at strict SInE tolerance (the rules
+    /// that interpret them).  Bounded by `cap` total sentences.  The upward
+    /// walk follows `Base` plus the session overlay (via `parents_of_scoped`) so
+    /// a session-local class chains up to its base ancestors.  Only `Base`
+    /// axioms are returned.
     // Callers: the external prover's SInE seeding and the selected TPTP
     // export (both prover-feature-gated).
     #[cfg(any(feature = "external-prover", feature = "native-prover"))]
@@ -122,6 +126,38 @@ impl SemanticLayer {
                     }
                 }
                 frontier.push(parent);
+            }
+        }
+        // Disjointness between two classes of the closure: SInE rarely
+        // reaches such a fact, since it is triggered only by ancestors far
+        // from the seed.
+        let mut disjointness_heads: HashSet<SymbolId> = HashSet::new();
+        for &c in &seen {
+            for &(other, sid) in self.disjoint_with_scoped(c, scope).iter() {
+                if out.len() >= cap {
+                    return out;
+                }
+                if seen.contains(&other) && self.syntactic.is_axiom(sid) && out.insert(sid) {
+                    disjointness_heads
+                        .extend(self.syntactic.sentence(sid).and_then(|s| s.head_symbol()));
+                }
+            }
+        }
+        // The rules that give those facts their meaning: the axioms a
+        // disjointness relation triggers at strict tolerance, in one step.
+        // Taken from SInE rather than by seeding it, since a relation this
+        // general would pull in its unrelated facts at a lenient tolerance.
+        if !disjointness_heads.is_empty() {
+            let rules: Vec<SentenceId> = self
+                .syntactic
+                .sine_current(|idx| idx.select(&disjointness_heads, 1.0, Some(1), false))
+                .into_iter()
+                .collect();
+            for sid in self.syntactic.filter_excluded_heads(&rules) {
+                if out.len() >= cap {
+                    break;
+                }
+                out.insert(sid);
             }
         }
         out
@@ -494,5 +530,120 @@ mod tests {
         let layer = base_layer();
         let human = layer.syntactic.sym_id("Human").unwrap();
         assert!(!layer.has_ancestor_by_name(human, "Unicorn"));
+    }
+}
+
+#[cfg(all(test, any(feature = "external-prover", feature = "native-prover")))]
+mod taxonomy_closure_tests {
+    use std::collections::HashSet;
+
+    use crate::semantics::caches::test_support::kif_layer;
+    use crate::semantics::types::Scope;
+    use crate::semantics::SemanticLayer;
+    use crate::syntactic::display::sentence_to_plain_kif;
+
+    const KIF: &str = "
+        (subclass Cell BodyPart)
+        (subclass BodyPart CorpuscularObject)
+        (subclass Beef Meat)
+        (subclass Meat Substance)
+        (disjoint CorpuscularObject Substance)
+        (disjoint CorpuscularObject Process)
+        (partition Physical Object Process)
+        (subclass Object Physical)
+        (subclass CorpuscularObject Object)
+        (subclass Substance Object)
+        (disjoint Rock Water)
+    ";
+
+    fn closure(layer: &SemanticLayer, seed: &[&str], cap: usize) -> HashSet<String> {
+        let seed: HashSet<_> = seed
+            .iter()
+            .map(|s| layer.syntactic.sym_id(s).unwrap())
+            .collect();
+        layer
+            .taxonomy_closure_facts_scoped(&seed, cap, Scope::Base)
+            .into_iter()
+            .map(|sid| sentence_to_plain_kif(sid, &layer.syntactic))
+            .collect()
+    }
+
+    #[test]
+    fn disjointness_of_two_ancestors_comes_with_the_closure() {
+        let layer = kif_layer(KIF);
+        let got = closure(&layer, &["Cell", "Beef"], 4000);
+        assert!(got.contains("(subclass Cell BodyPart)"), "{got:?}");
+        assert!(
+            got.contains("(disjoint CorpuscularObject Substance)"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn disjointness_with_a_class_outside_the_closure_is_left_out() {
+        let layer = kif_layer(KIF);
+        let got = closure(&layer, &["Cell", "Beef"], 4000);
+        assert!(
+            !got.contains("(disjoint CorpuscularObject Process)"),
+            "{got:?}"
+        );
+        assert!(!got.contains("(partition Physical Object Process)"));
+        assert!(!got.contains("(disjoint Rock Water)"));
+    }
+
+    #[test]
+    fn one_ancestor_alone_brings_no_disjointness() {
+        let layer = kif_layer(KIF);
+        let got = closure(&layer, &["Cell"], 4000);
+        assert!(got.iter().all(|s| !s.starts_with("(disjoint")), "{got:?}");
+    }
+
+    #[test]
+    fn partition_members_in_the_closure_bring_the_partition() {
+        let layer = kif_layer(&format!("{KIF}(subclass Running Process)"));
+        let got = closure(&layer, &["Cell", "Running"], 4000);
+        assert!(
+            got.contains("(partition Physical Object Process)"),
+            "{got:?}"
+        );
+        assert!(
+            got.contains("(disjoint CorpuscularObject Process)"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn the_cap_bounds_the_disjointness_facts_too() {
+        let layer = kif_layer(KIF);
+        assert!(closure(&layer, &["Cell", "Beef"], 2).len() <= 2);
+    }
+
+    #[test]
+    fn the_rules_of_an_added_disjointness_relation_come_with_it() {
+        let rule =
+            "(=> (disjoint ?X ?Y) (not (exists (?I) (and (instance ?I ?X) (instance ?I ?Y)))))";
+        let layer = kif_layer(&format!(
+            "{KIF}{rule}\n(instance A1 Alpha)\n(instance B1 Beta)\n(instance C1 Gamma)\n(instance D1 Delta)\n(instance E1 Epsilon)"
+        ));
+        let got = closure(&layer, &["Cell", "Beef"], 4000);
+        assert!(
+            got.iter().any(|s| s.starts_with("(=> (disjoint ?X ?Y)")),
+            "{got:?}"
+        );
+        assert!(
+            !got.contains("(disjoint Rock Water)"),
+            "the relation's unrelated facts stay out: {got:?}"
+        );
+        let got = closure(&layer, &["Cell"], 4000);
+        assert!(
+            got.iter().all(|s| !s.starts_with("(=>")),
+            "no disjointness fact, no rule: {got:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_seed_gives_nothing() {
+        let layer = kif_layer(KIF);
+        assert!(closure(&layer, &[], 4000).is_empty());
     }
 }
